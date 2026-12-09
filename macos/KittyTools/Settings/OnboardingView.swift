@@ -33,7 +33,8 @@ struct OnboardingView: View {
   /// 便签、提醒、启动台用不着
   static func permissions(for features: Set<Feature>) -> [Permissions.Kind] {
     let accessibility: Set<Feature> = [
-      .clipboard, .launcher, .translate, .screenshot, .record,
+      .clipboard, .snippets, .launcher, .translate, .screenshot, .record,
+      .windowSwitcher, .windowLayout,
     ]
     let screenRecording: Set<Feature> = [.translate, .screenshot, .record]
     var needed: Set<Permissions.Kind> = []

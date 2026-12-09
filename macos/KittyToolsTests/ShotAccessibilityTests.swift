@@ -104,6 +104,8 @@ struct ShotAccessibilityTests {
     let board = PinBoard()
     var outputs: [RegionSelector.Action] = []
     board.output = { action, _, _ in outputs.append(action) }
+    var fileCopies = 0
+    board.copyAsFile = { _, _ in fileCopies += 1 }
     board.pin(
       try #require(context.makeImage()),
       frame: CGRect(x: -20000, y: -20000, width: 200, height: 100))

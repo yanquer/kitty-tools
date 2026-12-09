@@ -41,10 +41,10 @@ enum Main {
         // 日志文件只有正常启动的 App 写（识字子进程走上面那几支、单测宿主不写）
         LogFile.shared.start()
         InterfaceLanguage.keptChinese = InterfaceLanguage.keepChineseOnUpgrade()
+        // macOS 26 默认程序坞图标常驻，单测宿主维持 LSUIElement。
+        if NSApplication.keepsDockIcon { NSApplication.shared.setActivationPolicy(.regular) }
       }
       InterfaceLanguage.storedAtLaunch = InterfaceLanguage.stored
-      // macOS 26 默认程序坞图标常驻：进 SwiftUI 之前就设成 .regular（见 NSApplication.keepsDockIcon）
-      if NSApplication.keepsDockIcon { NSApplication.shared.setActivationPolicy(.regular) }
       KittyToolsApp.main()
     }
   }

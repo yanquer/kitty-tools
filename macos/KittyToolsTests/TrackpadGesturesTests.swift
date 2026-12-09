@@ -948,9 +948,9 @@ nonisolated private final class SwitchEventBox: Sendable {
 
   /// 拿走记下的那几下
   func take() -> [FingerGesture.Event] {
-    events.withLock {
-      defer { $0 = [] }
-      return $0
+    events.withLock { events in
+      defer { events = [] }
+      return events
     }
   }
 }
@@ -1263,9 +1263,9 @@ nonisolated private final class ClickEventBox: Sendable {
   }
 
   func take() -> [FingerGesture.Event] {
-    events.withLock {
-      defer { $0 = [] }
-      return $0
+    events.withLock { events in
+      defer { events = [] }
+      return events
     }
   }
 }

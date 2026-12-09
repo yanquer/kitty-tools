@@ -51,10 +51,7 @@ struct AboutTab: View {
   var updater: Updater?
   /// 重看欢迎引导
   var showOnboarding: () -> Void = {}
-  /// 日志窗口、导出诊断包（参数：导完再打开的反馈页；2026-12-14 日志方案 C1、D2）
-  var showLogs: () -> Void = {}
-  var exportDiagnostics: (URL?) -> Void = { _ in }
-  @AppStorage(Prefs.updateAutoCheck) private var autoCheck = true
+  @AppStorage(Prefs.updateAutoCheck) private var autoCheck = false
   @AppStorage(Prefs.updateInstallOnQuit) private var installOnQuit = true
   @AppStorage(Prefs.updateEarlyAccess) private var earlyAccess = false
   /// 「拷贝环境信息」之后说一声（截图自检里没有）
