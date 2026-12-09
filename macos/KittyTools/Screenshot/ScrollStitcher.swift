@@ -186,7 +186,7 @@ nonisolated struct ScrollStitcher: Sendable {
 
   /// 接一帧（尺寸必须和第一帧相同）：当场算帧再接（单测、截图自检用；长截图会话在主线程外算帧，见 frame(_:layout:)）
   mutating func add(_ image: CGImage, heading: Int = 0) -> Outcome {
-    add(Frame(image, layout: layout), heading: heading)
+    add(Frame(image, layout: layout), heading: heading, requiresReference: requiresReference)
   }
 
   /// 算一帧要的东西（拷像素、逐行哈希、分段亮度和）只看这几样，带到主线程外去算
@@ -220,22 +220,22 @@ nonisolated struct ScrollStitcher: Sendable {
 
   /// 行哈希、画布查找和逐像素匹配一起在主线程外算。只读共享数组，结果不持有画布，
   /// 回到主线程按顺序接时不必为了写入复制整张长图。
-  @concurrent func prepare(_ image: CGImage, heading: Int) async -> Prepared {
-    prepare(Frame(image, layout: layout), heading: heading)
+  @concurrent func prepare(_ image: CGImage, heading: Int, requiresReference: Bool = false) async -> Prepared {
+    prepare(Frame(image, layout: layout), heading: heading, requiresReference: requiresReference)
   }
 
-  private func prepare(_ frame: Frame?, heading: Int) -> Prepared {
+  private func prepare(_ frame: Frame?, heading: Int, requiresReference: Bool) -> Prepared {
     var attempts: [Attempt] = []
-    let alignment = align(frame, heading: heading, attempts: &attempts)
+    let alignment = align(frame, heading: heading, requiresReference: requiresReference, attempts: &attempts)
     return Prepared(frame: frame, alignment: alignment, attempts: attempts)
   }
 
   /// 接一帧算好的（nil：尺寸不对、画不进位图）。heading：自动滚动时往哪边滚（见 Hint）
-  mutating func add(_ frame: Frame?, heading: Int = 0) -> Outcome {
-    apply(prepare(frame, heading: heading))
+  mutating func add(_ frame: Frame?, heading: Int = 0, requiresReference: Bool = false) -> Outcome {
+    apply(prepare(frame, heading: heading, requiresReference: requiresReference))
   }
 
-  private func align(_ frame: Frame?, heading: Int, attempts: inout [Attempt]) -> Alignment {
+  private func align(_ frame: Frame?, heading: Int, requiresReference: Bool, attempts: inout [Attempt]) -> Alignment {
     guard let frame else { return .lost }
     let a = reference.hashes
     let b = frame.hashes
@@ -253,7 +253,10 @@ nonisolated struct ScrollStitcher: Sendable {
         from: reference, to: frame, hint: hint, attempts: &attempts)
       ?? Self.stripeMatch(
         from: reference, to: frame, hint: hint, attempts: &attempts)
-    if found == nil {
+    if found == nil, requiresReference {
+      if confirmsReferencePosition(frame) { return .unchanged }
+      found = Self.fuzzyMatch(from: reference, to: frame, hint: hint, attempts: &attempts)
+    } else if found == nil {
       let runs = Self.runAlignment(from: reference, to: frame, attempts: &attempts)
       if case .moved(let match) = runs { return .moved(match) }
       let ink = (0..<height).count { reference.ink[$0] }
@@ -340,6 +343,17 @@ nonisolated struct ScrollStitcher: Sendable {
     return .moved(grown: outputHeight - before)
   }
 
+  /// 少量光标变化可保持同一位置，只在参照的有效行有充分一致证据时通过。
+  private func confirmsReferencePosition(_ frame: Frame) -> Bool {
+    let rows = movingRows.isEmpty ? 0..<height : movingRows
+    let comparable = rows.filter {
+      reference.ink[$0] && !reference.common.contains(reference.hashes[$0])
+    }
+    let still = comparable.count { reference.hashes[$0] == frame.hashes[$0] }
+    return still >= Self.minVotes
+      && Double(still) >= (1 - Self.quietShare) * Double(comparable.count)
+  }
+
   // MARK: 在动的那一块
 
   /// 这一帧真滚过了（对上了、位移不是 0）：把和上一帧比变过的行 / 列记进去。没滚时原地变的（光标闪烁、悬停高亮、
@@ -393,6 +407,11 @@ nonisolated struct ScrollStitcher: Sendable {
 
   /// 长图现在占的行（绝对行号，往上接时往负数长；`preview` 和 `previewRange` 的 from 是同一套坐标）
   var rows: Range<Int> { top..<bottom }
+
+  /// 从已拼接画布读取原始像素，只复制和画布相交的行列，不缩放或建立整图。
+  func pixelSlice(rows requestedRows: Range<Int>, columns: Range<Int>) -> CGImage? {
+    image(of: requestedRows.clamped(to: rows), columns: columns.clamped(to: 0..<width))
+  }
 
   /// 预览：宽 width 像素，最高 maxHeight 像素；长图更高时取 from 起的那一段（nil = 最近接的那头）。
   /// 缩得越小隔的行越多（选区很宽时整张长图都在预览里，逐行拷贝要上百 MB）
@@ -1031,18 +1050,27 @@ nonisolated struct ScrollStitcher: Sendable {
   }
 
   /// 画布上 range 这些行拼成图；every > 1 时每隔几行取一行（预览用）
-  private func image(of range: Range<Int>, every step: Int = 1) -> CGImage? {
+  private func image(
+    of range: Range<Int>, every step: Int = 1, columns: Range<Int>? = nil
+  ) -> CGImage? {
     let rows = stride(from: range.lowerBound, to: range.upperBound, by: step)
     let count = (range.count + step - 1) / step
-    guard count > 0 else { return nil }
-    var data = Data(capacity: count * rowBytes)
+    let columns = columns ?? 0..<width
+    guard count > 0, !columns.isEmpty else { return nil }
+    let byteOffset = columns.lowerBound * 4
+    let bytesPerRow = columns.count * 4
+    var data = Data(capacity: count * bytesPerRow)
     for row in rows {
-      withRow(row) { data.append($0.assumingMemoryBound(to: UInt8.self), count: rowBytes) }
+      withRow(row) {
+        data.append(
+          $0.advanced(by: byteOffset).assumingMemoryBound(to: UInt8.self), count: bytesPerRow)
+      }
     }
     guard let provider = CGDataProvider(data: data as CFData) else { return nil }
     return CGImage(
-      width: width, height: count, bitsPerComponent: 8, bitsPerPixel: 32,
-      bytesPerRow: rowBytes, space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
+      width: columns.count, height: count, bitsPerComponent: 8, bitsPerPixel: 32,
+      bytesPerRow: bytesPerRow, space: colorSpace,
+      bitmapInfo: CGBitmapInfo(rawValue: Self.bitmapInfo),
       provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
   }
 

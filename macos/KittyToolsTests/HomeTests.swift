@@ -18,7 +18,7 @@ struct HomeTests {
     var state = LauncherItem.ActionState(statusPresets: StatusPreset.builtIn)
     state.features = all
     let sections = Home.sections(state: state, keys: [.screenshot: "⌥A"])
-    #expect(sections.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "插件"])
+    #expect(sections.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "快捷截图", "图片处理", "插件"])
     let tiles = sections.flatMap(\.tiles)
     #expect(!tiles.contains { $0.target == .action(.home) || $0.target == .action(.pinClipboard) })
     #expect(
@@ -100,8 +100,8 @@ struct HomeTests {
     state.features = Feature.core.union([.reminders])
     let one = Home.sections(state: state, keys: [:])
     #expect(
-      one.count == 4 && one[3].title == Home.pluginsTitle
-        && one[3].tiles.map(\.target) == [.action(.reminderNew)])
+      one.count == 6 && one[5].title == Home.pluginsTitle
+        && one[5].tiles.map(\.target) == [.action(.reminderNew)])
 
     // 只剩刘海岛插件时只有它那一格；全关了一格都没有（打开刘海岛 2026-11-13 起归刘海岛插件）
     state.features = [.island]

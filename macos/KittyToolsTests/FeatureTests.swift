@@ -269,8 +269,8 @@ struct FeatureTests {
   @Test func switchesAreExportedSettings() {
     #expect(
       Feature.allCases.filter { !$0.defaultOn } == [
-        .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
-        .keyRemapping, .trackpadGestures, .transcribe, .menuBarTidy,
+        .dockPreview, .windowSwitcher, .windowLayout, .finderMenu, .keepAwake, .bluetoothSnooze,
+        .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .transcribe, .menuBarTidy, .presentation,
       ])
     #expect(
       [Feature.notes, .reminders, .statusScreen, .launchpad, .island].allSatisfy {

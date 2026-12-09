@@ -198,7 +198,7 @@ enum Home {
     var groups: [Group] = []
     var plugins: [Tile] = []
     for section in HotKeyAction.visibleSections(enabled: state.features) {
-      var tiles = section.actions.filter { !unlisted.contains($0) && state.lists($0) }.map {
+      var tiles = section.actions.filter { !unlisted.contains($0) && state.lists($0) && $0.layoutAction == nil }.map {
         action in
         Tile(
           target: .action(action), title: action.title(recording: state.isRunning(action)),
@@ -382,6 +382,11 @@ enum Home {
     }
     if sections.isEmpty && emptied { height += emptyHeight }
     return height + (offCount > 0 ? noteHeight : 0) + (secureInput ? noteHeight : 0) + barHeight
+  }
+
+  /// 主界面内容随功能增长时限制在当前屏幕内，网格区域可滚动，底栏始终可见。
+  static func fittedHeight(_ content: CGFloat, available: CGFloat) -> CGFloat {
+    min(content, max(1, available - 16))
   }
 
   enum Move { case left, right, up, down }
@@ -615,7 +620,15 @@ struct HomeView: View {
         HomeDetailView(model: model, kind: detail)
           .transition(.opacity)
       } else {
-        grid
+        ScrollViewReader { proxy in
+          ScrollView { grid }
+            .scrollIndicators(.hidden)
+            .onChange(of: model.selection) { _, selected in
+              if let selected, model.tiles.indices.contains(selected) {
+                proxy.scrollTo(model.tiles[selected].id, anchor: .center)
+              }
+            }
+        }
         if model.sections.isEmpty && model.emptied { emptied }
         if let block = model.secureInput { secureInputNote(block) }
         if model.offCount > 0 { offNote }
@@ -656,6 +669,7 @@ struct HomeView: View {
                 HomeTile(
                   model: model, tile: section.tiles[offset], index: starts[index] + offset,
                   height: rowHeight, showsKey: rowHeight == tileHeight, namespace: selection)
+                .id(section.tiles[offset].id)
               }
             }
           }

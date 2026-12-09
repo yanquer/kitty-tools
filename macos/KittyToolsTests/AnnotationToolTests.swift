@@ -38,7 +38,7 @@ struct AnnotationToolTests {
       Annotation.Tool.mosaic.title == "打码"
         && Annotation.Tool.mosaic.weightTitles == ["弱", "中", "强"])
     #expect(Annotation.Tool.arrow.optionTitles == ["单头", "双头"])
-    #expect(Annotation.Tool.line.optionTitles.isEmpty)
+    #expect(Annotation.Tool.line.optionTitles == ["直线", "尺寸（px）"])
     #expect(Annotation.Palette.allCases.first == .pink && Annotation.Palette.allCases.count == 8)
   }
 
@@ -769,6 +769,14 @@ struct AnnotationToolTests {
         counter, Annotation(shape: .counter(1, center: .zero)),
         Annotation(shape: .rectangle(.zero)),
       ]) == 4)
+    let letters = Annotation(shape: .counter(26, center: .zero), style: .init(option: 1))
+    #expect(Annotation.nextCounter(in: [counter, letters]) == 4)
+    #expect(Annotation.nextCounter(in: [counter], format: .letters) == 1)
+    #expect(Annotation.nextCounter(in: [counter, letters], format: .letters) == 27)
+    let copied = letters.duplicated(offset: .zero, numberingFrom: [counter, letters])
+    #expect(copied.shape == .counter(27, center: .zero) && copied.style == letters.style)
+    let labels = [1, 26, 27, 52, 53].map(Annotation.CounterFormat.letters.label)
+    #expect(labels == ["A", "Z", "AA", "AZ", "BA"])
   }
 
   @Test func stylesAreRememberedPerTool() throws {

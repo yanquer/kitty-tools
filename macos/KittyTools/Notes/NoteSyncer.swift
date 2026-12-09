@@ -61,6 +61,7 @@
 // 新镜像不能删）；上次没删完就退了的，启动时删（removeStaleMirrors，E14）。
 
 import AppKit
+import OSLog
 import Observation
 
 @Observable final class NoteSyncer {
@@ -133,6 +134,13 @@ import Observation
   /// 连服务器同步时：服务器上那个文件夹、用户名（同步文件夹的是 nil；偏好 syncServer / syncServerUser 的样子）
   private(set) var server: URL?
   private(set) var serverUser: String?
+  /// 开关表示用户的同步意愿，系统暂不可用时仍保留开启状态并自动重试。
+  private(set) var iCloudEnabled: Bool
+  @ObservationIgnored var iCloudLocation: () async throws -> NoteSyncDisk.ICloudLocation = {
+    try await NoteSyncDisk.iCloudLocation()
+  }
+  @ObservationIgnored private var cloudGeneration = 0
+  @ObservationIgnored private var cloudFailure: String?
 
   @ObservationIgnored let store: NoteStore
   @ObservationIgnored private let defaults: UserDefaults
@@ -149,6 +157,8 @@ import Observation
   @ObservationIgnored var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
   /// 便签之外接进同步的几类（AppDelegate 给：剪贴板、翻译历史……）
   @ObservationIgnored var sources: [SyncSource] = []
+  /// 可选的密钥同步同时供通用设置页展示解锁和失败状态。
+  var secretSync: SecretSync?
   /// 一部分（"notes" / 类别名）的功能开着没有（AppDelegate 给；单测里都开着）
   @ObservationIgnored var featureOn: (String) -> Bool = { _ in true }
   /// 这台电脑上不同步的几部分（设置页的勾）
@@ -231,6 +241,7 @@ import Observation
     self.store = store
     self.defaults = defaults
     self.mirrors = mirrors
+    iCloudEnabled = defaults.bool(forKey: Prefs.syncICloudEnabled)
     folder = defaults.string(forKey: Prefs.notesSyncFolder).map {
       URL(filePath: $0, directoryHint: .isDirectory)
     }
@@ -246,6 +257,17 @@ import Observation
     skipped = Set(defaults.stringArray(forKey: Prefs.syncSkipped) ?? [])
     newKindsHint = defaults.bool(forKey: Prefs.syncNewKindsHint)
     self.upgraded = upgraded
+    NotificationCenter.default.addObserver(
+      forName: NSNotification.Name.NSUbiquityIdentityDidChange, object: nil, queue: .main
+    ) { [weak self] _ in
+      MainActor.assumeIsolated {
+        guard let self, self.iCloudEnabled else { return }
+        self.cloudGeneration += 1
+        self.folder = nil
+        self.library = nil
+        self.syncNow()
+      }
+    }
   }
 
   /// 从只同步便签的版本（0.6.0）升上来、开着同步的这台：文件夹有、设置这一类没合过（没账本）、「同步的内容」的勾从没存过
@@ -291,23 +313,33 @@ import Observation
     defaults.removeObject(forKey: Prefs.syncNewKindsHint)
   }
 
-  var isEnabled: Bool { folder != nil && library != nil }
+  var isEnabled: Bool { iCloudEnabled || (folder != nil && library != nil) }
 
   // MARK: 开关
 
   /// 用这个文件夹同步：没有标记的写一个（新的库），有标记的接着用那个库。返回没开成的原因（nil = 开了，调用方接着
   /// start）。文件夹里已经有别的电脑在同步时合不合在一起，由调用方先问（NoteSyncDisk.inspect）
-  func enable(folder: URL) async -> String? {
+  func enable(folder: URL, newLibrary: String? = nil, cloudGeneration expected: Int? = nil) async
+    -> String?
+  {
     let inspection = await NoteSyncDisk.inspect(folder: folder, device: store.deviceID)
     guard inspection.exists else { return String(localized: "这个文件夹不在了") }
     if let refusal = Self.refusal(inspection) { return refusal }
     var library = inspection.marker?.library
     if library == nil {
-      let fresh = UUID().uuidString
+      let fresh = newLibrary ?? UUID().uuidString
       if let problem = await NoteSyncDisk.createMarker(in: folder, library: fresh) {
-        return problem
+        let latest = await NoteSyncDisk.inspect(folder: folder, device: store.deviceID)
+        guard newLibrary != nil, latest.marker?.library == fresh else { return problem }
       }
       library = fresh
+    }
+    if let expected, !iCloudEnabled || cloudGeneration != expected { return "iCloud 同步已关闭或账户已变更" }
+    if expected == nil {
+      cloudGeneration += 1
+      iCloudEnabled = false
+      defaults.removeObject(forKey: Prefs.syncICloudEnabled)
+      defaults.removeObject(forKey: Prefs.syncICloudAccount)
     }
     forgetServer()
     use(folder: folder, library: library)
@@ -352,6 +384,11 @@ import Observation
     } catch {
       return error.localizedDescription
     }
+    // 切到服务器时结束 iCloud 的账户跟踪，让尚未返回的云盘准备结果失效。
+    cloudGeneration += 1
+    iCloudEnabled = false
+    defaults.removeObject(forKey: Prefs.syncICloudEnabled)
+    defaults.removeObject(forKey: Prefs.syncICloudAccount)
     savePassword(account.password)
     password = account.password
     defaults.set(account.folder.absoluteString, forKey: Prefs.syncServer)
@@ -453,6 +490,10 @@ import Observation
   /// 它看到文件夹换了就收手：文件头），镜像等它走完再删
   func disable() {
     task?.cancel()
+    cloudGeneration += 1
+    iCloudEnabled = false
+    defaults.removeObject(forKey: Prefs.syncICloudEnabled)
+    defaults.removeObject(forKey: Prefs.syncICloudAccount)
     stop()
     SyncLedger.forget()
     for source in sources { source.syncStopped() }
@@ -466,6 +507,53 @@ import Observation
     peers = []
     lastSync = nil
     downloading = 0
+  }
+
+  /// 一键使用自动管理的 iCloud 云盘目录，系统未就绪时由现有定时轮询继续尝试。
+  func enableICloud() {
+    disable()
+    iCloudEnabled = true
+    defaults.set(true, forKey: Prefs.syncICloudEnabled)
+    start()
+  }
+
+  /// 每轮先核对系统账户和云盘目录，避免退出或切换 Apple 账户后继续使用上次缓存的路径。
+  private func prepareICloud() async -> Bool {
+    let generation = cloudGeneration
+    do {
+      let location = try await iCloudLocation()
+      guard iCloudEnabled, generation == cloudGeneration else { return false }
+      if let account = defaults.string(forKey: Prefs.syncICloudAccount), account != location.account
+      {
+        throw NoteSyncDisk.ICloudFailure.accountChanged
+      }
+      if folder != location.folder || library == nil {
+        // 同时首次开启的设备使用同一初始库编号，避免各自创建随机标记后互相阻挡。
+        let initialLibrary = "84BD9190-7E13-48BE-B6EC-00DD179B5745"
+        if let reason = await enable(
+          folder: location.folder, newLibrary: initialLibrary, cloudGeneration: generation)
+        {
+          throw NSError(
+            domain: "ICloudSync", code: 1, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+        guard iCloudEnabled, generation == cloudGeneration else { return false }
+        Log.storage.info("icloud-sync drive folder connected")
+      }
+      defaults.set(location.account, forKey: Prefs.syncICloudAccount)
+      cloudFailure = nil
+      return true
+    } catch {
+      guard iCloudEnabled, generation == cloudGeneration else { return false }
+      let reason = error.localizedDescription
+      if cloudFailure != reason {
+        Log.storage.error(
+          "icloud-sync prepare failed type=\(String(reflecting: type(of: error)), privacy: .public) reason=\(reason, privacy: .public)"
+        )
+        cloudFailure = reason
+      }
+      halt(.failed(reason))
+      return false
+    }
   }
 
   /// 开始（开着同步时）：马上一轮，之后每 interval 秒一轮
@@ -538,6 +626,11 @@ import Observation
 
   /// 合一轮、写出去（单测直接 await 它）。manual 同 syncNow
   func round(manual: Bool = false) async {
+    if iCloudEnabled {
+      status = .syncing
+      if !(await prepareICloud()) { return }
+    }
+    let cloudRound = cloudGeneration
     guard let folder, let library else { return }
     // 服务器拒过这组用户名密码（E1）：自动的轮不再带着它去试（每一次都是一次登录失败），停在原来的「密码不对」
     if rejected, !manual { return }
@@ -545,9 +638,6 @@ import Observation
     // 刹车的「继续」：每部分只用自己的额度，走到刹车那一步（这一轮定了停不停）才用掉
     let allowance = confirmed
     let notesOn = syncs(Self.notesPart) && featureOn(Self.notesPart)
-    let sources = self.sources.filter {
-      syncs($0.syncKind.rawValue) && featureOn($0.syncKind.rawValue)
-    }
     if notesOn { store.flush() }
     // 这一轮没整轮走完（停在哪一步）的话下一轮都照常合
     let previous = settled
@@ -564,7 +654,9 @@ import Observation
       if let pausedUntil, clock() < pausedUntil { return halt(.busy(pausedUntil)) }
       let result = await NoteSyncServer.pull(
         current, session: session, mirror: folder, device: store.deviceID,
-        images: notesOn ? store.images?.directory : nil, budget: NoteSyncServer.budget)
+        images: notesOn ? store.images?.directory : nil,
+        // 首次发布加密配置最多需要一次条件写入和一次读取，预留在每轮总额度里。
+        budget: NoteSyncServer.budget - (secretSync == nil ? 0 : 2))
       guard self.folder == folder, self.library == library else { return }
       if let failure = result.failure { return fail(failure) }
       if result.missing { return halt(.missingFolder) }
@@ -574,10 +666,54 @@ import Observation
       account = current
       pulled = result
     }
+    if let secretSync {
+      if syncs(SyncRecords.Kind.services.rawValue), featureOn(SyncRecords.Kind.services.rawValue) {
+        await secretSync.prepare(folder: folder, library: library)
+      } else {
+        secretSync.syncStopped()
+      }
+    }
+    guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+      return
+    }
+    var secretPublishProblem: String?
+    if let account, let secretSync, secretSync.access != nil {
+      do {
+        let replaced = try await NoteSyncServer.publishSecretConfiguration(
+          account, session: session, mirror: folder)
+        guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+          return
+        }
+        if replaced { await secretSync.prepare(folder: folder, library: library) }
+      } catch {
+        guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+          return
+        }
+        secretSync.syncStopped()
+        secretSync.report(error, stage: "webdav-configuration", library: library)
+        switch error {
+        case .busy, .unauthorized: return fail(error)
+        default: break
+        }
+        secretPublishProblem = error.message
+      }
+    }
+    guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+      return
+    }
+    let secretAccess = secretSync?.access
+    let sources = self.sources.filter {
+      ($0.syncKind == .secrets || syncs($0.syncKind.rawValue)) && featureOn($0.syncKind.rawValue)
+        && ($0.syncKind != .secrets
+          || (secretAccess != nil && syncs(SyncRecords.Kind.services.rawValue)))
+    }
     var snapshot = await NoteSyncDisk.read(
-      folder: folder, cache: cache, kinds: sources.map(\.syncKind), device: store.deviceID)
+      folder: folder, cache: cache, kinds: sources.map(\.syncKind), device: store.deviceID,
+      secretAccess: secretAccess)
     // 读的时候被关了、换了文件夹：这一轮作废
-    guard self.folder == folder, self.library == library else { return }
+    guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+      return
+    }
     cache = snapshot.cache
     downloading = snapshot.downloading
     if let pulled {
@@ -594,6 +730,9 @@ import Observation
       return halt(problem(for: stop, in: snapshot))
     }
     if snapshot.unreadableInfo.contains(store.deviceID) { return halt(.downloading) }
+    if let error = snapshot.secretProblem {
+      secretSync?.report(error, stage: "read", library: library)
+    }
     let epoch: Int
     do {
       epoch = try store.meta(Self.epochKey).flatMap { Int($0) } ?? 0
@@ -682,7 +821,7 @@ import Observation
     // 别的几类：一类一类合，落进各自的库（账本同一个事务），要写的文件交给 write；哪一类停了只跳过它
     var kindFiles: [SyncRecords.Kind: Data] = [:]
     var waiting: [String: Int] = [:]
-    var trouble: Problem?
+    var trouble: Problem? = secretPublishProblem.map(Problem.failed)
     for source in sources {
       let part = source.syncKind.rawValue
       switch merge(
@@ -720,9 +859,16 @@ import Observation
       name = await computerName()
       self.name = name
     }
+    // 读取或合并期间被停止密钥同步时丢弃这一轮密钥输出，其他类别照常写。
+    guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
+      return
+    }
+    if secretSync?.access?.id != secretAccess?.id {
+      kindFiles[.secrets] = nil
+    }
     let written = await NoteSyncDisk.write(
       plan, folder: folder, device: store.deviceID, name: name, epoch: next,
-      images: store.images?.directory, kinds: kindFiles)
+      images: store.images?.directory, kinds: kindFiles, secretAccess: secretAccess)
     // 拿下来的图已经在本机的图片目录里了（别处出了错、换了文件夹也一样）：按「没图」建的墙卡片、编辑器里的占位框换上它们
     store.imagesArrived(Set(written.downloaded.map(\.id)))
     // 写成了的便签：这次运行里新建的空白便签丢掉时要留墓碑（NoteStore.dropIfBlank）
@@ -753,6 +899,7 @@ import Observation
     confirmed = [:]
     braked = nil
     if let trouble { return halt(trouble) }
+    if sources.contains(where: { $0.syncKind == .secrets }) { secretSync?.succeeded() }
     status = .idle
     recovered()
   }
@@ -810,6 +957,9 @@ import Observation
     previous: Inputs?
   ) -> KindStep {
     guard !source.syncBusy else { return .skipped }
+    if source.syncKind == .secrets, let error = snapshot.secretProblem {
+      return .problem(.failed(error.localizedDescription))
+    }
     let part = source.syncKind.rawValue
     let me = store.deviceID
     var own: SyncRecords.File?
@@ -830,7 +980,13 @@ import Observation
     } catch {
       return .problem(.failed(String(localized: "\(source.syncKind.title)的同步记录读不出来")))
     }
-    let local = source.syncValues()
+    let local: [String: String]
+    do {
+      local = try source.syncValues()
+    } catch {
+      (source as? SecretSync)?.report(error, stage: "collect", library: library)
+      return .problem(.failed(error.localizedDescription))
+    }
     let inputs =
       snapshot.unsettled.contains(part)
       ? nil
@@ -863,6 +1019,7 @@ import Observation
       // 有一条是更新版本写的（多了这一版不认识的字段）：整类没落，等这台更新
       case .newer: return .problem(.newerFormat)
       case .failed: return .problem(.failed(String(localized: "\(source.syncKind.title)没存上")))
+      case .failure(let reason): return .problem(.failed(reason))
       }
     }
     // 和读到的自己那份按字节比（String 的相等按 Unicode 等价，只换了写法的改动会漏写）

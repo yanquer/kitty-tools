@@ -34,6 +34,8 @@ extension SelectionView {
 
   override func mouseDown(with event: NSEvent) {
     lastRawPoint = nil  // 吸附触感的「上一刻」从这一次按下重新算
+    if codes?.dismissCard() == true { return }
+    session.colorShiftArmed = false
     // 等着新的快捷键时点了一下：不改了（刚改完的那句提示也收掉）
     if rebinding != nil || !rebindTip.layer.isHidden { stopRebind() }
     let point = point(event)
@@ -54,7 +56,7 @@ extension SelectionView {
     let pressedBend = bendPressed
     bendPressed = nil
     if let armed, event.clickCount == 2, event.timestamp - armed.time < NSEvent.doubleClickInterval,
-      isAdjusting, tool == nil, !pickingText, selection?.contains(point) == true
+      isAdjusting, tool == nil, !pickingText, !erasing, selection?.contains(point) == true
     {
       return confirm()
     }
@@ -102,6 +104,42 @@ extension SelectionView {
       if pressInsidePickedText(point) { return }
       stopPickingText()
     }
+    if erasing, isAdjusting, selection?.contains(point) == true {
+      eraseBefore = annotations
+      erase(to: point)
+      return
+    }
+    if annotates, isAdjusting, modifiers.contains(.command), selection?.contains(point) == true {
+      clickSelected = nil
+      if let hit = annotation(at: point) {
+        toggleSelection(hit.id)
+      } else {
+        drag = .marquee(start: point, before: Set(selectedItems.map(\.id)))
+        marquee = CGRect(origin: point, size: .zero)
+      }
+      return
+    }
+    if isAdjusting, let hit = annotation(at: point), event.clickCount == 2,
+      hit.captionAnnotation?.contains(point) == true
+    {
+      selectAnnotations([hit.id])
+      return editCaption()
+    }
+    if isAdjusting, let hit = annotation(at: point), selectedItems.count > 1,
+      selectedItems.contains(where: { $0.id == hit.id })
+    {
+      let before = annotations
+      let source = Set(selectedItems.map(\.id))
+      if modifiers.contains(.option) {
+        let copies = Annotation.duplicateGroup(selectedItems, offset: .zero, existing: annotations)
+        annotations += copies
+        selectAnnotations(Set(copies.map(\.id)))
+      }
+      drag = .groupMove(
+        start: point, before: before, originals: annotations, ids: Set(selectedItems.map(\.id)),
+        copySource: modifiers.contains(.option) ? source : nil)
+      return
+    }
     if isAdjusting, let selection {
       // 双击箭头 / 直线的弯曲手柄：拉直（记一步撤销，本来就直的不记）。第一下也得按在它上面（见 bendPressed）
       let grip = annotationHandle(at: point)
@@ -134,7 +172,9 @@ extension SelectionView {
       if let hit {
         // ⌥：先复制一份（序号换下一个号）放在最上面，拖的是副本，光标带 +
         let before = annotations
-        let target = modifiers.contains(.option) ? duplicate(hit, offset: .zero) : hit
+        let target =
+          modifiers.contains(.option)
+          ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
         if target.id != hit.id { annotations.append(target) }
         selectedAnnotation = target.id
         (target.id == hit.id ? NSCursor.closedHand : .dragCopy).set()
@@ -150,8 +190,8 @@ extension SelectionView {
         case .counter:
           // 单击放一个序号（编号自动 +1）并选中；按着拖就是挪它，松手一共记一步撤销
           let before = annotations
-          let counter = Annotation(
-            shape: .counter(Annotation.nextCounter(in: annotations), center: point), style: style)
+          let number = Annotation.nextCounter(in: annotations, format: style.counterFormat)
+          let counter = Annotation(shape: .counter(number, center: point), style: style)
           annotations.append(counter)
           selectedAnnotation = counter.id
           drag = .moveAnnotation(counter, start: point, before: before, copyOf: nil)
@@ -172,6 +212,10 @@ extension SelectionView {
 
   override func mouseDragged(with event: NSEvent) {
     let point = point(event)
+    if eraseBefore != nil {
+      erase(to: point)
+      return
+    }
     modifiers = event.modifierFlags
     alignmentFeedback.update(with: event)
     dragsFeedback = true
@@ -203,7 +247,7 @@ extension SelectionView {
         original, by: CGSize(width: point.x - start.x, height: point.y - start.y), within: bounds)
     case .resize(let handle, let original)?:
       resize(handle, from: original, to: point)
-    case .annotate?, .moveAnnotation?, .resizeAnnotation?:
+    case .annotate?, .moveAnnotation?, .resizeAnnotation?, .groupMove?, .marquee?:
       dragAnnotation(to: point)
     case .moveToolbar(let start, let origin)?:
       NSCursor.closedHand.set()
@@ -225,6 +269,18 @@ extension SelectionView {
   func dragAnnotation(to point: CGPoint) {
     let constrained = modifiers.contains(.shift)
     switch drag {
+    case .groupMove(let start, _, let originals, let ids, _)?:
+      var delta = CGSize(width: point.x - start.x, height: point.y - start.y)
+      if constrained {
+        if abs(delta.width) > abs(delta.height) { delta.height = 0 } else { delta.width = 0 }
+      }
+      annotations = originals.map { ids.contains($0.id) ? $0.offset(by: delta) : $0 }
+    case .marquee(let start, let before)?:
+      let rect = CGRect(
+        x: min(start.x, point.x), y: min(start.y, point.y), width: abs(point.x - start.x),
+        height: abs(point.y - start.y))
+      marquee = rect
+      selectAnnotations(Annotation.selected(in: annotations, rect: rect, adding: before))
     case .annotate(let start)?:
       guard let tool else { return }
       guard tool == .pen else {
@@ -356,6 +412,10 @@ extension SelectionView {
   }
 
   override func mouseUp(with event: NSEvent) {
+    if eraseBefore != nil {
+      finishEraseStroke()
+      return
+    }
     let finished = drag
     guides = (nil, nil)
     lastRawPoint = nil
@@ -421,6 +481,15 @@ extension SelectionView {
         replace(original)
       }
       recordUndo(from: before)
+    case .groupMove(_, let before, let originals, _, let source)?:
+      if let source, annotations == originals {
+        annotations = before
+        selectAnnotations(source)
+      } else {
+        recordUndo(from: before)
+      }
+    case .marquee:
+      marquee = nil
     case .move?, .resize?, .moveToolbar?, .moveCard?, nil:
       break
     }
@@ -536,5 +605,19 @@ extension SelectionView {
     CGPoint(
       x: min(max(point.x, bounds.minX), bounds.maxX), y: min(max(point.y, bounds.minY), bounds.maxY)
     )
+  }
+
+  func updateCodes() {
+    guard window is SelectionOverlay else { return }
+    if codes == nil {
+      let codes = SelectionCodes(host: self)
+      codes.onFinish = { [weak self] in self?.session.finish(nil) }
+      self.codes = codes
+      if let toolbar { addSubview(codes.overlay, positioned: .below, relativeTo: toolbar) }
+    }
+    codes?.update(
+      image: image, selection: selection, viewSize: bounds.size,
+      enabled: annotates && isAdjusting && !movesSelection && !hasAnnotations
+        && tool == nil && draft == nil && !translating && !redacting && !autoTranslates)
   }
 }

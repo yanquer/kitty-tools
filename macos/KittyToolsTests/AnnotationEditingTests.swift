@@ -45,6 +45,54 @@ struct AnnotationEditingTests {
     #expect(h.view.annotations.count == 1)
   }
 
+  /// 通过实际序号托盘切换和编辑，验证点击、复制与撤销都保留独立编号。
+  @Test func counterFormatTrayKeepsIndependentSequences() throws {
+    let h = harness(tool: .counter)
+    let bar = try #require(h.styleBar)
+    func choose(_ format: String) throws -> NSButton {
+      let button = try #require(
+        bar.stack.arrangedSubviews.compactMap { $0 as? NSStackView }
+          .flatMap(\.arrangedSubviews).compactMap { $0 as? NSButton }
+          .first { $0.title == format })
+      #expect(NSApp.sendAction(try #require(button.action), to: button.target, from: button))
+      return button
+    }
+    let point = CGPoint(x: 400, y: 300)
+    h.click(point)
+    let first = try #require(h.view.annotations.first)
+    h.view.selectedAnnotation = nil
+    #expect(try choose("字母").accessibilityValue() as? String == "已选中")
+    let other = CGPoint(x: 540, y: 300)
+    h.click(other)
+    #expect(h.view.annotations.first == first)
+    #expect(h.view.annotations.last?.shape == .counter(1, center: other))
+    #expect(h.view.annotations.last?.style.counterFormat == .letters)
+    bar.onNumber(1)
+    #expect(h.view.annotations.last?.shape == .counter(2, center: other))
+    h.keyEquivalent(kVK_ANSI_Z, "z", flags: .command)
+    #expect(h.view.annotations.last?.shape == .counter(1, center: other))
+    h.keyEquivalent(kVK_ANSI_D, "d", flags: .command)
+    #expect(h.view.annotations.last?.style.counterFormat == .letters)
+    let nextPoint = CGPoint(x: 650, y: 300)
+    h.click(nextPoint)
+    #expect(h.view.annotations.last?.shape == .counter(3, center: nextPoint))
+    h.view.selectedAnnotation = nil
+    _ = try choose("数字")
+    let digitPoint = CGPoint(x: 400, y: 430)
+    h.click(digitPoint)
+    let secondDigit = try #require(h.view.annotations.last)
+    #expect(secondDigit.style.counterFormat == .digits)
+    #expect(secondDigit.shape == .counter(2, center: digitPoint))
+    _ = try choose("字母")
+    #expect(h.view.annotations.last?.id == secondDigit.id)
+    #expect(h.view.annotations.last?.shape == secondDigit.shape)
+    #expect(h.view.annotations.last?.style.counterFormat == .letters)
+    h.keyEquivalent(kVK_ANSI_Z, "z", flags: .command)
+    #expect(h.view.annotations.last == secondDigit)
+    h.keyEquivalent(kVK_ANSI_Z, "Z", flags: [.command, .shift])
+    #expect(h.view.annotations.last?.style.counterFormat == .letters)
+  }
+
   @Test func penDragAccumulatesPointsAndSelects() throws {
     let h = harness(tool: .pen)
     h.drag(CGPoint(x: 350, y: 250), CGPoint(x: 450, y: 330))
@@ -519,11 +567,19 @@ struct AnnotationEditingTests {
     let h = harness(tool: .rectangle)
     h.drag(CGPoint(x: 350, y: 250), CGPoint(x: 450, y: 350))
     h.move(CGPoint(x: 350, y: 280))  // 空心矩形认边线
+    // 吸管让放大镜可见，按住 ⇧ 滚轮仍改标注粗细，松开时取消本次格式切换。
+    try #require(h.styleBar).onEyedropper()
+    h.modifiers(.shift)
+    #expect(h.session.colorShiftArmed)
     h.scroll(up: true)
+    #expect(!h.session.colorShiftArmed)
+    h.modifiers([])
+    #expect(!h.session.colorUsesRGB)
     #expect(h.view.annotations.first?.style.weight == .large)
     h.scroll(up: false)
     h.scroll(up: false)
     #expect(h.view.annotations.first?.style.weight == .small)
+    h.key(kVK_Escape, "\u{1b}")
     h.view.tool = .counter
     h.click(CGPoint(x: 550, y: 300))
     let styleBar = try #require(h.view.subviews.lazy.compactMap { $0 as? StyleBar }.first)
@@ -602,8 +658,9 @@ struct AnnotationEditingTests {
     #expect(h.view.annotations.map(\.shape) == [box.offset(by: CGSize(width: 10, height: 0)).shape])
   }
 
-  // 吸管（拍板 O10）：点了之后放大镜出来，单击取中心像素的颜色给当前工具；点预设色作废；Esc 取消
-  @Test func eyedropperPicksColorFromTheShot() async throws {
+  /// 吸管在 HEX / RGB 下均取中心像素，单击或 C 保留截图会话，预设色与 Esc 沿用既有行为。
+  @Test(arguments: [false, true])
+  func eyedropperPicksColorFromTheShot(usesRGB: Bool) async throws {
     // 上半红、下半蓝（上下翻了就取错）
     let context = try #require(
       CGContext(
@@ -622,6 +679,12 @@ struct AnnotationEditingTests {
     styleBar.onEyedropper()
     h.move(CGPoint(x: 500, y: 450))  // 上半
     #expect(h.view.showsMagnifier)
+    if usesRGB {
+      h.modifiers(.shift)
+      h.modifiers([])
+    }
+    #expect(h.session.colorUsesRGB == usesRGB)
+    #expect(h.view.sampledColor?.hasPrefix(usesRGB ? "rgb(" : "#") == true)
     h.click(CGPoint(x: 500, y: 450))
     #expect(h.view.annotations.isEmpty)  // 这一下只取色，不画
     let custom = try #require(h.view.style.custom)

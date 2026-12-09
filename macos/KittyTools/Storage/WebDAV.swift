@@ -35,9 +35,11 @@ nonisolated struct WebDAV: Sendable {
     var size: Int
   }
 
-  enum Failure: Error, Equatable, Sendable {
-    /// 连不上（没联网、中途断了、找不到服务器、超时、证书不受信任）：系统给的原因
+  enum Failure: LocalizedError, Equatable, Sendable {
+    /// 连不上（没联网、找不到服务器、超时、证书不受信任）：系统给的原因
     case offline(String)
+    /// 本机镜像配置的读写失败，保留文件系统给出的原因。
+    case local(String)
     case unauthorized
     case forbidden
     case notFound
@@ -48,6 +50,8 @@ nonisolated struct WebDAV: Sendable {
     case full
     case status(Int)
     case invalid
+
+    var errorDescription: String? { message }
 
     /// 设置页、状态行上的一句话
     var message: String {
@@ -62,6 +66,7 @@ nonisolated struct WebDAV: Sendable {
       case .full: String(localized: "服务器上的空间满了")
       case .status(let code): String(localized: "服务器出错（HTTP \(String(code))）")
       case .invalid: String(localized: "服务器回的东西看不懂，可能不是 WebDAV 地址")
+      case .local(let reason): String(localized: "本机同步配置写入失败：\(reason)")
       }
     }
   }

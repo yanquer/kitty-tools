@@ -10,14 +10,23 @@
 
 import AppKit
 import Carbon.HIToolbox
+import OSLog
 
 final class ScrollCanvas: NSView, NSTextViewDelegate {
-  let image: CGImage
+  private(set) var image: CGImage
+  private let sourceImage: CGImage
+  var replacesOriginal: Bool { image !== sourceImage || isCropped }
+  private(set) var isTransforming = false
+  private var transformTask: Task<Void, Never>?
+  var onImageChange: () -> Void = {}
+  var onProblem: (String) -> Void = { Island.announce("\($0)") }
+  private(set) var erasing = false
   /// 像素 / 点
   let scale: CGFloat
 
   // 标注（同遮罩里的那套；单测直接设它们摆状态）
   var annotations: [Annotation] = [] { didSet { syncAnnotations() } }
+  var annotationClipboard = AnnotationClipboard.shared
   var tool: Annotation.Tool? {
     didSet {
       refreshCursor()
@@ -26,9 +35,25 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   }
   var selectedAnnotation: UUID? {
     didSet {
+      extraSelected = []
       updateChrome()
       onState()
     }
+  }
+  private(set) var extraSelected: Set<UUID> = [] {
+    didSet {
+      updateChrome()
+      onState()
+    }
+  }
+  private var marquee: CGRect? { didSet { overlay.marquee = marquee } }
+  var selectedItems: [Annotation] {
+    Annotation.selected(in: annotations, primary: selectedAnnotation, extras: extraSelected)
+  }
+  var selectionMix: Annotation.SelectionStyle { Annotation.selectionStyle(selectedItems) }
+  var canEditCaption: Bool {
+    !isTransforming && !hasPendingGesture && selectedItems.count == 1
+      && selected?.acceptsCaption == true
   }
   /// 新标注用的颜色和粗细
   var style = Annotation.Style()
@@ -44,19 +69,31 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   var onState: () -> Void = {}
 
   /// 样式托盘显示的样式：输入中的文字 > 选中的标注 > 新标注用的
-  var shownStyle: Annotation.Style { editor?.style ?? selected?.style ?? style }
+  var shownStyle: Annotation.Style {
+    editor?.style
+      ?? (selectionMix.mixedTools
+        ? selectedItems.first(where: { $0.tool.hasColor })?.style : selected?.style) ?? style
+  }
   /// 样式托盘跟着谁：同上的优先级（都没有就不出托盘）
-  var styleOwner: Annotation.Tool? { editor != nil ? .text : selected?.tool ?? tool }
+  var styleOwner: Annotation.Tool? {
+    editor != nil
+      ? .text
+      : selectionMix.mixedTools
+        ? (selectedItems.contains { $0.tool.hasColor } ? .rectangle : nil) : selected?.tool ?? tool
+  }
   /// 选中的序号的编号（托盘出「编号 − n +」）；选中的不是序号、正在输入文字时 nil
   var selectedCounterNumber: Int? {
-    guard editor == nil, case .counter(let number, _)? = selected?.shape else { return nil }
+    guard selectedItems.count <= 1, editor == nil, case .counter(let number, _)? = selected?.shape
+    else { return nil }
     return number
   }
-  var canUndo: Bool { !undoStack.isEmpty }
-  var canRedo: Bool { !redoStack.isEmpty }
+  var canUndo: Bool { !isTransforming && !undoKinds.isEmpty }
+  var canRedo: Bool { !isTransforming && !redoKinds.isEmpty }
   var hasAnnotations: Bool { !annotations.isEmpty || editor != nil }
   /// 正在输入文字（还没收下）
   var isTyping: Bool { editor != nil }
+  var hasChanges: Bool { hasAnnotations || !undoKinds.isEmpty }
+  var hasPendingGesture: Bool { isDraggingAnnotation || eraseBefore != nil }
 
   private let overlay: AnnotationCanvas
   /// 裁剪框那一层（框外压暗、边框和手柄），盖在标注层上面，不接鼠标
@@ -78,6 +115,14 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private var draft: Annotation? { didSet { syncAnnotations() } }
   private var undoStack: [[Annotation]] = []
   private var redoStack: [[Annotation]] = []
+  private enum HistoryKind {
+    case annotations
+    case transform(ImageTransform.Action)
+  }
+  private var undoKinds: [HistoryKind] = []
+  private var redoKinds: [HistoryKind] = []
+  private var eraseBefore: [Annotation]?
+  private var erasePoint: CGPoint?
   private var editor: Editor?
   private var drag: Drag?
   private var modifiers: NSEvent.ModifierFlags = []
@@ -95,7 +140,9 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     let undo = UndoManager()
     let id: UUID?
     let origin: CGPoint
+    let displayOrigin: CGPoint?
     var style: Annotation.Style
+    var isCaption = false
   }
 
   private enum Drag {
@@ -105,6 +152,10 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     case moveAnnotation(Annotation, start: CGPoint, before: [Annotation], copyOf: UUID?)
     case resizeAnnotation(Annotation, Annotation.Handle, before: [Annotation], offset: CGVector)
     /// 空格 + 拖动：平移画布（start 是按下时的点，窗口坐标）
+    case groupMove(
+      start: CGPoint, before: [Annotation], originals: [Annotation], ids: Set<UUID>,
+      copySource: Set<UUID>?)
+    case marquee(start: CGPoint, before: Set<UUID>)
     case pan(start: CGPoint)
     /// 拖裁剪框：按下时的框、按下的点、拖的是哪几条边（都没有 = 整个挪）
     case crop(original: CGRect, start: CGPoint, edges: CropEdges)
@@ -112,6 +163,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
 
   init(image: CGImage, scale: CGFloat) {
     self.image = image
+    sourceImage = image
     self.scale = scale
     overlay = AnnotationCanvas(image: image)
     super.init(
@@ -188,7 +240,21 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   /// 标注层显示的：已有的（正在编辑的那条文字由输入框显示）+ 正在拖出来的
   private func syncAnnotations() {
     let editing = editor?.id
-    var shown = annotations.filter { $0.id != editing }
+    var shown = annotations.compactMap { value -> Annotation? in
+      guard value.id == editing else { return value }
+      if let editor, value.watermark != nil, case .text(_, let origin) = value.shape {
+        var preview = value
+        preview.shape = .text(editor.field.string, origin: origin)
+        preview.style = editor.style
+        return preview
+      }
+      if editor?.isCaption == true {
+        var base = value
+        base.caption = nil
+        return base
+      }
+      return nil
+    }
     if let draft { shown.append(draft) }
     overlay.annotations = shown
     updateChrome()
@@ -196,7 +262,9 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   }
 
   private func updateChrome() {
-    overlay.chrome = (editor == nil ? selected : nil).map { ($0, zoom) }
+    overlay.group = editor == nil && selectedItems.count > 1 ? selectedItems : []
+    overlay.groupZoom = zoom
+    overlay.chrome = (editor == nil && selectedItems.count <= 1 ? selected : nil).map { ($0, zoom) }
   }
 
   // MARK: 标注
@@ -213,7 +281,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func annotationHandle(at point: CGPoint) -> (
     annotation: Annotation, handle: Annotation.Handle, point: CGPoint
   )? {
-    guard editor == nil, let selected else { return nil }
+    guard selectedItems.count <= 1, editor == nil, let selected else { return nil }
     let reach = 7 / max(zoom, 0.01)
     let distance = { (grip: (Annotation.Handle, CGPoint)) in
       hypot(grip.1.x - point.x, grip.1.y - point.y)
@@ -229,19 +297,10 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     annotations[index] = annotation
   }
 
-  /// 复制一份（新 id，序号换成下一个号）
-  private func duplicate(_ original: Annotation, offset: CGSize) -> Annotation {
-    var copy = original.duplicated(offset: offset)
-    if case .counter(_, let center) = copy.shape {
-      copy.shape = .counter(Annotation.nextCounter(in: annotations), center: center)
-    }
-    return copy
-  }
-
   /// 正拖着标注：撤销 / 重做 / 删除 / 复制 / 方向键都不响应（松手时按按下前的样子记一步撤销，中途改列表就对不上了）
   private var isDraggingAnnotation: Bool {
     switch drag {
-    case .annotate?, .moveAnnotation?, .resizeAnnotation?: true
+    case .annotate?, .moveAnnotation?, .resizeAnnotation?, .groupMove?, .marquee?: true
     default: false
     }
   }
@@ -250,7 +309,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func commit(_ next: [Annotation]) {
     guard next != annotations else { return }
     undoStack.append(annotations)
-    redoStack = []
+    rememberAnnotationStep()
     annotations = next
   }
 
@@ -258,30 +317,152 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func recordUndo(from before: [Annotation]) {
     guard annotations != before else { return }
     undoStack.append(before)
-    redoStack = []
+    rememberAnnotationStep()
     onState()
   }
 
+  /// 标注与图像变换共享顺序；只存操作和矢量快照，不把大位图塞入撤销栈。
   func undo() {
-    guard !isDraggingAnnotation else { return }
+    guard !isTransforming, !isDraggingAnnotation, eraseBefore == nil else { return }
     endEditing()
-    guard let previous = undoStack.popLast() else { return NSSound.beep() }
+    guard let kind = undoKinds.last else { return NSSound.beep() }
+    if case .transform(let action) = kind { return transform(action.inverse, replay: -1) }
+    guard let previous = undoStack.popLast() else { return }
+    _ = undoKinds.popLast()
+    redoKinds.append(.annotations)
     redoStack.append(annotations)
     annotations = previous
     if selected == nil { selectedAnnotation = nil }
   }
 
+  /// 重做维持同一操作顺序，变换失败时不提前移动历史游标。
   func redo() {
-    guard !isDraggingAnnotation else { return }
+    guard !isTransforming, !isDraggingAnnotation, eraseBefore == nil else { return }
     endEditing()
-    guard let next = redoStack.popLast() else { return NSSound.beep() }
+    guard let kind = redoKinds.last else { return NSSound.beep() }
+    if case .transform(let action) = kind { return transform(action, replay: 1) }
+    guard let next = redoStack.popLast() else { return }
+    _ = redoKinds.popLast()
+    undoKinds.append(.annotations)
     undoStack.append(annotations)
     annotations = next
     if selected == nil { selectedAnnotation = nil }
   }
 
+  /// 记录一笔并清重做，最多保留 100 次，避免长会话的矢量快照无限增长。
+  private func rememberAnnotationStep() {
+    undoKinds.append(.annotations)
+    redoKinds = []
+    redoStack = []
+    trimHistory()
+  }
+
+  /// 图像变换不持有额外位图历史，淘汰旧笔画时同时释放对应的矢量数组。
+  private func trimHistory() {
+    while undoKinds.count > 100 {
+      if case .annotations = undoKinds.removeFirst() { undoStack.removeFirst() }
+    }
+  }
+
+  /// 后台变换底图，完成后原子更新标注及撤销快照；取消或失败保持当前会话。
+  func transform(_ action: ImageTransform.Action, replay: Int = 0) {
+    guard !isTransforming, !isDraggingAnnotation, eraseBefore == nil, !redacting else { return }
+    endEditing()
+    let before = image
+    let size = bounds.size
+    isTransforming = true
+    onState()
+    let operation = UUID().uuidString
+    Log.capture.notice(
+      "标注图片变换开始 operation=\(operation, privacy: .public) action=\(action.rawValue, privacy: .public)"
+    )
+    transformTask = Task { [weak self] in
+      do {
+        let result = try await ImageTransform.image(before, action: action)
+        guard !Task.isCancelled, let self else { return }
+        let split = undoStack.count
+        let batches = ImageTransform.annotations(
+          [annotations] + undoStack + redoStack, action: action, size: size)
+        annotations = batches[0]
+        undoStack = Array(batches[1..<(1 + split)])
+        redoStack = Array(batches[(1 + split)...])
+        if replay < 0, let kind = undoKinds.popLast() {
+          redoKinds.append(kind)
+        } else if replay > 0, let kind = redoKinds.popLast() {
+          undoKinds.append(kind)
+        } else {
+          undoKinds.append(.transform(action))
+          redoKinds = []
+          redoStack = []
+          trimHistory()
+        }
+        image = result
+        overlay.image = result
+        setFrameSize(
+          CGSize(width: CGFloat(result.width) / scale, height: CGFloat(result.height) / scale))
+        overlay.frame = bounds
+        let mapping = ImageTransform.mapping(action, size: size)
+        crop = crop?.applying(mapping)
+        cropBefore = cropBefore?.applying(mapping)
+        isTransforming = false
+        syncAnnotations()
+        onImageChange()
+        Log.capture.notice("标注图片变换完成 operation=\(operation, privacy: .public)")
+      } catch {
+        guard !Task.isCancelled, let self else { return }
+        isTransforming = false
+        onState()
+        Log.capture.error(
+          "标注图片变换失败 operation=\(operation, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
+        )
+        onProblem(error.localizedDescription)
+      }
+    }
+  }
+
+  /// 会话关闭时停止采用后台结果，释放未完成的工作引用。
+  func cancelTransform() {
+    if isTransforming { Log.capture.notice("标注图片变换取消 stage=close") }
+    transformTask?.cancel()
+    transformTask = nil
+  }
+
+  /// 工具切换或松手时统一提交擦除笔画，不把后续鼠标序列留给旧工具。
+  private func finishErase() {
+    guard let before = eraseBefore else { return }
+    eraseBefore = nil
+    erasePoint = nil
+    recordUndo(from: before)
+  }
+
+  /// 对象橡皮擦只改变本次标注，拖动过程中不逐个产生撤销步骤。
+  func chooseEraser() {
+    guard !isTransforming else { return }
+    finishErase()
+    endEditing()
+    pickingColor = false
+    tool = nil
+    selectedAnnotation = nil
+    erasing.toggle()
+    refreshCursor()
+    onState()
+    Island.announce(erasing ? "对象橡皮擦，拖过删除整条标注" : "已收起对象橡皮擦")
+  }
+
+  /// 从上一个鼠标点到当前点按整段轨迹求交，命中的对象整条移除。
+  private func erase(to point: CGPoint) {
+    let from = erasePoint ?? point
+    annotations.removeAll {
+      $0.intersectsEraser(from: from, to: point, radius: 4 / max(zoom, 0.01))
+    }
+    erasePoint = point
+  }
+
   /// 再按一次同一个工具就收起；选上时读这个工具上次的样式
   func choose(_ next: Annotation.Tool?) {
+    guard !isTransforming else { return }
+    finishErase()
+    erasing = false
     // 裁着时选了工具（⌘ 工具键、点工具栏）：先收下这个框
     finishCropping(apply: true)
     endEditing()
@@ -360,23 +541,33 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     next[index] = selected.renumbered(number + delta)
     commit(next)
     onState()
+    if let shown = selectedCounterNumber {
+      Island.announce("编号 \(selected.style.counterFormat.label(shown))")
+    }
   }
 
   /// 改颜色 / 粗细 / 选项：作用于正在输入的文字、选中的标注或当前工具的新标注，并记成那个工具的样式
   func restyle(_ change: (inout Annotation.Style) -> Void) {
+    guard !isTransforming else { return }
     if var editor {
       change(&editor.style)
       self.editor = editor
       apply(editor.style, to: editor.field)
       layoutEditor()
-      remember(editor.style, for: .text)
-    } else if let id = selectedAnnotation,
-      let index = annotations.firstIndex(where: { $0.id == id })
-    {
-      var next = annotations
-      change(&next[index].style)
+      if annotations.contains(where: { $0.id == editor.id && $0.watermark != nil }) {
+        syncAnnotations()
+      }
+      if !editor.isCaption,
+        !annotations.contains(where: { $0.id == editor.id && $0.watermark != nil })
+      {
+        remember(editor.style, for: .text)
+      }
+    } else if !selectedItems.isEmpty {
+      let ids = Set(selectedItems.map(\.id))
+      let next = Annotation.restyled(
+        annotations, ids: ids, colorOnly: selectionMix.mixedTools, change: change)
       commit(next)
-      remember(next[index].style, for: next[index].tool)
+      if let selected, selected.watermark == nil { remember(selected.style, for: selected.tool) }
     } else if let tool {
       var changed = style
       change(&changed)
@@ -390,36 +581,113 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     if owner == tool { style = changed }
   }
 
+  /// 删除当前整组选中对象，关联文字随所属线条一同移除。
   func deleteSelected() {
-    guard !isDraggingAnnotation, let id = selectedAnnotation else { return }
-    selectedAnnotation = nil
-    commit(annotations.filter { $0.id != id })
+    guard !isDraggingAnnotation else { return }
+    let ids = Set(selectedItems.map(\.id))
+    guard !ids.isEmpty else { return }
+    selectAnnotations([])
+    commit(annotations.filter { !ids.contains($0.id) })
   }
 
-  /// ⌘D：选中的标注复制一份，往右下偏 12（原点左下，y 是 −12），选中副本
+  /// 批量复制形成一笔撤销，序号分配与单对象复制保持同一规则。
   private func duplicateSelected() {
-    guard !isDraggingAnnotation, let selected else { return }
-    let copy = duplicate(selected, offset: CGSize(width: 12, height: -12))
-    commit(annotations + [copy])
-    selectedAnnotation = copy.id
+    guard !isDraggingAnnotation, !selectedItems.isEmpty else { return }
+    let copies = Annotation.duplicateGroup(
+      selectedItems, offset: CGSize(width: 12, height: -12), existing: annotations)
+    commit(annotations + copies)
+    selectAnnotations(Set(copies.map(\.id)))
   }
 
-  /// 方向键微调选中的标注
+  /// 只在普通编辑状态转移标注，变换、手势和文字编辑期间保留原画布状态。
+  var canUseAnnotationClipboard: Bool {
+    !isTransforming && drag == nil && eraseBefore == nil && editor == nil && !pickingColor
+  }
+
+  /// 从当前画布选区复制，或粘到当前滚动视口并记一步撤销。
+  func useAnnotationClipboard(_ action: AnnotationClipboard.Action) {
+    guard canUseAnnotationClipboard else { return }
+    switch action {
+    case .copy:
+      let count = annotationClipboard.copy(selectedItems)
+      Island.announce(count == 0 ? "请先选择可复制的标注" : "已复制 \(count) 条标注")
+    case .paste:
+      guard annotationClipboard.hasContent else { return Island.announce("请先复制标注") }
+      let viewport = (enclosingScrollView?.documentVisibleRect ?? visibleRect).intersection(bounds)
+      let copies = annotationClipboard.paste(in: viewport, existing: annotations)
+      guard !copies.isEmpty else { return Island.announce("当前没有可粘贴的图像区域") }
+      commit(annotations + copies)
+      selectAnnotations(Set(copies.map(\.id)))
+      Island.announce("已粘贴 \(copies.count) 条标注")
+    }
+  }
+
+  /// 方向键按同一位移移动整组选中对象。
   private func nudge(_ dx: CGFloat, _ dy: CGFloat) {
-    guard !isDraggingAnnotation, let selected else { return NSSound.beep() }
-    let before = annotations
-    replace(selected.offset(by: CGSize(width: dx, height: dy)))
-    recordUndo(from: before)
+    guard !isDraggingAnnotation, !selectedItems.isEmpty else { return NSSound.beep() }
+    let ids = Set(selectedItems.map(\.id))
+    commit(
+      annotations.map { ids.contains($0.id) ? $0.offset(by: CGSize(width: dx, height: dy)) : $0 })
   }
 
-  /// 合成好的长图：没画标注就是原图（拍板 C2，很长的图重渲一张峰值内存翻倍）；有裁剪框就只渲框里那一块（不先渲整张再裁）
-  func composed() -> CGImage {
+  /// 临时多选不写入文档；保持主选中身份，旧的单选入口仍可直接赋值。
+  func selectAnnotations(_ ids: Set<UUID>, preferred: UUID? = nil) {
+    let live = annotations.filter { ids.contains($0.id) }
+    selectedAnnotation =
+      preferred.flatMap { id in live.contains { $0.id == id } ? id : nil } ?? live.first?.id
+    extraSelected = Set(live.map(\.id)).subtracting(selectedAnnotation.map { [$0] } ?? [])
+  }
+
+  /// 一次命令点选追加或移除一个对象，不改变其他对象的选中状态。
+  private func toggleSelection(_ id: UUID) {
+    var ids = Set(selectedItems.map(\.id))
+    if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+    selectAnnotations(ids, preferred: selectedAnnotation)
+    Island.announce("已选择 \(ids.count) 条标注")
+  }
+
+  /// 水印沿用文字的编辑、颜色与字号，区域只取当前整图，不烘焙到原像素。
+  func addWatermark() {
+    guard !isTransforming, !hasPendingGesture else { return }
     endEditing()
-    if annotations.isEmpty { return cropPixels.flatMap { image.cropping(to: $0) } ?? image }
+    let value = Annotation.watermark(in: bounds)
+    commit(annotations + [value])
+    selectedAnnotation = value.id
+    beginEditing(at: CGPoint(x: bounds.minX + 16, y: bounds.maxY - 16), existing: value)
+  }
+
+  /// 角度和透明度单次选择形成一步撤销，不改普通文字工具记忆。
+  func restyleWatermark(_ change: (inout Annotation.Watermark) -> Void) {
+    guard !isTransforming, !hasPendingGesture else { return }
+    endEditing()
+    guard selectedItems.count == 1, let selected, var value = selected.watermark else { return }
+    change(&value)
+    var next = selected
+    next.watermark = value
+    commit(annotations.map { $0.id == next.id ? next : $0 })
+    onState()
+  }
+
+  var shownWatermark: Annotation.Watermark? { selectedItems.count == 1 ? selected?.watermark : nil }
+
+  /// 编辑唯一选中的普通箭头或线条的说明，复用原生文本框和文本撤销栈。
+  func editCaption() {
+    guard canEditCaption, let selected else { return }
+    beginEditing(at: selected.captionOrigin, captionHost: selected)
+  }
+
+  /// 只合成裁剪框内的像素。调用方决定失败时是否继续使用原图。
+  func composedStrictly() -> CGImage? {
+    endEditing()
+    if annotations.isEmpty {
+      if let cropPixels { return image.cropping(to: cropPixels) }
+      return image
+    }
     let pixels = cropPixels ?? CGRect(x: 0, y: 0, width: image.width, height: image.height)
     return Annotation.render(annotations, over: image, pixelRect: pixels, viewSize: bounds.size)
-      ?? image
   }
+
+  func composed() -> CGImage { composedStrictly() ?? image }
 
   /// 有没有裁（框不是整张）
   var isCropped: Bool { cropPixels != nil }
@@ -540,7 +808,8 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   // MARK: 文字
 
   /// 在 origin（文字左上角）开始输入；existing 是双击的已有文字标注
-  func beginEditing(at origin: CGPoint, existing: Annotation? = nil) {
+  func beginEditing(at origin: CGPoint, existing: Annotation? = nil, captionHost: Annotation? = nil)
+  {
     endEditing()
     let field = EditorField(frame: .zero)
     field.isRichText = false
@@ -550,6 +819,8 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     field.textContainer?.lineFragmentPadding = 0
     field.isHorizontallyResizable = true
     field.isVerticallyResizable = true
+    // 零尺寸初始化的 NSTextView 默认最大宽度也是零，显式放开后才能显示已有文字。
+    field.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     field.textContainer?.widthTracksTextView = false
     field.textContainer?.heightTracksTextView = false
     field.textContainer?.containerSize = CGSize(
@@ -557,15 +828,21 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     field.wantsLayer = true
     field.selectedTextAttributes = [.backgroundColor: Style.Shot.accent.withAlphaComponent(0.4)]
     field.delegate = self
-    let style = existing?.style ?? self.style
+    let style = captionHost?.captionStyle ?? existing?.style ?? self.style
     apply(style, to: field)
     if case .text(let string, _)? = existing?.shape { field.string = string }
-    editor = Editor(field: field, id: existing?.id, origin: origin, style: style)
+    if let captionHost { field.string = captionHost.caption?.text ?? "" }
+    let display =
+      existing?.textTransform == nil
+      ? nil : existing.map { CGPoint(x: $0.bounds.minX, y: $0.bounds.maxY) }
+    editor = Editor(
+      field: field, id: captionHost?.id ?? existing?.id, origin: origin, displayOrigin: display,
+      style: style, isCaption: captionHost != nil)
     addSubview(field)
     layoutEditor()
     window?.makeFirstResponder(field)
     if existing != nil { field.selectAll(nil) }
-    selectedAnnotation = existing?.id
+    selectedAnnotation = captionHost?.id ?? existing?.id
     syncAnnotations()
   }
 
@@ -580,7 +857,19 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     var next = annotations
     var chosen = editor.id
     let index = editor.id.flatMap { id in next.firstIndex { $0.id == id } }
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if editor.isCaption {
+      if let index {
+        next[index].caption =
+          text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          ? nil
+          : Annotation.Caption(
+            text: text, style: editor.style, orientation: next[index].caption?.orientation)
+        if next[index].caption != nil {
+          next[index].style.color = editor.style.color
+          next[index].style.custom = editor.style.custom
+        }
+      }
+    } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       if let index { next.remove(at: index) }
     } else if let index {
       next[index].shape = .text(text, origin: editor.origin)
@@ -625,14 +914,37 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func layoutEditor() {
     guard let editor else { return }
     let frame = Annotation.textFrame(
-      editor.field.string, origin: editor.origin, size: editor.style.textSize)
+      editor.field.string, origin: editor.displayOrigin ?? editor.origin,
+      size: editor.style.textSize)
     let pad = editor.style.option == 2 ? Annotation.platePadding : CGSize(width: 3, height: 3)
     if editor.field.textContainerInset != pad { editor.field.textContainerInset = pad }
     editor.field.frame = frame.insetBy(dx: -pad.width, dy: -pad.height)
     if editor.field.outline != nil { editor.field.needsDisplay = true }
   }
 
-  func textDidChange(_ notification: Notification) { layoutEditor() }
+  /// 水印最多 200 个、关联说明最多 2000 个 UTF-16 单元，普通文字沿用原来的编辑规则。
+  func textView(
+    _ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?
+  ) -> Bool {
+    let watermark = annotations.contains { $0.id == editor?.id && $0.watermark != nil }
+    guard editor?.isCaption == true || watermark else { return true }
+    let limit = watermark ? 200 : 2000
+    let length = (textView.string as NSString).length
+    guard range.length <= length,
+      length - range.length + ((replacementString ?? "") as NSString).length <= limit
+    else {
+      onProblem(watermark ? "水印文字过长，请缩短到 200 个字符以内" : "关联文字过长，请缩短后再输入")
+      return false
+    }
+    return true
+  }
+
+  func textDidChange(_ notification: Notification) {
+    layoutEditor()
+    if annotations.contains(where: { $0.id == editor?.id && $0.watermark != nil }) {
+      syncAnnotations()
+    }
+  }
 
   /// 输入法组字（marked text）不走 textDidChange，但每次都会动选区：跟着改大小
   func textViewDidChangeSelection(_ notification: Notification) { layoutEditor() }
@@ -670,6 +982,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   }
 
   override func mouseDown(with event: NSEvent) {
+    guard !isTransforming else { return }
     let point = convert(event.locationInWindow, from: nil)
     mouse = point
     modifiers = event.modifierFlags
@@ -707,6 +1020,39 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     }
     // 在输入文字时点了输入框外面：先把文字收下，这一下不做别的
     if endEditing() { return }
+    if erasing {
+      eraseBefore = annotations
+      erase(to: point)
+      return
+    }
+    let clicked = annotation(at: point)
+    if modifiers.contains(.command) {
+      if let clicked {
+        toggleSelection(clicked.id)
+      } else {
+        drag = .marquee(start: point, before: Set(selectedItems.map(\.id)))
+        marquee = CGRect(origin: point, size: .zero)
+      }
+      return
+    }
+    if event.clickCount == 2, let clicked, clicked.captionAnnotation?.contains(point) == true {
+      selectAnnotations([clicked.id])
+      return editCaption()
+    }
+    if let clicked, selectedItems.count > 1, selectedItems.contains(where: { $0.id == clicked.id })
+    {
+      let before = annotations
+      let source = Set(selectedItems.map(\.id))
+      if modifiers.contains(.option) {
+        let copies = Annotation.duplicateGroup(selectedItems, offset: .zero, existing: annotations)
+        annotations += copies
+        selectAnnotations(Set(copies.map(\.id)))
+      }
+      drag = .groupMove(
+        start: point, before: before, originals: annotations, ids: Set(selectedItems.map(\.id)),
+        copySource: modifiers.contains(.option) ? source : nil)
+      return
+    }
     // 双击箭头 / 直线的弯曲手柄：拉直（第一下也得按在它上面）
     let grip = annotationHandle(at: point)
     if event.clickCount == 2, let grip, grip.handle == .bend, grip.annotation.id == pressedBend {
@@ -730,7 +1076,9 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     if let hit {
       // ⌥：先复制一份（序号换下一个号）放在最上面，拖的是副本，光标带 +
       let before = annotations
-      let target = modifiers.contains(.option) ? duplicate(hit, offset: .zero) : hit
+      let target =
+        modifiers.contains(.option)
+        ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
       if target.id != hit.id { annotations.append(target) }
       selectedAnnotation = target.id
       (target.id == hit.id ? NSCursor.closedHand : .dragCopy).set()
@@ -746,8 +1094,8 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     case .counter:
       // 单击放一个序号（编号自动 +1）并选中；按着拖就是挪它，松手一共记一步撤销
       let before = annotations
-      let counter = Annotation(
-        shape: .counter(Annotation.nextCounter(in: annotations), center: point), style: style)
+      let number = Annotation.nextCounter(in: annotations, format: style.counterFormat)
+      let counter = Annotation(shape: .counter(number, center: point), style: style)
       annotations.append(counter)
       selectedAnnotation = counter.id
       drag = .moveAnnotation(counter, start: point, before: before, copyOf: nil)
@@ -759,6 +1107,10 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   override func mouseDragged(with event: NSEvent) {
     let point = convert(event.locationInWindow, from: nil)
     mouse = point
+    if eraseBefore != nil {
+      erase(to: point)
+      return
+    }
     modifiers = event.modifierFlags
     dragPoint = point
     if case .pan(let start)? = drag {
@@ -799,6 +1151,18 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func dragAnnotation(to point: CGPoint) {
     let constrained = modifiers.contains(.shift)
     switch drag {
+    case .groupMove(let start, _, let originals, let ids, _)?:
+      var delta = CGSize(width: point.x - start.x, height: point.y - start.y)
+      if constrained {
+        if abs(delta.width) > abs(delta.height) { delta.height = 0 } else { delta.width = 0 }
+      }
+      annotations = originals.map { ids.contains($0.id) ? $0.offset(by: delta) : $0 }
+    case .marquee(let start, let before)?:
+      let rect = CGRect(
+        x: min(start.x, point.x), y: min(start.y, point.y), width: abs(point.x - start.x),
+        height: abs(point.y - start.y))
+      marquee = rect
+      selectAnnotations(Annotation.selected(in: annotations, rect: rect, adding: before))
     case .annotate(let start)?:
       guard let tool else { return }
       guard tool == .pen else {
@@ -833,6 +1197,12 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   }
 
   override func mouseUp(with event: NSEvent) {
+    if let before = eraseBefore {
+      eraseBefore = nil
+      erasePoint = nil
+      recordUndo(from: before)
+      return
+    }
     let finished = drag
     dragPoint = nil
     drag = nil
@@ -864,6 +1234,16 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
       if let crop, crop.width < Self.minCrop || crop.height < Self.minCrop {
         self.crop = original.size == .zero ? (cropAtPress ?? bounds) : original
       }
+    case .groupMove(_, let before, let originals, _, let source)?:
+      if let source, annotations == originals {
+        annotations = before
+        selectAnnotations(source)
+      } else {
+        recordUndo(from: before)
+      }
+    case .marquee?:
+      marquee = nil
+      Island.announce("已选择 \(selectedItems.count) 条标注")
     case .pan?, nil:
       break
     }
@@ -874,7 +1254,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   private func refreshCursor() {
     guard let point = mouse else { return }
     if isSpaceDown { return NSCursor.openHand.set() }
-    if pickingColor { return NSCursor.crosshair.set() }
+    if pickingColor || erasing { return NSCursor.crosshair.set() }
     if isCropping {
       guard let edges = cropEdges(at: point) else { return NSCursor.crosshair.set() }
       if edges.isEmpty { return NSCursor.openHand.set() }
@@ -900,6 +1280,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
   // MARK: 键盘
 
   override func keyDown(with event: NSEvent) {
+    if isTransforming { return super.keyDown(with: event) }
     let code = Int(event.keyCode)
     if code == kVK_Space {
       if !event.isARepeat {
@@ -920,12 +1301,26 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     }
     if ShotKey.matching(event) == .crop { return toggleCropping() }
     // 十种工具照截图时的快捷键（ShotKeys，能改，再按一次收起）
+    if ShotKey.matching(event) == .erase { return chooseEraser() }
     if let tool = ShotKey.matching(event)?.tool { return choose(tool) }
     let flags = event.modifierFlags.intersection([.command, .control, .option])
     let step: CGFloat = event.modifierFlags.contains(.shift) ? 10 : 1
     guard flags.isEmpty else { return super.keyDown(with: event) }
     switch code {
     case kVK_Escape:
+      if case .marquee(_, let before)? = drag {
+        drag = nil
+        marquee = nil
+        selectAnnotations(before)
+        return
+      }
+      if let before = eraseBefore {
+        annotations = before
+        eraseBefore = nil
+        erasePoint = nil
+        return
+      }
+      if erasing { return chooseEraser() }
       // 取色 → 收下输入中的文字 → 收起工具 → 取消选中；都没有就交给窗口（关掉）
       if pickingColor {
         pickingColor = false
@@ -960,6 +1355,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
     // 撤销、重做和带 ⌘ 的工具键照截图时的快捷键（ShotKeys）；⌘D 复制标注固定
     switch ShotKey.matching(event) {
+    case .erase?: chooseEraser()
     case .undo?: undo()
     case .redo?: redo()
     case let key? where key.tool != nil: choose(key.tool)

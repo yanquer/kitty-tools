@@ -6,7 +6,8 @@ extension SelectionView {
   // MARK: 文字
 
   /// 在 origin（文字左上角）开始输入；existing 是双击的已有文字标注
-  func beginEditing(at origin: CGPoint, existing: Annotation? = nil) {
+  func beginEditing(at origin: CGPoint, existing: Annotation? = nil, captionHost: Annotation? = nil)
+  {
     endEditing()
     let field = EditorField(frame: .zero)
     field.isRichText = false
@@ -16,6 +17,8 @@ extension SelectionView {
     field.textContainer?.lineFragmentPadding = 0
     field.isHorizontallyResizable = true
     field.isVerticallyResizable = true
+    // 零尺寸初始化的 NSTextView 默认最大宽度也是零，显式放开后才能显示已有文字。
+    field.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
     field.textContainer?.widthTracksTextView = false
     field.textContainer?.heightTracksTextView = false
     field.textContainer?.containerSize = CGSize(
@@ -24,15 +27,18 @@ extension SelectionView {
     // 双击重新编辑时全选：选中底色用品牌粉，字保留自己的颜色（截图家族不用系统强调色）
     field.selectedTextAttributes = [.backgroundColor: Style.Shot.accent.withAlphaComponent(0.4)]
     field.delegate = self
-    let style = existing?.style ?? style
+    let style = captionHost?.captionStyle ?? existing?.style ?? style
     apply(style, to: field)
     if case .text(let string, _)? = existing?.shape { field.string = string }
-    editor = Editor(field: field, id: existing?.id, origin: origin, style: style)
+    if let captionHost { field.string = captionHost.caption?.text ?? "" }
+    editor = Editor(
+      field: field, id: captionHost?.id ?? existing?.id, origin: origin, style: style,
+      isCaption: captionHost != nil)
     addSubview(field, positioned: .below, relativeTo: toolbar)
     layoutEditor()
     window?.makeFirstResponder(field)
     if existing != nil { field.selectAll(nil) }
-    selectedAnnotation = existing?.id
+    selectedAnnotation = captionHost?.id ?? existing?.id
     syncAnnotations()
   }
 
@@ -47,7 +53,19 @@ extension SelectionView {
     var next = annotations
     var chosen = editor.id
     let index = editor.id.flatMap { id in next.firstIndex { $0.id == id } }
-    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+    if editor.isCaption {
+      if let index {
+        next[index].caption =
+          text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          ? nil
+          : Annotation.Caption(
+            text: text, style: editor.style, orientation: next[index].caption?.orientation)
+        if next[index].caption != nil {
+          next[index].style.color = editor.style.color
+          next[index].style.custom = editor.style.custom
+        }
+      }
+    } else if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
       if let index { next.remove(at: index) }
     } else if let index {
       next[index].shape = .text(text, origin: editor.origin)
@@ -104,17 +122,33 @@ extension SelectionView {
     if editor.field.outline != nil { editor.field.needsDisplay = true }
   }
 
-  func textDidChange(_ notification: Notification) { layoutEditor() }
+  func textView(
+    _ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?
+  ) -> Bool {
+    let watermark = annotations.contains { $0.id == editor?.id && $0.watermark != nil }
+    guard editor?.isCaption == true || watermark else { return true }
+    let limit = watermark ? 200 : 2000
+    let length = (textView.string as NSString).length
+    guard range.length <= length,
+      length - range.length + ((replacementString ?? "") as NSString).length <= limit
+    else {
+      announce(watermark ? "水印文字过长，请缩短到 200 个字符以内" : "关联文字过长，请缩短后再输入")
+      return false
+    }
+    return true
+  }
 
-  /// 输入法组字（marked text）不走 textDidChange，但每次都会动选区：跟着改大小
-  func textViewDidChangeSelection(_ notification: Notification) { layoutEditor() }
-
-  func undoManager(for view: NSTextView) -> UndoManager? { editor?.undo }
-
-  /// Esc 收下文字（开着 HUD 菜单时先收菜单；输入法组字时 Esc 先给输入法，不会走到这里）；↩ 换行
   func textView(_ textView: NSTextView, doCommandBy selector: Selector) -> Bool {
     guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
     escape()
     return true
   }
+
+  func textDidChange(_ notification: Notification) {
+    layoutEditor()
+    if annotations.contains(where: { $0.id == editor?.id && $0.watermark != nil }) {
+      syncAnnotations()
+    }
+  }
+
 }

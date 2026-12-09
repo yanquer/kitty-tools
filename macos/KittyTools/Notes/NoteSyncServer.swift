@@ -20,9 +20,11 @@
 //   标记、device.json、墓碑、一类一类的，再便签、图片；剩下的下一轮。服务器说请求太多（429 / 503）立刻停，NoteSyncer 退避。
 //   ponytail: 按轮限，不按时间窗——各家限额不公开（坚果云网上说每半小时几百到一千多次），撞上了靠退避
 // - 账（服务器上每个文件的 ETag、改动时间、大小，和镜像里那份的文件号 + 改动时间 + 大小）存在镜像根上的 `.server.json`。
+// 加密配置 secret-sync.json 先用条件写入确认唯一版本，再发送设备的加密记录；并发时采用服务器配置。
 // 全在 @concurrent 里（mac-native §3：网络、读写镜像都不放主线程），只收发 Sendable 的值。
 
 import Foundation
+import OSLog
 
 nonisolated enum NoteSyncServer {
   /// 每轮最多几个 GET / PUT / DELETE / MKCOL / MOVE（文件头）
@@ -81,6 +83,8 @@ nonisolated enum NoteSyncServer {
     let parts = path.split(separator: "/").map(String.init)
     switch parts.count {
     case 1 where parts[0] == NoteSyncFolder.markerName:
+      return (NoteSyncDisk.maxSmallBytes, 0)
+    case 1 where parts[0] == SecretSyncCipher.configurationName:
       return (NoteSyncDisk.maxSmallBytes, 0)
     case 2 where parts[0] == NoteSyncFolder.imagesName:
       guard let id = NoteImageStore.identifier(ofFileNamed: parts[1]),
@@ -259,6 +263,46 @@ nonisolated enum NoteSyncServer {
     }
     writeLedger(ledger, mirror)
     return result
+  }
+
+  /// 加密数据写入镜像前，先以不覆盖方式发布配置；并发创建时采用服务器已存在的版本。
+  /// 返回是否换用了服务器配置，调用方据此重新取得对应的钥匙串密钥。
+  @concurrent static func publishSecretConfiguration(
+    _ account: WebDAV.Account, session: URLSession, mirror: URL
+  ) async throws(WebDAV.Failure) -> Bool {
+    let name = SecretSyncCipher.configurationName
+    let url = mirror.appending(path: name)
+    var ledger = readLedger(mirror, account: account)
+    guard let stamp = local(url), stamp.size <= NoteSyncDisk.maxSmallBytes else {
+      throw WebDAV.Failure.invalid
+    }
+    if ledger.files[name]?.local == stamp { return false }
+    Log.storage.debug(
+      "secret-sync webdav configuration begin mirror=\(mirror.lastPathComponent, privacy: .public)")
+    let dav = WebDAV(account: account, session: session)
+    do {
+      try await dav.put(file: url, to: [name], ifAbsent: true)
+      ledger.files[name] = Entry(size: stamp.size, local: stamp)
+      writeLedger(ledger, mirror)
+      Log.storage.info(
+        "secret-sync webdav configuration published mirror=\(mirror.lastPathComponent, privacy: .public)"
+      )
+      return false
+    } catch let failure where failure == .exists {
+      // 另一台先发布：此时尚未按本机候选密钥写加密记录，替换配置后重新解锁即可。
+      guard let data = try await dav.get([name]), data.count <= NoteSyncDisk.maxSmallBytes else {
+        throw WebDAV.Failure.invalid
+      }
+      do { try save(data, to: url, modified: nil) } catch {
+        throw .local(error.localizedDescription)
+      }
+      ledger.files[name] = Entry(size: data.count, local: local(url))
+      writeLedger(ledger, mirror)
+      Log.storage.info(
+        "secret-sync webdav configuration adopted mirror=\(mirror.lastPathComponent, privacy: .public)"
+      )
+      return true
+    }
   }
 
   // MARK: 送上去

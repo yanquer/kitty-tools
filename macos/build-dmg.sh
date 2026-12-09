@@ -71,7 +71,7 @@ if [[ "$BETA" != 1 ]]; then
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 # 先存变量再判断：pipefail 下 grep -q 提前退出会让管道报错，导致漏报
-ENT=$(codesign -d --entitlements - "$APP" 2>&1 || true)
+ENT=$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)
 [[ "$ENT" != *get-task-allow* ]] || { echo "get-task-allow 混入发布包"; exit 1; }
 # ARCHS 跟着构建机走（PR #21）：发出去的每个可执行文件都要正好是 $ARCH，不然 _arm64 的包里装着别的架构
 for BIN in "$APP/Contents/MacOS/$NAME" "$APP/Contents/PlugIns/KittyToolsFinder.appex/Contents/MacOS/KittyToolsFinder" \
