@@ -2,6 +2,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 import Testing
+import VisionKit
 
 @testable import KittyTools
 
@@ -42,6 +43,27 @@ struct ScreenshotSnapshotTests {
     var h = capture()
     h.move(CGPoint(x: 330, y: 520))
     try shoot(h.window, "idle-window", crop: CGRect(x: 100, y: 340, width: 620, height: 460))
+    // 取色格式切换只换文字，提示始终可见，HEX / RGB 的信息卡和放大镜保持同一尺寸和位置。
+    h.modifiers(.shift)
+    h.modifiers([])
+    try shoot(h.window, "idle-window-rgb", crop: CGRect(x: 100, y: 300, width: 620, height: 500))
+    h.modifiers(.shift)
+    h.modifiers([])
+    try shoot(
+      h.window, "idle-window-hex-restored", crop: CGRect(x: 100, y: 300, width: 620, height: 500))
+    h.modifiers(.shift)
+    h.modifiers([])
+    h.move(CGPoint(x: 1190, y: 10))
+    try shoot(h.window, "idle-edge-rgb", crop: CGRect(x: 900, y: 0, width: 300, height: 260))
+    h = Harness(mode: .record, image: desktop)
+    h.move(CGPoint(x: 330, y: 520))
+    h.modifiers(.shift)
+    h.modifiers([])
+    try shoot(h.window, "record-idle-rgb", crop: CGRect(x: 250, y: 280, width: 400, height: 300))
+    try snapshot(
+      ShortcutsSheet(page: .screenshot), over: desktop,
+      size: NSSize(width: ShortcutsSheet.width, height: 1200), dark: false,
+      to: "\(try #require(Self.directory))/shot-shortcuts-color-format.png")
     // 认窗口里的元素（2026-11-08）：悬停停在指针下最小的那层（备忘录的第三行），滚轮往上大一层（正文区），尺寸胶囊跟着换
     let element = {
       let h = Harness(
@@ -569,6 +591,137 @@ struct ScreenshotSnapshotTests {
         hud.updatePreview(stitcher: stitcher, scale: 2)
       }
     }
+  }
+
+  /// 录屏讲解工具在屏外渲染：跟随光圈、聚光灯、画笔和激光轨迹，工具箱使用与录制相同的状态和尺寸。
+  @Test(.enabled(if: directory != nil)) func renderRecordingTools() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let bounds = CGRect(x: 0, y: 0, width: 1000, height: 700)
+    let desktop = try Self.desktop()
+    for (name, focus, mode) in [
+      ("idle", RecordingTools.Focus.off, RecordingTools.Mode.pointer),
+      ("collapsed", .off, .pointer),
+      ("collapsed-drawing", .off, .pen),
+      ("halo", RecordingTools.Focus.halo, RecordingTools.Mode.pointer),
+      ("spotlight", .spotlight, .pointer),
+      ("drawing", .off, .pen),
+      ("drawing-focus", .halo, .pen),
+      ("laser", .halo, .laser),
+    ] {
+      let root = NSView(frame: bounds)
+      root.wantsLayer = true
+      root.layer?.contents = desktop
+      let canvas = try #require(RecordingCanvas(region: bounds))
+      let bar = RecordingToolsBar()
+      let hud = RecordingHUD(state: .recording(75), stopKey: "⌥R")
+      defer {
+        canvas.close()
+        bar.close()
+        hud.close()
+      }
+      canvas.panel.contentView = nil
+      canvas.view.frame = bounds
+      root.addSubview(canvas.view)
+      bar.removeFromSuperview()
+      bar.frame.origin = CGPoint(x: 570, y: 60)
+      root.addSubview(bar)
+      hud.setToolsAvailable(true, selected: true)
+      hud.removeFromSuperview()
+      hud.frame.origin = CGPoint(x: 720, y: 18)
+      root.addSubview(hud)
+      let window = offscreen(root)
+      try shoot(window, "record-tools-\(name)") {
+        /// 合成事件直接交给屏外视图，不发送到系统或用户的前台窗口。
+        @MainActor func draw(
+          _ tool: RecordingTools.Mode, color: Annotation.Palette, from: CGPoint, to: CGPoint
+        ) {
+          canvas.apply(.mode(tool))
+          canvas.apply(.color(color))
+          for (type, point) in [
+            (NSEvent.EventType.leftMouseDown, from), (.leftMouseDragged, to), (.leftMouseUp, to),
+          ] {
+            guard
+              let event = NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1)
+            else { continue }
+            switch type {
+            case .leftMouseDown: canvas.view.mouseDown(with: event)
+            case .leftMouseDragged: canvas.view.mouseDragged(with: event)
+            default: canvas.view.mouseUp(with: event)
+            }
+          }
+        }
+        draw(.rectangle, color: .red, from: CGPoint(x: 160, y: 390), to: CGPoint(x: 450, y: 540))
+        draw(.arrow, color: .blue, from: CGPoint(x: 490, y: 560), to: CGPoint(x: 410, y: 510))
+        draw(
+          .highlighter, color: .yellow, from: CGPoint(x: 190, y: 430), to: CGPoint(x: 390, y: 430))
+        canvas.apply(.color(.red))
+        canvas.apply(.focus(focus))
+        canvas.apply(.mode(mode))
+        if mode == .laser {
+          let began = CACurrentMediaTime()
+          for index in 0..<35 {
+            canvas.addLaser(
+              to: CGPoint(x: 220 + index * 5, y: 280 + Int(sin(Double(index) * 0.15) * 25)),
+              at: began + Double(index) * 0.01, animated: false)
+          }
+          canvas.updatePointer(at: CGPoint(x: 390, y: 257), animated: false)
+        } else {
+          canvas.updatePointer(at: CGPoint(x: 370, y: 480), animated: false)
+        }
+        bar.update(canvas.state, escapes: true)
+        if name == "drawing-focus" {
+          bar.onAction = { [weak bar, weak canvas] action in
+            guard let canvas else { return }
+            canvas.apply(action)
+            bar?.update(canvas.state, escapes: true)
+          }
+          bar.focusButton(for: .halo)?.performClick(nil)
+          bar.focusButton(for: .halo)?.performClick(nil)
+        }
+        bar.arrange(anchor: hud.frame, visible: bounds)
+        if name.hasPrefix("collapsed") { bar.setCollapsed(true) }
+        bar.frame.origin = bar.panel.frame.origin
+        if bar.hasOptions, let bubble = bar.optionsPanel.contentView {
+          bubble.removeFromSuperview()
+          bubble.frame = bar.optionsPanel.frame
+          root.addSubview(bubble)
+        }
+        Self.snapshotRecordingHUDs(in: root)
+      }
+    }
+  }
+
+  /// 屏外 render 不绘制系统玻璃及其内容，测试中将内容移到纯色 HUD 底上，仅验证布局、符号和选择状态。
+  private static func snapshotRecordingHUDs(in view: NSView) {
+    if #available(macOS 26, *), let bar = view as? HUDBar {
+      let rows = bar.effect.subviews.compactMap { $0 as? NSStackView }.filter { !$0.isHidden }
+      for material in bar.subviews { material.isHidden = true }
+      for row in rows {
+        let center = bar.effect.constraints.first {
+          $0.firstItem === row && $0.firstAttribute == .centerY
+        }?.constant
+        let bottom = bar.effect.constraints.first {
+          $0.firstItem === row && $0.firstAttribute == .bottom
+        }?.constant
+        let size = row.fittingSize
+        row.removeFromSuperview()
+        row.translatesAutoresizingMaskIntoConstraints = true
+        row.isHidden = false
+        row.frame = CGRect(
+          x: row === bar.stack ? HUDBar.materialInset : (bar.bounds.width - size.width) / 2,
+          y: bottom ?? ((bar.bounds.height - size.height) / 2 + (center ?? 0)),
+          width: size.width, height: size.height)
+        bar.addSubview(row)
+        row.layoutSubtreeIfNeeded()
+      }
+      bar.layer?.backgroundColor = Style.HUD.solidFill.cgColor
+      bar.layer?.cornerRadius = bar is StyleBar ? Style.Radius.card : Style.Radius.panel
+    }
+    for child in view.subviews { snapshotRecordingHUDs(in: child) }
   }
 
   /// 录制 HUD（录屏第 2 批）：倒数（边框走蚂蚁线、HUD「3 秒后开始」）、录制中 0:12（边框静止、红点、计时、✕、■）、
@@ -1384,6 +1537,220 @@ struct ScreenshotSnapshotTests {
     context.scaleBy(x: 2, y: 2)
     try #require(pin.layer).render(in: context)
     try write(try #require(bitmap.cgImage), to: "\(out)/shot-pin-zoom.png")
+
+    for (name, dark) in [("pin-opacity-wheel", false), ("pin-opacity-wheel-mini", true)] {
+      if dark {
+        panel.setMiniature(true)
+        panel.setLocked(true)
+      }
+      panel.opacity = 0.7
+      pin.scrollWheel(with: try pinScrollEvent(-7, command: true))
+      #expect(panel.opacityPercent == 35)
+      try shoot(panel, name, dark: dark)
+      let hud = try #require(pin.subviews.compactMap { $0 as? HUDBar }.first)
+      try shootContent(hud, name)
+    }
+    panel.setFrame(
+      CGRect(origin: panel.frame.origin, size: CGSize(width: 58, height: 40)), display: false)
+    panel.layoutIfNeeded()
+    pin.scrollWheel(with: try pinScrollEvent(1, command: true))
+    try shoot(panel, "pin-opacity-wheel-narrow", dark: true)
+    let hud = try #require(pin.subviews.compactMap { $0 as? HUDBar }.first)
+    try shootContent(hud, "pin-opacity-wheel-narrow")
+  }
+
+  /// 检查长图跟随、拖动和小面板可读性，以及半透明钉图上实际显示的操作区。
+  @Test(.enabled(if: directory != nil)) func renderScrollAndPinAppearance() async throws {
+    try renderScrollPositions()
+    try await renderPinPictureOpacity()
+  }
+
+  /// 使用实际拼接结果渲染定位控件，直接调用控件的本地鼠标入口。
+  private func renderScrollPositions() throws {
+    let page = try ScreenshotTests.render([
+      "The quick brown fox jumps over the lazy dog", "敏捷的棕色狐狸跳过了懒狗", "日本語のテキスト",
+      "한국어 텍스트", "Привет мир", "Hello World", "第七行", "第八行",
+    ])
+    let first = try #require(page.cropping(to: CGRect(x: 0, y: 0, width: 400, height: 480)))
+    let second = try #require(page.cropping(to: CGRect(x: 0, y: 360, width: 400, height: 480)))
+    var stitcher = try #require(ScrollStitcher(first: first, scrollbarWidth: 8, maxHeight: 30_000))
+    _ = stitcher.add(second)
+    #expect(stitcher.outputHeight > first.height)
+    for (name, height, dark, drag, sampling) in [
+      ("scroll-position-following", 360, false, false, ScrollCapture.Sampling.capturing),
+      ("scroll-position-dragging", 260, true, true, .capturing),
+      ("scroll-sampling-paused", 260, true, false, .paused),
+      ("scroll-trim-compact", 260, true, false, .paused),
+      ("scroll-trim-tall", 420, false, false, .paused),
+      ("scroll-sampling-reconnect", 360, false, false, .reconnecting),
+    ] {
+      let hud = ScrollCaptureHUD()
+      hud.frame = CGRect(x: 0, y: 0, width: ScrollCaptureHUD.width, height: CGFloat(height))
+      let window = offscreen(hud)
+      window.orderFront(nil)
+      defer { window.orderOut(nil) }
+      hud.layoutSubtreeIfNeeded()
+      let control = try #require(firstSubview(ScrollPreviewScrubber.self, in: hud))
+      hud.updatePreview(stitcher: stitcher, scale: 2)
+      #expect(!control.isHidden && window.canBecomeKey == false)
+      hud.onBrowse = { [weak hud] in hud?.updatePreview(stitcher: stitcher, scale: 2) }
+      hud.sampling = sampling
+      let status = ScrollCapture.status(
+        notice: nil, isFull: false, isLost: sampling == .reconnecting, isAutoScrolling: false,
+        sampling: sampling)
+      hud.show(status.text, tone: status.tone, width: stitcher.width, height: stitcher.outputHeight)
+      if name.hasPrefix("scroll-trim-") {
+        var trim = ScrollTrim()
+        let range = stitcher.rows
+        trim.move(.top, to: range.upperBound - 170, in: range)
+        trim.move(.bottom, to: range.upperBound - 32, in: range)
+        hud.trim = trim
+        hud.show("已裁剪 · 采集已暂停，按 P 继续", width: stitcher.width, height: trim.kept(in: range).count)
+      }
+      if drag {
+        let point = control.convert(
+          CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: nil)
+        let event = try #require(
+          NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point,
+            modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1))
+        control.mouseDown(with: event)
+        #expect(hud.isScrubbing && hud.browseFrom != nil)
+        hud.show("双击预览回到最新", width: stitcher.width, height: stitcher.outputHeight)
+      }
+      window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.35))
+      let material = try #require(hud.subviews.first)
+      // 液态玻璃在屏外会拦下整层绘制，直接读取实际承载控件的内容视图。
+      let content: NSView
+      if #available(macOS 26, *), let glass = material as? NSGlassEffectView {
+        content = try #require(glass.contentView)
+      } else {
+        content = material
+      }
+      content.displayIfNeeded()
+      let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+      content.cacheDisplay(in: content.bounds, to: bitmap)
+      let out = try #require(Self.directory)
+      try write(try #require(bitmap.cgImage), to: "\(out)/shot-\(name)\(dark ? "-dark" : "").png")
+    }
+  }
+
+  /// 以屏外窗口检查实际像素、跟随定位和宽图横向浏览，不采集屏幕或取得焦点。
+  @Test(.enabled(if: directory != nil)) func renderScrollPixelPreview() throws {
+    let out = try #require(Self.directory)
+    let desktop = try Self.desktop()
+    let stitcher = try #require(ScrollStitcher(first: desktop, scrollbarWidth: 0, maxHeight: 3000))
+    let visible = CGRect(x: -20000, y: -20000, width: 860, height: 520)
+    let hud = CGRect(x: visible.maxX - 226, y: visible.minY + 210, width: 216, height: 280)
+    var slices: [(Range<Int>, Range<Int>)] = []
+    let panel = ScrollPixelPreviewPanel(
+      beside: hud, in: visible, width: stitcher.width, rows: stitcher.rows, scale: 2,
+      image: { rows, columns in
+        slices.append((rows, columns))
+        return stitcher.pixelSlice(rows: rows, columns: columns)
+      }, onRenderFailure: { Issue.record("屏外预览读取切片失败") })
+    try #require(panel.frame.maxX < -10_000)
+    #expect(!panel.frame.intersects(hud) && visible.contains(panel.frame) && !panel.canBecomeKey)
+    let scroll = try #require(panel.contentView as? NSScrollView)
+    let canvas = try #require(scroll.documentView)
+    #expect(canvas.frame.size == CGSize(width: desktop.width / 2, height: desktop.height / 2))
+    panel.orderFront(nil)
+    defer { panel.orderOut(nil) }
+    for (start, column, dark) in [(0, 0, false), (360, 260, true)] {
+      panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+      if dark { panel.showTrim(500..<1100) }
+      panel.follow(from: start, growingUp: false, column: CGFloat(column))
+      let frameView = try #require(scroll.superview)
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.1))
+      #expect(
+        abs(panel.visibleRow - start) <= 1,
+        "请求行 \(start)，实际行 \(panel.visibleRow)")
+      #expect(!panel.isKeyWindow)
+      let rep = try #require(frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds))
+      frameView.cacheDisplay(in: frameView.bounds, to: rep)
+      try write(
+        try #require(rep.cgImage), to: "\(out)/shot-scroll-pixels\(dark ? "-dark" : "").png")
+    }
+    #expect(!slices.isEmpty)
+    #expect(slices.allSatisfy { $0.0.count < stitcher.outputHeight && $0.1.count < stitcher.width })
+    #expect(slices.contains { $0.0.lowerBound >= 359 && $0.1.lowerBound >= 259 })
+    panel.follow(from: nil, growingUp: false)
+    #expect(abs(scroll.documentVisibleRect.minY) < 0.5)
+    panel.follow(from: nil, growingUp: true)
+    #expect(panel.visibleRow == stitcher.rows.lowerBound)
+    var dismissed = false
+    panel.onDismiss = { dismissed = true }
+    let close = try #require(panel.standardWindowButton(.closeButton))
+    #expect(
+      NSApp.sendAction(try #require(close.action), to: close.target, from: close) && dismissed)
+  }
+
+  /// 使用同一张钉图核对 100% 与 10% 的画面变化，确保解锁、关闭和透明度按钮清晰可见。
+  private func renderPinPictureOpacity() async throws {
+    let out = try #require(Self.directory)
+    let board = PinBoard()
+    let desktop = try Self.desktop()
+    let picture = try #require(
+      desktop.cropping(to: CGRect(x: 240, y: 450, width: 640, height: 360)))
+    board.pin(picture, frame: CGRect(x: -20000, y: -20000, width: 320, height: 180))
+    defer { board.closeAll() }
+    let panel = try #require(board.panels.first)
+    let pin = try #require(panel.contentView)
+    panel.finishPopIn()
+    panel.setLocked(true)
+    let hover = try #require(
+      NSEvent.enterExitEvent(
+        with: .mouseEntered, location: .zero,
+        modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+        eventNumber: 0, trackingNumber: 0, userData: nil))
+    pin.mouseEntered(with: hover)
+    let close = try #require(
+      firstSubview(NSButton.self, in: pin, matching: { $0.toolTip == "关闭" }))
+    for _ in 0..<80 where close.isHiddenOrHasHiddenAncestor {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(180))
+    let ancestry = sequence(first: close as NSView, next: { $0.superview }).prefix { $0 !== pin }
+    let description = ancestry.map { "\(type(of: $0)) \($0.isHidden) \($0.alphaValue) \($0.frame)" }
+    #expect(!close.isHiddenOrHasHiddenAncestor, "\(description)")
+    let layer = try #require(pin.layer)
+    for percent in [100, 35, 10] {
+      let name = "alpha-\(percent)"
+      panel.opacity = CGFloat(percent) / 100
+      CATransaction.flush()
+      let bitmap = try #require(
+        NSBitmapImageRep(
+          bitmapDataPlanes: nil, pixelsWide: 640,
+          pixelsHigh: 360, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+          isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+      let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+      context.scaleBy(x: 2, y: 2)
+      context.setFillColor(CGColor(gray: 0.75, alpha: 1))
+      context.fill(pin.bounds)
+      layer.render(in: context)
+      try write(try #require(bitmap.cgImage), to: "\(out)/shot-pin-picture-\(name).png")
+      #expect(panel.alphaValue == 1 && !panel.isKeyWindow && close.alphaValue == 1)
+      let buttonPoint = close.convert(
+        CGPoint(x: close.bounds.midX, y: close.bounds.midY), to: pin.superview)
+      let hit = pin.hitTest(buttonPoint)
+      #expect(
+        hit === close || hit?.isDescendant(of: close) == true,
+        "\(String(describing: hit)), \(buttonPoint), \(description)")
+    }
+  }
+
+  /// 查找真实 AppKit 子视图，用于屏外调用产品控件。
+  private func firstSubview<View: NSView>(
+    _ type: View.Type, in root: NSView,
+    matching: (View) -> Bool = { _ in true }
+  ) -> View? {
+    if let found = root as? View, matching(found) { return found }
+    for child in root.subviews {
+      if let found = firstSubview(type, in: child, matching: matching) { return found }
+    }
+    return nil
   }
 
   // issue #4：剪贴板里的文字钉成卡片——一行、带缩进的几行代码、超过上限截掉的长段（浅 / 深色，2x）
@@ -1405,6 +1772,1486 @@ struct ScreenshotSnapshotTests {
         try write(card, to: "\(out)/shot-pin-text-\(name)\(dark ? "-dark" : "").png")
       }
     }
+  }
+
+  /// 识字结果、拼图与条码卡片均在屏外渲染，不打开真实截图会话。
+  @Test(.enabled(if: directory != nil)) func renderScreenshotEnhancements() throws {
+    let desktop = try Self.desktop()
+    let recognition = RecognitionModel()
+    recognition.image = desktop
+    recognition.accept("项目进度\n第一阶段：识字结果与原图对照\n第二阶段：多张截图拼接与 PDF 导出\n\n请选择需要的文字，按 ⌘C 复制。")
+    for dark in [false, true] {
+      try enhancement(
+        RecognitionResultView(model: recognition), size: NSSize(width: 780, height: 540),
+        name: "recognition-result", dark: dark)
+    }
+    try enhancement(
+      ShortcutsSheet(page: .screenshot),
+      size: NSSize(width: ShortcutsSheet.width, height: 1200), name: "recognition-shortcuts")
+    recognition.accept("")
+    try enhancement(
+      RecognitionResultView(model: recognition), size: NSSize(width: 780, height: 540),
+      name: "recognition-empty")
+    recognition.error = "无法完成文字识别，请重新框选后再试"
+    try enhancement(
+      RecognitionResultView(model: recognition), size: NSSize(width: 780, height: 540),
+      name: "recognition-error")
+    let composition = ShotCompositionModel()
+    composition.preview = desktop
+    composition.sources = (1...3).map { index in
+      ShotComposition.Source(
+        id: UUID(), url: URL(filePath: "/tmp/fixture-\(index).png"),
+        size: CGSize(width: desktop.width, height: desktop.height),
+        label: "15:30 · 1200 × 800 · 测试窗口 \(index)", thumbnail: desktop)
+    }
+    for dark in [false, true] {
+      try enhancement(
+        ShotCompositionView(model: composition), size: NSSize(width: 820, height: 620),
+        name: "composition", dark: dark)
+    }
+    let window = NSWindow(
+      contentRect: CGRect(x: -20000, y: -20000, width: 480, height: 300), styleMask: .borderless,
+      backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSView(frame: CGRect(x: 0, y: 0, width: 480, height: 300))
+    host.wantsLayer = true
+    host.layer?.backgroundColor = Style.HUD.solidFill.cgColor
+    window.contentView = host
+    let card = CodeResultCard(
+      code: OCR.Code(text: "https://example.com/docs/kitten?section=tools", box: .zero))
+    card.frame = CGRect(x: 60, y: 40, width: 360, height: 220)
+    host.addSubview(card)
+    card.applyGeometry()
+    card.placeContent()
+    #expect(card.effect.bounds.width >= 350 && card.effect.bounds.height >= 210)
+    card.grow(true)
+    try shoot(window, "code-result")
+    try shootContent(card, "code-result")
+    window.orderOut(nil)
+  }
+
+  /// 钉图继续标注的工具栏、演示白板与设置页均使用假桌面和屏外窗口。
+  @Test(.enabled(if: directory != nil)) func renderReferenceAndPresentation() throws {
+    let desktop = try Self.desktop()
+    let suite = "kitty-reference-snapshot-" + UUID().uuidString
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    prefs.set(true, forKey: Prefs.screenshotCursor)
+    prefs.set(false, forKey: Prefs.shotHistory)
+    for dark in [false, true] {
+      try enhancement(
+        ScreenshotTab(shots: nil).defaultAppStorage(prefs).environment(
+          SettingsNavigation(defaults: nil)),
+        size: NSSize(width: 780, height: 800), name: "screenshot-cursor-settings", dark: dark)
+    }
+    try enhancement(
+      PresentationTab(canvas: PresentationCanvas(), toggle: {}),
+      size: NSSize(width: 780, height: 580), name: "presentation-settings")
+    let root = NSView(frame: CGRect(x: 0, y: 0, width: 1100, height: 720))
+    root.wantsLayer = true
+    root.layer?.contents = desktop
+    let board = PinBoard()
+    let pin = PinPanel(
+      image: desktop, frame: CGRect(x: -20000, y: -20000, width: 600, height: 400), board: board)
+    let view = try #require(pin.contentView)
+    pin.contentView = nil
+    view.frame = CGRect(x: 250, y: 190, width: 600, height: 400)
+    root.addSubview(view)
+    let toolbar = EditorToolbar(mode: .pinShot)
+    toolbar.frame.origin = CGPoint(x: 230, y: 130)
+    root.addSubview(toolbar)
+    toolbar.grow(true)
+    try shoot(offscreen(root), "pin-edit-toolbar")
+    for (index, hud) in referenceBars(in: toolbar).enumerated() {
+      try shootContent(hud, "pin-edit-toolbar-\(index)")
+    }
+    let zoom = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: .command,
+        timestamp: 0, windowNumber: 0, context: nil, characters: "z",
+        charactersIgnoringModifiers: "z",
+        isARepeat: false, keyCode: UInt16(kVK_ANSI_Z)))
+    view.keyDown(with: zoom)
+    let wheel = try #require(
+      CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 60, wheel2: 0, wheel3: 0
+      ))
+    view.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+    try shoot(offscreen(root), "pin-local-zoom")
+    for whiteboard in [false, true] {
+      let bounds = CGRect(x: 0, y: 0, width: 1000, height: 640)
+      let scene = NSView(frame: bounds)
+      scene.wantsLayer = true
+      scene.layer?.contents = desktop
+      let canvas = try #require(RecordingCanvas(region: bounds, label: "演示画布"))
+      let bar = RecordingToolsBar(presentation: true)
+      defer {
+        canvas.close()
+        bar.close(animated: false)
+      }
+      canvas.panel.contentView = nil
+      canvas.view.frame = bounds
+      scene.addSubview(canvas.view)
+      let sceneWindow = offscreen(scene)
+      canvas.apply(.mode(.arrow))
+      canvas.apply(.color(.red))
+      canvas.setWhiteboard(whiteboard)
+      for (type, point) in [
+        (NSEvent.EventType.leftMouseDown, CGPoint(x: 180, y: 240)),
+        (.leftMouseDragged, CGPoint(x: 450, y: 360)), (.leftMouseUp, CGPoint(x: 450, y: 360)),
+      ] {
+        let event = try #require(
+          NSEvent.mouseEvent(
+            with: type, location: point, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        )
+        canvas.view.onMouse(event)
+      }
+      bar.removeFromSuperview()
+      bar.frame.origin = CGPoint(x: 100, y: 40)
+      scene.addSubview(bar)
+      bar.update(canvas.state, escapes: true)
+      bar.setWhiteboard(whiteboard)
+      try shoot(sceneWindow, whiteboard ? "presentation-whiteboard" : "presentation-desktop")
+      try shootContent(
+        try #require(bar.subviews.first as? HUDBar),
+        whiteboard ? "presentation-tools-whiteboard" : "presentation-tools-desktop")
+    }
+  }
+
+  /// 纠错后的工具栏、小卡片与恢复后的钉图使用真实编辑器和原钉图窗口屏外渲染。
+  @Test(.enabled(if: directory != nil)) func renderScreenshotWorkflow() throws {
+    let desktop = try Self.desktop()
+    for dark in [false, true] {
+      let model = RecognitionModel()
+      model.image = desktop
+      model.accept("会议时间：周三 14:O0\n请核对文字后再复制。")
+      try enhancement(
+        RecognitionResultView(model: model), size: NSSize(width: 780, height: 540),
+        name: "recognition-edited", dark: dark
+      ) { host in
+        if let text = self.recognitionEditor(in: host) {
+          text.insertText("0", replacementRange: NSRange(location: 11, length: 1))
+          text.breakUndoCoalescing()
+          text.setSelectedRange(NSRange(location: 6, length: 6))
+        }
+      }
+      #expect(model.isEdited && model.canUndo)
+    }
+    let board = PinBoard()
+    let pin = PinPanel(
+      image: desktop, frame: CGRect(x: -20000, y: -20000, width: 600, height: 400), board: board)
+    defer { pin.orderOut(nil) }
+    pin.setMiniature(true)
+    try shoot(pin, "pin-miniature")
+    pin.setMiniature(false)
+    try shoot(pin, "pin-expanded")
+  }
+
+  /// 用 Vision 实际识别合成表格，再经原生选区和实际像素按钮核对原图滚动。
+  @Test(.enabled(if: directory != nil)) func renderRecognitionLocations() async throws {
+    for (rows, row, zoom, name) in [
+      (12, 7, false, "recognition-location-table"), (46, 42, true, "recognition-location-long"),
+    ] {
+      let image = try recognitionTable(rows: rows)
+      let lines = try await OCR.inspectLines(in: image)
+      let expected = String(format: "ORD-%04d", row)
+      let index = try #require(lines.firstIndex { $0.text.contains(expected) })
+      let box = lines[index].box
+      let rowCenter = 1 - (CGFloat(row - 1) * 42 + 45) / CGFloat(image.height)
+      #expect(abs(box.midY - rowCenter) < 20 / CGFloat(image.height))
+      let model = RecognitionModel()
+      model.image = image
+      model.accept(lines: lines)
+      try enhancement(
+        RecognitionResultView(model: model),
+        size: NSSize(width: zoom ? 700 : 780, height: zoom ? 460 : 540), name: name, dark: zoom
+      ) { host in
+        let editor = try #require(recognitionEditor(in: host))
+        let match = (editor.string as NSString).range(of: expected)
+        try #require(match.location != NSNotFound)
+        editor.setSelectedRange(match)
+        editor.scrollRangeToVisible(match)
+        RunLoop.main.run(until: Date.now.addingTimeInterval(0.12))
+        #expect(
+          model.location == .init(line: index + 1, box: box) && host.window?.isKeyWindow == false)
+        if zoom {
+          let action = try #require(compositionButton(in: host, label: "实际像素"))
+          #expect(action() == true)
+          RunLoop.main.run(until: Date.now.addingTimeInterval(0.28))
+          let imageScroll = try #require(
+            firstSubview(
+              NSScrollView.self, in: host,
+              matching: {
+                $0 !== editor.enclosingScrollView
+                  && ($0.documentView?.bounds.height ?? 0) > $0.contentSize.height
+              }))
+          #expect(imageScroll.contentView.bounds.minY > 400)
+          #expect(compositionButton(in: host, label: "适合窗口") != nil)
+          let nearTop = (editor.string as NSString).range(of: "ORD-0002")
+          try #require(nearTop.location != NSNotFound)
+          editor.setSelectedRange(nearTop)
+          RunLoop.main.run(until: Date.now.addingTimeInterval(0.16))
+          #expect(imageScroll.contentView.bounds.minY < 150)
+          editor.setSelectedRange(match)
+          editor.scrollRangeToVisible(match)
+          RunLoop.main.run(until: Date.now.addingTimeInterval(0.16))
+          #expect(imageScroll.contentView.bounds.minY > 400)
+        }
+      }
+    }
+  }
+
+  /// 绘制一张可由 Vision 实际识别的小字表格，行号和列位置可验证且没有用户内容。
+  private func recognitionTable(rows: Int) throws -> CGImage {
+    let width = 1180
+    let height = rows * 42 + 46
+    let bitmap = try #require(
+      NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: width,
+        pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+        isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+    NSColor.white.setFill()
+    NSRect(x: 0, y: 0, width: width, height: height).fill()
+    let headerY = height - 27
+    let label: [NSAttributedString.Key: Any] = [
+      .font: NSFont.monospacedSystemFont(ofSize: 24, weight: .medium),
+      .foregroundColor: NSColor.black,
+    ]
+    for (x, title) in [(28, "ORDER NUMBER"), (420, "PICKUP WINDOW"), (842, "PACKAGE STATUS")] {
+      NSAttributedString(string: title, attributes: label).draw(at: CGPoint(x: x, y: headerY))
+    }
+    for row in 1...rows {
+      let y = height - 42 * row - 25
+      if row.isMultiple(of: 2) {
+        NSColor(srgbRed: 0.91, green: 0.94, blue: 0.99, alpha: 1).setFill()
+        NSRect(x: 0, y: y - 6, width: width, height: 41).fill()
+      }
+      let order = String(format: "ORD-%04d", row)
+      NSAttributedString(string: order, attributes: label).draw(at: CGPoint(x: 28, y: y))
+      NSAttributedString(string: "09:30 - 10:15", attributes: label).draw(at: CGPoint(x: 420, y: y))
+      NSAttributedString(string: row.isMultiple(of: 3) ? "Packed" : "Pending", attributes: label)
+        .draw(at: CGPoint(x: 842, y: y))
+    }
+    return try #require(bitmap.cgImage)
+  }
+
+  /// 图片导入与锁定钉图在假数据、屏外窗口中检查空态、长文件名、失败与浅深色。
+  @Test(.enabled(if: directory != nil)) func renderImageImport() throws {
+    let desktop = try Self.desktop()
+    for dark in [false, true] {
+      let empty = ShotCompositionModel()
+      try enhancement(
+        ShotCompositionView(model: empty), size: NSSize(width: 820, height: 620),
+        name: "image-import-empty", dark: dark)
+      let populated = ShotCompositionModel()
+      populated.preview = desktop
+      populated.sources = (1...5).map { index in
+        ShotComposition.Source(
+          id: UUID(), url: URL(filePath: "/tmp/fixture-\(index).png"),
+          size: CGSize(width: 1200, height: 800),
+          label: index == 1 ? "设计评审-第3版-包含非常长文件名的原始截图-2026年11月.png" : "参考图片 \(index).png",
+          thumbnail: desktop)
+      }
+      try enhancement(
+        ShotCompositionView(model: populated), size: NSSize(width: 820, height: 620),
+        name: "image-import-populated", dark: dark)
+      populated.error = "图片无法读取，原列表与预览保持不变。请检查文件是否完整及格式是否受支持。"
+      try enhancement(
+        ShotCompositionView(model: populated), size: NSSize(width: 720, height: 520),
+        name: "image-import-error-compact", dark: dark)
+    }
+    let board = PinBoard()
+    let pin = PinPanel(
+      image: desktop, frame: CGRect(x: -20000, y: -20000, width: 600, height: 400), board: board)
+    defer { pin.orderOut(nil) }
+    pin.setLocked(true)
+    let view = try #require(pin.contentView)
+    let hover = try #require(
+      NSEvent.enterExitEvent(
+        with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: 0, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
+    try shoot(pin, "pin-locked") { view.mouseEntered(with: hover) }
+    for (index, hud) in referenceBars(in: view).enumerated() {
+      try shootContent(hud, "pin-locked-controls-\(index)")
+    }
+  }
+
+  /// 新工具栏、尺寸读数及旋转后的文字使用假图屏外渲染，绝不打开真实遮罩。
+  @Test(.enabled(if: directory != nil)) func renderAnnotationEnhancements() async throws {
+    let desktop = try Self.desktop()
+    try enhancement(
+      ShortcutsSheet(page: .screenshot), size: NSSize(width: ShortcutsSheet.width, height: 1200),
+      name: "annotation-shortcuts")
+    for (name, query) in [("erase", "橡皮擦"), ("dimension", "尺寸"), ("transform", "镜像")] {
+      try enhancement(
+        ShortcutsSheet(page: .screenshot, query: query),
+        size: NSSize(width: ShortcutsSheet.width, height: 520), name: "annotation-shortcuts-" + name
+      )
+    }
+    let h = Harness(image: desktop)
+    h.view.select(CGRect(x: 120, y: 160, width: 900, height: 500))
+    h.view.annotations = [
+      Annotation(
+        shape: .line(from: CGPoint(x: 260, y: 360), to: CGPoint(x: 780, y: 360)),
+        style: .init(color: .red, option: 1)),
+      Annotation(
+        shape: .text("尺寸随端点实时更新", origin: CGPoint(x: 300, y: 510)),
+        style: .init(color: .white, option: 2)),
+    ]
+    h.move(CGPoint(x: 1100, y: 740))
+    try shoot(h.window, "annotation-dimension")
+    h.view.tool = .line
+    let option = try #require(annotationOption(in: h.view, title: "尺寸（px）"))
+    let action = try #require(option.action)
+    #expect(NSApp.sendAction(action, to: option.target, from: option))
+    #expect(h.view.style.option == 1)
+    h.move(CGPoint(x: 1100, y: 740))
+    try shoot(h.window, "annotation-dimension-tray")
+    if let tray = h.styleBar { try shootContent(tray, "annotation-dimension-tray") }
+    h.key(kVK_ANSI_E, "e")
+    try shoot(h.window, "annotation-eraser")
+    if let toolbar = h.view.subviews.compactMap({ $0 as? EditorToolbar }).first {
+      for (index, hud) in referenceBars(in: toolbar).enumerated() {
+        try shootContent(hud, "annotation-tools-\(index)")
+      }
+    }
+    let editor = AnnotateOverlay(image: desktop, scale: 1, strictOutput: true) { _, _, _, _ in }
+    defer { editor.close() }
+    editor.panel.setFrameOrigin(CGPoint(x: -20000, y: -20000))
+    try #require(editor.panel.frame.maxX < 0 && editor.panel.frame.maxY < 0)
+    try shoot(editor.panel, "image-transform-editor")
+    if let root = editor.panel.contentView {
+      for (index, hud) in referenceBars(in: root).enumerated() {
+        try shootContent(hud, "image-transform-tools-\(index)")
+      }
+    }
+    let canvas = ScrollCanvas(image: desktop, scale: 1)
+    canvas.annotations = [
+      Annotation(
+        shape: .text("文字仍然可以编辑", origin: CGPoint(x: 180, y: 500)),
+        style: .init(color: .white, option: 2))
+    ]
+    canvas.transform(.right)
+    for _ in 0..<250 where canvas.isTransforming { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(!canvas.isTransforming)
+    try shoot(offscreen(canvas), "image-transformed-text")
+    canvas.cancelTransform()
+  }
+
+  /// 屏外核对普通宽度和靠屏边的窄窗口中，混排序号及托盘的选中状态。
+  @Test(.enabled(if: directory != nil)) func renderCounterFormats() throws {
+    let desktop = try Self.desktop()
+    for (width, dark) in [(CGFloat(1200), false), (CGFloat(800), true)] {
+      let h = Harness(image: desktop)
+      h.window.setContentSize(CGSize(width: width, height: 620))
+      h.view.frame.size = CGSize(width: width, height: 620)
+      let area = CGRect(x: width - 412, y: 160, width: 400, height: 370)
+      h.view.select(area)
+      let counters = [(7, 0), (26, 1), (27, 1)].enumerated().map { index, value in
+        Annotation(
+          shape: .counter(
+            value.0, center: CGPoint(x: area.minX + 60 + CGFloat(index) * 65, y: area.midY)),
+          style: .init(color: .blue, option: value.1))
+      }
+      h.view.annotations = counters
+      h.view.selectedAnnotation = counters.last?.id
+      h.move(CGPoint(x: width - 12, y: 600))
+      let tray = try #require(h.styleBar)
+      #expect(tray.frame.minX >= 0 && tray.frame.maxX <= width)
+      let name = "counter-formats-\(Int(width))"
+      try shoot(h.window, name, dark: dark, crop: area.union(barsFrame(h)).insetBy(dx: -8, dy: -8))
+      try shootContent(tray, name)
+    }
+  }
+
+  /// 多选框、混合托盘与关联说明用假桌面屏外渲染，两个画布沿用同一套选中外观。
+  @Test(.enabled(if: directory != nil)) func renderAnnotationGroups() async throws {
+    let desktop = try Self.desktop()
+    let h = Harness(image: desktop)
+    h.view.select(CGRect(x: 120, y: 160, width: 900, height: 500))
+    var arrow = Annotation(
+      shape: .arrow(from: CGPoint(x: 300, y: 370), to: CGPoint(x: 760, y: 370)),
+      style: .init(color: .red))
+    arrow.caption = .init(text: "请求返回后更新列表", style: arrow.captionStyle)
+    let rectangle = Annotation(
+      shape: .rectangle(CGRect(x: 300, y: 210, width: 230, height: 100)),
+      style: .init(color: .blue))
+    h.view.annotations = [arrow, rectangle]
+    h.view.selectAnnotations([arrow.id, rectangle.id])
+    h.move(CGPoint(x: 1100, y: 740))
+    try shoot(h.window, "annotation-group-mixed")
+    if let tray = h.styleBar { try shootContent(tray, "annotation-group-mixed") }
+    if let toolbar = h.view.subviews.compactMap({ $0 as? EditorToolbar }).first {
+      for (index, hud) in referenceBars(in: toolbar).enumerated() {
+        try shootContent(hud, "annotation-group-tools-\(index)")
+      }
+    }
+    h.view.selectAnnotations([])
+    h.begin(CGPoint(x: 240, y: 185), to: CGPoint(x: 800, y: 460), flags: .command)
+    try shoot(h.window, "annotation-group-marquee")
+    h.release(CGPoint(x: 800, y: 460), flags: .command)
+    h.view.selectedAnnotation = arrow.id
+    let bar = try #require(h.view.subviews.compactMap { $0 as? EditorToolbar }.first)
+    let button = try #require(bar.button(for: .caption))
+    #expect(NSApp.sendAction(try #require(button.action), to: button.target, from: button))
+    try shoot(h.window, "annotation-caption-edit")
+    let field = try #require(h.view.subviews.compactMap { $0 as? EditorField }.first)
+    #expect(field.frame.width > 100 && field.frame.height >= 20)
+    _ = h.view.textView(field, doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+    try shoot(h.window, "annotation-caption-selected")
+    let canvas = ScrollCanvas(image: desktop, scale: 2)
+    let suite = "kitty-group-snapshot-" + UUID().uuidString
+    canvas.styleDefaults = try #require(UserDefaults(suiteName: suite))
+    defer { canvas.styleDefaults.removePersistentDomain(forName: suite) }
+    canvas.annotations = [arrow, rectangle]
+    canvas.selectAnnotations([arrow.id, rectangle.id])
+    let window = offscreen(canvas)
+    for child in canvas.subviews { child.wantsLayer = true }
+    defer {
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    try shoot(window, "annotation-group-canvas")
+    canvas.transform(.right)
+    for _ in 0..<250 where canvas.isTransforming { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(!canvas.isTransforming)
+    window.setContentSize(canvas.frame.size)
+    canvas.selectedAnnotation = arrow.id
+    try shoot(window, "annotation-caption-rotated")
+    canvas.editCaption()
+    try shoot(window, "annotation-caption-canvas-edit")
+    let canvasField = try #require(canvas.subviews.compactMap { $0 as? EditorField }.first)
+    #expect(canvasField.frame.width > 100 && canvasField.string == arrow.caption?.text)
+    canvas.endEditing()
+    for dark in [false, true] {
+      try enhancement(
+        ShortcutsSheet(page: .screenshot, query: "标注"),
+        size: NSSize(width: ShortcutsSheet.width, height: 1000),
+        name: "annotation-group-shortcuts", dark: dark)
+    }
+  }
+
+  /// 查看标注剪贴板的工具栏、启用和禁用菜单项，以及窄屏的最终摆放。
+  @Test(.enabled(if: directory != nil)) func renderAnnotationClipboard() throws {
+    let desktop = try Self.desktop()
+    let clipboard = AnnotationClipboard()
+    for dark in [false, true] {
+      let h = Harness(image: desktop)
+      let size = CGSize(width: dark ? 860 : 1200, height: dark ? 620 : 800)
+      h.window.setContentSize(size)
+      h.view.frame.size = size
+      h.view.select(CGRect(x: 70, y: 210, width: 620, height: 340))
+      h.view.annotationClipboard = clipboard
+      let mark = Annotation(
+        shape: .arrow(from: CGPoint(x: 180, y: 320), to: CGPoint(x: 325, y: 400)))
+      if dark {
+        _ = clipboard.copy([mark])
+      } else {
+        h.view.annotations = [mark]
+        h.view.selectAnnotations([mark.id])
+      }
+      let toolbar = try #require(h.toolbar)
+      let button = try #require(toolbar.button(for: .annotationClipboard))
+      button.performClick(nil)
+      let menu = try #require(h.menu)
+      #expect(h.view.bounds.contains(toolbar.frame) && h.view.bounds.contains(menu.frame))
+      try shoot(h.window, "annotation-clipboard", dark: dark)
+      try shootContent(menu, dark ? "annotation-clipboard-dark" : "annotation-clipboard")
+      for (index, bar) in referenceBars(in: toolbar).enumerated() {
+        try shootContent(bar, "annotation-clipboard-bar-\(index)\(dark ? "-dark" : "")")
+      }
+      let output = try #require(toolbar.button(for: .output(.copy)))
+      #expect(h.view.bounds.contains(output.convert(output.bounds, to: h.view)))
+      if dark {
+        h.pick("粘贴标注")
+        #expect(h.view.selectedItems.count == 1)
+        try shoot(h.window, "annotation-clipboard-pasted", dark: true)
+      }
+    }
+  }
+
+  /// 原位选字使用系统真实分析与合成桌面，在非 key 屏外窗口查看选择层及局部放大。
+  @Test(.enabled(if: directory != nil)) func renderPinSelection() async throws {
+    let desktop = try Self.desktop()
+    let board = PinBoard()
+    let pin = PinPanel(
+      image: desktop, frame: CGRect(x: -20000, y: -20000, width: 1200, height: 800), board: board)
+    let view = try #require(pin.contentView)
+    let selecting = try #require(pin.textSelection)
+    pin.contentView = NSView()
+    let window = offscreen(view)
+    defer {
+      selecting.stop()
+      window.contentView = nil
+      window.orderOut(nil)
+    }
+    selecting.onCopy = { _ in Issue.record("截图自检不应复制文字") }
+    selecting.open(desktop)
+    for _ in 0..<300 where selecting.state == .loading {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(selecting.state == .ready && !window.isKeyWindow)
+    let text = selecting.overlay.text
+    let range = try #require(text.range(of: "Hello"))
+    selecting.overlay.selectedRanges = [range]
+    try shoot(window, "pin-text-selection")
+    let event = try #require(
+      NSEvent.mouseEvent(
+        with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+    )
+    let zoom = try #require(view.menu(for: event)?.items.first { $0.title == "局部放大" })
+    #expect(NSApp.sendAction(try #require(zoom.action), to: zoom.target, from: zoom))
+    let scroll = try #require(
+      CGEvent(
+        scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 60, wheel2: 0, wheel3: 0
+      ))
+    scroll.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+    view.scrollWheel(with: try #require(NSEvent(cgEvent: scroll)))
+    try shoot(window, "pin-text-local-zoom")
+    try enhancement(
+      ShortcutsSheet(page: .screenshot, query: "原位"),
+      size: NSSize(width: ShortcutsSheet.width, height: 700), name: "pin-text-shortcuts")
+  }
+
+  /// 平铺水印与参数菜单从真实工具栏进入，检查截图和整图两个画布的最终渲染。
+  @Test(.enabled(if: directory != nil)) func renderWatermark() throws {
+    let desktop = try Self.desktop()
+    let h = Harness(image: desktop)
+    h.view.select(CGRect(x: 120, y: 160, width: 900, height: 500))
+    let bar = try #require(h.view.subviews.compactMap { $0 as? EditorToolbar }.first)
+    let add = try #require(bar.button(for: .watermark))
+    #expect(NSApp.sendAction(try #require(add.action), to: add.target, from: add))
+    let field = try #require(h.fieldEditor)
+    field.insertText(
+      "仅供评审 · 不公开",
+      replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+    try shoot(h.window, "watermark-edit")
+    h.key(kVK_Escape, "")
+    try shoot(h.window, "watermark-selected")
+    let tray = try #require(h.styleBar)
+    try shootContent(tray, "watermark-tray")
+    let angle = try #require(
+      Self.descendants(of: tray).compactMap { $0 as? NSButton }.first {
+        $0.accessibilityLabel() == "水印角度"
+      })
+    #expect(NSApp.sendAction(try #require(angle.action), to: angle.target, from: angle))
+    try shoot(h.window, "watermark-angle-menu")
+    try shootContent(try #require(h.menu), "watermark-angle-menu")
+    let currentMenu = try #require(h.menu)
+    let row = try #require(
+      Self.descendants(of: currentMenu).first { $0.accessibilityLabel() == "-45°" })
+    #expect(row.accessibilityPerformPress())
+    try shoot(h.window, "watermark-tilted")
+    let canvas = ScrollCanvas(image: desktop, scale: 2)
+    canvas.annotations = h.view.annotations
+    canvas.selectedAnnotation = canvas.annotations.first?.id
+    let window = offscreen(canvas)
+    for child in canvas.subviews { child.wantsLayer = true }
+    defer {
+      window.orderOut(nil)
+      window.contentView = nil
+    }
+    try shoot(window, "watermark-canvas")
+    try enhancement(
+      ShortcutsSheet(page: .screenshot, query: "水印"),
+      size: NSSize(width: ShortcutsSheet.width, height: 700), name: "watermark-shortcuts",
+      dark: true)
+  }
+
+  /// PDF 页框、翻页按钮、透明拼图及圆角在实际预览上检查，文件只写本次临时目录。
+  @Test(.enabled(if: directory != nil)) func renderCompositionOutput() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-output-shots-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    var urls: [URL] = []
+    for (index, rect) in [
+      CGRect(x: 0, y: 0, width: 1800, height: 1000), CGRect(x: 200, y: 0, width: 600, height: 1500),
+      CGRect(x: 400, y: 400, width: 900, height: 700),
+    ].enumerated() {
+      let url = folder.appending(
+        path: index == 0 ? "设计评审-包含长文件名的第一张参考图.png" : "参考图-\(index + 1).png")
+      try write(try #require(desktop.cropping(to: rect)), to: url.path)
+      urls.append(url)
+    }
+    model.importFiles(urls)
+    try await waitForComposition(model)
+    model.pdf = true
+    model.options.paper = .a4
+    model.refreshPreview()
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-a4-portrait")
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-pdf-switching"
+    ) { host in
+      let button = compositionButton(in: host, label: "下一页")
+      #expect(button != nil)
+      #expect(button?() == true)
+      #expect(model.previewPage == 1)
+    }
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-a4-second-page", dark: true)
+    model.options.orientation = .landscape
+    model.options.pdfMargin = 40
+    model.refreshPreview()
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-a4-landscape-compact")
+    model.pdf = false
+    model.options.layout = .grid
+    model.options.background = .transparent
+    model.options.cornerRadius = 32
+    model.refreshPreview()
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-transparent")
+    model.options.background = .mint
+    model.options.cornerRadius = 64
+    model.refreshPreview()
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-mint-compact", dark: true)
+  }
+
+  /// 单张调整、裁剪草稿与输出宽度使用真实文件和预览，在屏外核对应用按钮和最终图像。
+  @Test(.enabled(if: directory != nil)) func renderCompositionAdjustments() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-edit-shots-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    var urls: [URL] = []
+    for (index, rect) in [
+      CGRect(x: 0, y: 0, width: 1800, height: 1000), CGRect(x: 100, y: 0, width: 600, height: 1500),
+    ].enumerated() {
+      let url = folder.appending(path: index == 0 ? "项目设计评审-需要单独裁剪的第一张参考图.png" : "第二张竖图.png")
+      try write(try #require(desktop.cropping(to: rect)), to: url.path)
+      urls.append(url)
+    }
+    model.importFiles(urls)
+    try await waitForComposition(model)
+    let id = try #require(model.sources.first?.id)
+    model.options.widthMode = .custom
+    model.options.customWidth = 1001
+    model.rotate(id, by: 1)
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-single-rotated")
+    model.beginCrop(id)
+    for _ in 0..<300 where model.cropDraft == nil && model.error == nil {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let draft = try #require(model.cropDraft)
+    draft.selection = CGRect(x: 0.15, y: 0.2, width: 0.65, height: 0.6)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-crop-draft")
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-crop-compact", dark: true)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-crop-applying"
+    ) { host in
+      let action = compositionButton(in: host, label: "应用裁剪")
+      #expect(action != nil && action?() == true)
+      #expect(model.cropTarget == nil)
+    }
+    try await waitForComposition(model)
+    #expect(model.sources[0].edit != .init())
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-crop-applied", dark: true)
+    model.pdf = true
+    model.options.paper = .a4
+    model.refreshPreview()
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-crop-pdf")
+    model.pdf = false
+    model.restore(id)
+    model.options.customWidth = 8192
+    model.refreshPreview()
+    try await waitForComposition(model)
+    #expect(model.outputPlan?.isLimited == true)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-width-limited")
+  }
+
+  /// 核对「自动」与手动列数在不同面板尺寸的选中状态及对应网格。
+  @Test(.enabled(if: directory != nil)) func renderCompositionGridColumns() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-grid-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let urls = try (0..<6).map { index in
+      let url = folder.appending(path: "参考图-\(index + 1).png")
+      let area = CGRect(x: 120 + index * 240, y: 420, width: 610, height: 460)
+      try write(try #require(desktop.cropping(to: area)), to: url.path)
+      return url
+    }
+    model.options.layout = .grid
+    model.importFiles(urls)
+    try await waitForComposition(model)
+    let order = model.sources.map(\.id)
+    #expect(model.preview.map { $0.width > $0.height } == true)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-grid-automatic")
+    model.options.gridColumns = 2
+    model.refreshPreview()
+    try await waitForComposition(model)
+    #expect(model.preview.map { $0.width < $0.height } == true)
+    #expect(model.sources.map(\.id) == order)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-grid-manual", dark: true)
+    for source in model.sources.dropFirst() { model.remove(source.id) }
+    try await waitForComposition(model)
+    #expect(model.options.gridColumns == 2)
+    #expect(try #require(model.outputPlan).frames.count == 1)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-grid-fewer-images", dark: true)
+  }
+
+  /// 核对 PDF 默认质量、小体积说明及由真实导出结果提供的文件大小。
+  @Test(.enabled(if: directory != nil)) func renderCompositionPDFQuality() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-pdf-quality-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let urls = try (0..<2).map { index in
+      let url = folder.appending(path: "项目核对-第\(index + 1)页.png")
+      let area = CGRect(x: 200 + index * 440, y: 80, width: 1540, height: 920)
+      try write(try #require(desktop.cropping(to: area)), to: url.path)
+      return url
+    }
+    model.pdf = true
+    model.importFiles(urls)
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-pdf-standard")
+    model.options.pdfQuality = .compact
+    model.refreshPreview()
+    try await waitForComposition(model)
+    let output = folder.appending(path: "项目核对-长文件名多页截图合集.pdf")
+    let result = try await ShotComposition.export(
+      model.sources, options: model.options, pdf: true, to: output)
+    model.recordExportedDocument(output, pdfResult: result)
+    #expect(model.exportedPDF?.bytes == Int64(try Data(contentsOf: output).count))
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-pdf-compact", dark: true)
+    model.showPage(1)
+    try await waitForComposition(model)
+    #expect(model.exportedPDF?.bytes == result.bytes)
+    model.refreshPreview()
+    #expect(model.exported == nil && model.exportedPDF == nil)
+
+    model.clear()
+    let solid = try ScreenshotTests.image(size: 100) { context in
+      context.setFillColor(CGColor(red: 0.2, green: 0.5, blue: 0.9, alpha: 1))
+      context.fill(CGRect(x: 0, y: 0, width: 100, height: 100))
+    }
+    let solidURL = folder.appending(path: "纯色.png")
+    try write(solid, to: solidURL.path)
+    model.importFiles([solidURL, solidURL])
+    try await waitForComposition(model)
+    let smallOutput = folder.appending(path: "纯色测试.pdf")
+    let kept = try await ShotComposition.export(
+      model.sources, options: model.options, pdf: true, to: smallOutput)
+    #expect(kept.keptStandardPDF)
+    model.recordExportedDocument(smallOutput, pdfResult: kept)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-pdf-smaller-standard", dark: true)
+  }
+
+  /// 核对插入线和撤销按钮在面板中的最终位置，调用真实的本进程按钮动作。
+  @Test(.enabled(if: directory != nil)) func renderCompositionHistory() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-order-shots-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let urls = try (0..<3).map { index in
+      let name = index == 0 ? "项目评审-较长文件名排序与撤销核对.png" : "参考图-\(index).png"
+      let url = folder.appending(path: name)
+      let box = CGRect(x: index * 360, y: 0, width: 760, height: 520)
+      try write(try #require(desktop.cropping(to: box)), to: url.path)
+      return url
+    }
+    model.pdf = true
+    model.importFiles(urls)
+    try await waitForComposition(model)
+    let order = model.sources.map(\.id)
+    model.showPage(2)
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-reorder-insertion"
+    ) { host in
+      try compositionDrag(in: host, from: order[2], to: order[0], commit: false)
+      #expect(model.reorderInsertion == .init(anchor: order[0], before: true))
+      #expect(model.sources.map(\.id) == order && host.window?.isKeyWindow == false)
+    }
+    model.cancelReorder()
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-reorder-commit"
+    ) { host in
+      try compositionDrag(in: host, from: order[2], to: order[0], commit: true)
+      #expect(model.sources.first?.id == order[2] && model.previewPage == 0)
+    }
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-reorder-undo"
+    ) { host in
+      let action = compositionButton(in: host, label: "撤销拼图编辑")
+      #expect(action != nil && action?() == true)
+      #expect(model.sources.map(\.id) == order && model.previewPage == 2)
+    }
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-reorder-redo", dark: true
+    ) { host in
+      let action = compositionButton(in: host, label: "重做拼图编辑")
+      #expect(action != nil && action?() == true)
+      #expect(model.sources.first?.id == order[2] && model.previewPage == 0)
+    }
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-reorder-compact", dark: true)
+  }
+
+  /// 将构造的鼠标序列直接交给屏外原生缩略图，不向系统事件队列发送事件。
+  private func compositionDrag(in host: NSView, from: UUID, to: UUID, commit: Bool) throws {
+    let source = try #require(compositionGrip(in: host, id: from))
+    let target = try #require(compositionGrip(in: host, id: to))
+    let start = source.convert(CGPoint(x: source.bounds.midX, y: source.bounds.midY), to: nil)
+    let end = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY - 8), to: nil)
+    source.mouseDown(with: try compositionMouse(.leftMouseDown, at: start, in: host))
+    source.mouseDragged(with: try compositionMouse(.leftMouseDragged, at: end, in: host))
+    if commit { source.mouseUp(with: try compositionMouse(.leftMouseUp, at: end, in: host)) }
+  }
+
+  /// 构造仅供本进程视图直接调用的 AppKit 输入事件。
+  private func compositionMouse(_ type: NSEvent.EventType, at point: CGPoint, in host: NSView)
+    throws -> NSEvent
+  {
+    try #require(
+      NSEvent.mouseEvent(
+        with: type, location: point, modifierFlags: [], timestamp: 0,
+        windowNumber: host.window?.windowNumber ?? 0, context: nil, eventNumber: 1,
+        clickCount: 1, pressure: 1))
+  }
+
+  /// 用具名拖放剪贴板驱动真实 AppKit 接收视图，并检查悬停、拒绝、替换和撤销后的画面。
+  @Test(.enabled(if: directory != nil)) func renderCompositionReplacementDrop() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-replacement-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    let pasteboard = NSPasteboard(name: .init("kitty-composition-drop-\(UUID().uuidString)"))
+    defer {
+      model.clear()
+      pasteboard.releaseGlobally()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let urls = try ["截图-初稿", "截图-仅对照", "截图-修订稿"].enumerated().map { index, name in
+      let url = folder.appending(path: name + ".png")
+      let rect = CGRect(x: index * 460, y: 0, width: 520 + index * 80, height: 460)
+      try write(try #require(desktop.cropping(to: rect)), to: url.path)
+      return url
+    }
+    model.pdf = true
+    model.importFiles(Array(urls.prefix(2)))
+    try await waitForComposition(model)
+    let original = try #require(model.sources.first)
+    let order = model.sources.map(\.id)
+    model.rotate(original.id, by: 1)
+    try await waitForComposition(model)
+
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-replacement-hover"
+    ) { host in
+      let target = try #require(compositionGrip(in: host, id: original.id))
+      let other = try #require(compositionGrip(in: host, id: order[1]))
+      let drop = CompositionDrop(pasteboard: pasteboard)
+      #expect(target.registeredDraggedTypes.contains(.fileURL))
+      pasteboard.clearContents()
+      #expect(pasteboard.writeObjects([urls[1] as NSURL, urls[2] as NSURL]))
+      #expect(target.draggingEntered(drop).isEmpty && !target.performDragOperation(drop))
+      pasteboard.clearContents()
+      #expect(pasteboard.writeObjects([urls[2] as NSURL]))
+      drop.draggingSourceOperationMask = .move
+      #expect(target.draggingUpdated(drop).isEmpty)
+      drop.draggingSourceOperationMask = .copy
+      #expect(other.draggingEntered(drop) == .copy && other.replacementTargeted)
+      other.draggingExited(drop)
+      #expect(!other.replacementTargeted)
+      #expect(target.draggingEntered(drop) == .copy && target.replacementTargeted)
+      #expect(!model.preparing && model.sources.map(\.id) == order)
+      #expect(target.window?.isKeyWindow == false)
+    }
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-replacement-drop", dark: true
+    ) { host in
+      let target = try #require(compositionGrip(in: host, id: original.id))
+      let drop = CompositionDrop(pasteboard: pasteboard)
+      #expect(target.draggingEntered(drop) == .copy && target.prepareForDragOperation(drop))
+      #expect(target.performDragOperation(drop) && !target.replacementTargeted)
+    }
+    try await waitForComposition(model)
+    #expect(model.sources.map(\.id) == order && model.previewSourceID == original.id)
+    #expect(model.sources.first?.label == urls[2].lastPathComponent && model.canUndoEdit)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-replacement-result", dark: true)
+    model.undoEdit()
+    #expect(model.sources.first?.url == original.url && model.sources.first?.edit.turns == 1)
+  }
+
+  /// 真实滚动容器在指针停在边缘时继续移动，直到第 12 张可作为落点。
+  @Test(.enabled(if: directory != nil)) func renderCompositionEdgeScroll() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-scroll-shots-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let url = folder.appending(path: "参考图.png")
+    let pixels = try #require(
+      Self.desktop().cropping(to: CGRect(x: 0, y: 0, width: 760, height: 520)))
+    try write(pixels, to: url.path)
+    let original = try await ShotComposition.source(id: UUID(), url: url, label: "参考图")
+    model.sources = (1...12).map { index in
+      ShotComposition.Source(
+        id: UUID(), url: original.url, size: original.size, label: "参考图 \(index).png",
+        thumbnail: original.thumbnail)
+    }
+    model.pdf = true
+    model.showPage(0)
+    try await waitForComposition(model)
+    let size = NSSize(width: 820, height: 620)
+    let host = NSHostingView(
+      rootView: ShotCompositionView(model: model)
+        .frame(width: size.width, height: size.height).background(
+          Color(nsColor: .windowBackgroundColor)))
+    host.frame = CGRect(origin: .zero, size: size)
+    let window = offscreen(host)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    try await Task.sleep(for: .milliseconds(200))
+    let order = model.sources.map(\.id)
+    let grip = try #require(compositionGrip(in: host, id: order[0]))
+    let scroll = try #require(grip.enclosingScrollView)
+    let clip = scroll.contentView.convert(scroll.contentView.bounds, to: nil)
+    let center = CGPoint(x: grip.bounds.midX, y: grip.bounds.midY)
+    let start = grip.convert(center, to: nil)
+    let edge = CGPoint(x: start.x, y: clip.minY + 10)
+    #expect(clip.contains(start) && window.canBecomeKey == false)
+    grip.mouseDown(with: try compositionMouse(.leftMouseDown, at: start, in: host))
+    grip.mouseDragged(with: try compositionMouse(.leftMouseDragged, at: edge, in: host))
+    let target = ShotCompositionInsertion(anchor: order[11], before: false)
+    for _ in 0..<200 where model.reorderInsertion != target {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try await Task.sleep(for: .milliseconds(150))
+    #expect(grip.convert(center, to: nil).y > start.y + 80)
+    #expect(model.reorderInsertion == target && model.sources.map(\.id) == order)
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let out = try #require(Self.directory)
+    try write(try #require(bitmap.cgImage), to: "\(out)/shot-composition-reorder-scroll.png")
+    grip.mouseUp(with: try compositionMouse(.leftMouseUp, at: edge, in: host))
+    #expect(model.sources.last?.id == order[0] && model.previewPage == 11 && model.canUndoEdit)
+  }
+
+  /// 通过稳定图片身份定位渲染出来的 AppKit 鼠标目标。
+  private func compositionGrip(in view: NSView, id: UUID) -> ShotCompositionDragView? {
+    if let grip = view as? ShotCompositionDragView, grip.id == id { return grip }
+    return view.subviews.lazy.compactMap { compositionGrip(in: $0, id: id) }.first
+  }
+
+  /// 屏外调用标签表单和筛选的实际按钮，核对待提交、筛选结果和最窄历史窗。
+  @Test(.enabled(if: directory != nil)) func renderShotHistoryTags() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-history-tag-shots-\(UUID())")
+    let history = try ShotHistory(db: Database(path: ":memory:"), directory: root)
+    let preferenceDomain = "kitty-history-tag-shots-pref-\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: preferenceDomain))
+    prefs.set(true, forKey: Prefs.shotHistory)
+    history.defaults = prefs
+    defer {
+      prefs.removePersistentDomain(forName: preferenceDomain)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let page = try Self.desktop()
+    let first = try #require(await history.record(page, scale: 2, source: "Safari"))
+    let secondImage = try #require(
+      page.cropping(to: CGRect(x: 120, y: 100, width: 1200, height: 700)))
+    let second = try #require(
+      await history.record(secondImage, scale: 2, kind: .scroll, source: "终端"))
+    let other = try #require(await history.record(secondImage, scale: 2, source: "便签"))
+    try history.applyTags(to: [first], adding: ["项目验收", "用于下次发布的多个主题和界面细节对照"], removing: [])
+    try history.applyTags(to: [second], adding: ["跟进"], removing: [])
+    try history.applyTags(to: [other], adding: ["个人"], removing: [])
+    for id in [first, second] {
+      let item = try #require(history.item(id))
+      _ = try #require(await ShotThumbnails.shared.image(for: item, in: history))
+    }
+    defer { for id in [first, second] { ShotThumbnails.shared.forget(id) } }
+    let model = ShotHistoryModel(history: history)
+    model.pick(first)
+    model.toggle(second)
+    let edit = ShotTagEdit(items: model.chosen)
+    let editor = ShotHistoryTagEditor(edit: edit) { ids, adding, removing in
+      try model.applyTags(ids, adding: adding, removing: removing)
+    }
+    try enhancement(editor, size: NSSize(width: 456, height: 352), name: "history-tags-draft") {
+      host in
+      let action = try #require(compositionButton(in: host, label: "将「项目验收」添加到全部"))
+      #expect(action() == true)
+      #expect(history.item(second)?.tags == ["跟进"])
+    }
+    try enhancement(
+      editor, size: NSSize(width: 456, height: 352), name: "history-tags-save", dark: true
+    ) { host in
+      let stage = try #require(compositionButton(in: host, label: "将「项目验收」添加到全部"))
+      #expect(stage() == true)
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.12))
+      let save = try #require(compositionButton(in: host, label: "保存标签"))
+      #expect(save() == true)
+      #expect(history.item(second)?.tags == ["跟进", "项目验收"])
+    }
+    try enhancement(
+      ShotHistoryTagPicker(names: model.availableTags, selection: model.tagFilter) {
+        model.setTagFilter($0)
+      }, size: NSSize(width: 264, height: 206), name: "history-tags-picker"
+    ) { host in
+      let choose = try #require(compositionButton(in: host, label: "项目验收"))
+      #expect(choose() == true)
+      #expect(model.tagFilter == "项目验收" && Set(model.shown.map(\.id)) == [first, second])
+    }
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 960, height: 620),
+      name: "history-tags-filtered")
+    model.pick(first)
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 720, height: 420),
+      name: "history-tags-detail", dark: true)
+  }
+
+  /// 从实际日期按钮应用与取消草稿，检查窄窗里的条件摘要和无结果状态。
+  @Test(.enabled(if: directory != nil)) func renderShotHistoryDates() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-history-dates-\(UUID())")
+    let history = try ShotHistory(db: Database(path: ":memory:"), directory: root)
+    let suite = "kitty-history-dates-\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: suite))
+    prefs.set(true, forKey: Prefs.shotHistory)
+    history.defaults = prefs
+    defer {
+      prefs.removePersistentDomain(forName: suite)
+      try? FileManager.default.removeItem(at: root)
+    }
+    let id = try #require(await history.record(Self.desktop(), scale: 2, source: "Safari"))
+    let item = try #require(history.item(id))
+    _ = try #require(await ShotThumbnails.shared.image(for: item, in: history))
+    defer { ShotThumbnails.shared.forget(id) }
+    let tag = "用于下次发布的多个主题和界面细节对照"
+    try history.applyTags(to: [id], adding: [tag], removing: [])
+    let model = ShotHistoryModel(history: history)
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: item.createdAt)
+    let yesterday = try #require(calendar.date(byAdding: .day, value: -1, to: today))
+    try enhancement(
+      ShotHistoryDatePicker(selection: .today) { model.setDateFilter($0) },
+      size: NSSize(width: 240, height: 136), name: "history-date-options"
+    ) { host in
+      let choose = try #require(compositionButton(in: host, label: "最近 7 天"))
+      #expect(choose() && model.dateFilter == .lastSevenDays)
+    }
+    try enhancement(
+      ShotHistoryDatePicker(selection: model.dateFilter) { model.setDateFilter($0) },
+      size: NSSize(width: 270, height: 136), name: "history-date-edit", dark: true
+    ) { host in
+      let custom = try #require(compositionButton(in: host, label: "自选日期…"))
+      #expect(custom())
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.1))
+      let cancel = try #require(compositionButton(in: host, label: "取消"))
+      #expect(cancel() && model.dateFilter == .lastSevenDays)
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.1))
+      let reopen = try #require(compositionButton(in: host, label: "自选日期…"))
+      #expect(reopen())
+    }
+    try enhancement(
+      ShotHistoryDateRangeEditor(start: today, end: yesterday, cancel: {}) {
+        model.setDateFilter($0)
+      }, size: NSSize(width: 270, height: 144), name: "history-date-invalid"
+    ) { host in
+      _ = compositionButton(in: host, label: "应用")?()
+      #expect(model.dateFilter == .lastSevenDays)
+    }
+    try enhancement(
+      ShotHistoryDateRangeEditor(start: yesterday, end: today, cancel: {}) {
+        model.setDateFilter($0)
+      }, size: NSSize(width: 270, height: 124), name: "history-date-apply"
+    ) { host in
+      let apply = try #require(compositionButton(in: host, label: "应用"))
+      #expect(apply() && model.dateFilter == .custom(start: yesterday, end: today))
+    }
+    model.setTagFilter(tag)
+    model.pick(id)
+    try historyDateWindowSnapshot(
+      ShotHistoryView(model: model).defaultAppStorage(prefs),
+      size: NSSize(width: 720, height: 420), name: "history-date-detail", dark: true)
+    try historyDateWindowSnapshot(
+      ShotHistoryView(model: model).defaultAppStorage(prefs),
+      size: NSSize(width: 720, height: 420), name: "history-date-compact", dark: false)
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs),
+      size: NSSize(width: 720, height: 420), name: "history-date-detail-content", dark: true)
+    model.setDateFilter(.custom(start: yesterday, end: yesterday))
+    #expect(model.shown.isEmpty)
+    try historyDateWindowSnapshot(
+      ShotHistoryView(model: model).defaultAppStorage(prefs),
+      size: NSSize(width: 960, height: 620), name: "history-date-empty", dark: false)
+  }
+
+  /// 保留原生标题栏桥接，在屏外核对日历、标签、类型和搜索的实际位置。
+  private func historyDateWindowSnapshot(
+    _ view: some View, size: NSSize, name: String, dark: Bool
+  ) throws {
+    let window = OffscreenTitledWindow(contentViewController: .windowContent(view))
+    window.title = "截图历史"
+    window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+    window.toolbarStyle = .unified
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    window.setContentSize(size)
+    window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    #expect(window.screen == nil && !window.isKeyWindow)
+    for _ in 0..<8 { RunLoop.main.run(until: Date.now.addingTimeInterval(0.1)) }
+    let frame = try #require(window.contentView?.superview)
+    let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+    frame.cacheDisplay(in: frame.bounds, to: bitmap)
+    let out = try #require(Self.directory)
+    try write(try #require(bitmap.cgImage), to: "\(out)/shot-\(name).png")
+  }
+
+  /// 检查独立入口和成功底栏在两种面板尺寸下的位置，不打开真实文件面板。
+  @Test(.enabled(if: directory != nil)) func renderIndividualPNGExport() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-png-batch-shots-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let first = folder.appending(path: "待核对的页面 A.png")
+    let second = folder.appending(path: "待核对的页面 B.png")
+    try write(
+      try #require(desktop.cropping(to: CGRect(x: 0, y: 0, width: 1000, height: 720))),
+      to: first.path)
+    try write(
+      try #require(desktop.cropping(to: CGRect(x: 200, y: 100, width: 700, height: 1000))),
+      to: second.path)
+    model.importFiles([first, second])
+    try await waitForComposition(model)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-individual-png-action"
+    ) { host in
+      #expect(compositionButton(in: host, label: "逐张导出 PNG…") != nil)
+      #expect(compositionButton(in: host, label: "导出 PNG…") != nil)
+    }
+    model.pdf = true
+    model.refreshPreview()
+    try await waitForComposition(model)
+    model.saveIndividualPNGs(into: folder)
+    for _ in 0..<200 where model.exporting { try await Task.sleep(for: .milliseconds(20)) }
+    try #require(model.exportedImageCount == 2)
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-individual-png-completed", dark: true
+    ) { host in
+      #expect(compositionButton(in: host, label: "在访达中显示") != nil)
+      #expect(compositionButton(in: host, label: "逐张导出 PNG…") != nil)
+      #expect(compositionButton(in: host, label: "导出 PDF…") != nil)
+    }
+  }
+
+  /// 屏外按下实际入口，核对交给标注的最终尺寸，并保存一张带箭头与说明的假成品。
+  @Test(.enabled(if: directory != nil)) func renderCompositionAnnotation() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-compose-annotation-shots-\(UUID())")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let model = ShotCompositionModel()
+    defer {
+      model.clear()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let desktop = try Self.desktop()
+    let files = try ["调整前.png", "调整后.png"].enumerated().map { index, name in
+      let url = folder.appending(path: name)
+      let picture = try #require(
+        desktop.cropping(to: CGRect(x: index * 380, y: 20, width: 1120, height: 720)))
+      try write(picture, to: url.path)
+      return url
+    }
+    model.importFiles(files)
+    try await waitForComposition(model)
+    model.options = .init(
+      layout: .horizontal, spacing: 48, margin: 24, widthMode: .custom, customWidth: 1600)
+    model.refreshPreview()
+    try await waitForComposition(model)
+    var received: CGImage?
+    model.openAnnotation = {
+      received = $0
+      return true
+    }
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 820, height: 620),
+      name: "composition-annotate-entry"
+    ) { host in
+      let button = try #require(compositionButton(in: host, label: "标注拼图…"))
+      #expect(button() == true && model.preparingAnnotation)
+    }
+    for _ in 0..<200 where model.preparingAnnotation {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let base = try #require(received)
+    #expect(base.width == 1600 && model.preview?.width == 1000)
+    let canvas = ScrollCanvas(image: base, scale: 1)
+    let y = CGFloat(base.height) * 0.3
+    canvas.annotations = [
+      .init(
+        shape: .arrow(from: CGPoint(x: 560, y: y), to: CGPoint(x: 1040, y: y)),
+        style: .init(color: .red, weight: .large)),
+      .init(
+        shape: .text("调整前 → 调整后", origin: CGPoint(x: 740, y: y + 56)),
+        style: .init(color: .red, weight: .large, option: 2, fontSize: 24)),
+    ]
+    let result = try #require(canvas.composedStrictly())
+    let output = try #require(Self.directory)
+    try write(result, to: "\(output)/shot-composition-annotated-result.png")
+    try enhancement(
+      ShotCompositionView(model: model), size: NSSize(width: 720, height: 520),
+      name: "composition-annotate-return", dark: true)
+  }
+
+  /// 核对历史中的完整成品、实际像素与返回网格，使用不可成为 key 的屏外窗口。
+  @Test(.enabled(if: directory != nil)) func renderShotHistoryQuickPreview() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(
+      path: "kitty-history-preview-shots-\(UUID())")
+    let history = try ShotHistory(db: Database(path: ":memory:"), directory: folder)
+    let domain = "kitty-history-preview-pref-\(UUID())"
+    let prefs = try #require(UserDefaults(suiteName: domain))
+    prefs.set(true, forKey: Prefs.shotHistory)
+    history.defaults = prefs
+    let model = ShotHistoryModel(history: history)
+    defer {
+      model.quickPreview.close()
+      prefs.removePersistentDomain(forName: domain)
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let long = try ScreenshotTests.render((1...30).map { "验收条目 \($0)   Review item \($0)" })
+    let original = try #require(
+      await history.record(
+        long, scale: 2, kind: .scroll,
+        annotations: [
+          Annotation(
+            shape: .rectangle(CGRect(x: 8, y: 1680, width: 400, height: 84)),
+            style: .init(color: .red, weight: .large))
+        ], source: "Safari"))
+    let regular = try #require(await history.record(try Self.desktop(), scale: 2, source: "备忘录"))
+    try history.applyTags(to: [original, regular], adding: ["验收"], removing: [])
+    model.setTagFilter("验收")
+    model.pick(original)
+    #expect(model.openQuickPreview())
+    for _ in 0..<250 where model.quickPreview.image == nil && model.quickPreview.error == nil {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(model.quickPreview.image?.height == long.height)
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 960, height: 620),
+      name: "history-quick-preview-fit")
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 720, height: 420),
+      name: "history-quick-preview-actual", dark: true
+    ) { host in
+      let actual = try #require(compositionButton(in: host, label: "实际像素"))
+      #expect(actual() == true)
+      RunLoop.main.run(until: Date.now.addingTimeInterval(0.20))
+      let scroll = try #require(
+        firstSubview(
+          NSScrollView.self, in: host,
+          matching: {
+            ($0.documentView?.bounds.height ?? 0) > 1200
+          }))
+      #expect((scroll.documentView?.bounds.height ?? 0) > scroll.contentSize.height)
+      #expect(scroll.contentView.bounds.origin.y > 1200)
+      if let bounds = scroll.documentView?.bounds, bounds.width < scroll.contentView.bounds.width {
+        let left = (bounds.width - scroll.contentView.bounds.width) / 2
+        #expect(abs(scroll.contentView.bounds.minX - left) <= 1)
+      }
+      #expect(host.window?.isKeyWindow == false)
+    }
+    model.quickPreview.close()
+    #expect(model.picked == [original])
+    for id in [original, regular] {
+      let item = try #require(history.item(id))
+      _ = try #require(await ShotThumbnails.shared.image(for: item, in: history))
+    }
+    defer { for id in [original, regular] { ShotThumbnails.shared.forget(id) } }
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 960, height: 620),
+      name: "history-quick-preview-return"
+    ) { host in
+      #expect(compositionButton(in: host, label: "快速预览") != nil)
+    }
+    try enhancement(
+      ShotHistoryView(model: model).defaultAppStorage(prefs), size: NSSize(width: 720, height: 420),
+      name: "history-quick-preview-reopen"
+    ) { host in
+      let open = try #require(compositionButton(in: host, label: "快速预览"))
+      #expect(open() == true && model.quickPreview.item?.id == original)
+    }
+  }
+
+  /// 等待实际导入与预览，不把尚未产生图片的加载界面当作完成。
+  private func waitForComposition(_ model: ShotCompositionModel) async throws {
+    for _ in 0..<400
+    where model.preparing || model.rendering
+      || model.sources.contains(where: {
+        !$0.edit.isIdentity && $0.thumbnailEdit != $0.edit && $0.thumbnailError == nil
+      })
+    {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    try #require(!model.preparing && !model.rendering && model.preview != nil, "拼图预览未就绪")
+  }
+
+  /// 只调用本进程辅助功能节点的公开方法，兼容 SwiftUI 未正式声明协议的节点，不发送系统 AX 请求。
+  private func compositionButton(in value: Any, label: String) -> (() -> Bool)? {
+    guard let node = value as? NSObject else { return nil }
+    let read: (String) -> AnyObject? = { name in
+      let selector = NSSelectorFromString(name)
+      return node.responds(to: selector) ? node.perform(selector)?.takeUnretainedValue() : nil
+    }
+    let role = read("accessibilityRole") as? String
+    let title = read("accessibilityLabel") as? String ?? read("accessibilityTitle") as? String
+    let action = NSSelectorFromString("accessibilityPerformPress")
+    if role == NSAccessibility.Role.button.rawValue, title == label,
+      node.responds(to: action), let implementation = node.method(for: action)
+    {
+      // 公开方法返回 BOOL，按原生签名调用，不能用返回对象的 perform 冒充。
+      typealias Press = @convention(c) (AnyObject, Selector) -> Bool
+      let press = unsafeBitCast(implementation, to: Press.self)
+      return { press(node, action) }
+    }
+    for child in read("accessibilityChildren") as? [Any] ?? [] {
+      if let found = compositionButton(in: child, label: label) { return found }
+    }
+    return nil
+  }
+
+  /// 经真实按钮回调选择样式，避免仅改测试字段而未刷新托盘的选中态。
+  private func annotationOption(in view: NSView, title: String) -> NSButton? {
+    if let button = view as? NSButton, button.title == title { return button }
+    return view.subviews.lazy.compactMap { annotationOption(in: $0, title: title) }.first
+  }
+
+  /// 查找桥接出的原生编辑器，只改变本次假文字，不发送系统键鼠。
+  private func recognitionEditor(in view: NSView) -> RecognitionText? {
+    if let editor = view as? RecognitionText { return editor }
+    return view.subviews.lazy.compactMap { recognitionEditor(in: $0) }.first
+  }
+
+  /// 玻璃在屏外可能不呈现内容，单独收集 HUD 内容层以核对按钮和文字布局。
+  private func referenceBars(in view: NSView) -> [HUDBar] {
+    if let bar = view as? HUDBar { return [bar] }
+    return view.subviews.flatMap { referenceBars(in: $0) }
+  }
+
+  /// 只在不可成为 key 的屏外窗口中检查布局，背景使用当前系统窗口色。
+  private func enhancement(
+    _ view: some View, size: NSSize, name: String, dark: Bool = false,
+    prepare: ((NSView) throws -> Void)? = nil
+  ) throws {
+    let window = NSWindow(
+      contentRect: NSRect(origin: NSPoint(x: -20000, y: -20000), size: size),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let host = NSHostingView(
+      rootView: view.frame(width: size.width, height: size.height).background(
+        Color(nsColor: .windowBackgroundColor)))
+    host.frame = CGRect(origin: .zero, size: size)
+    window.contentView = host
+    window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    for _ in 0..<5 { RunLoop.main.run(until: Date.now.addingTimeInterval(0.1)) }
+    try prepare?(host)
+    RunLoop.main.run(until: Date.now.addingTimeInterval(0.1))
+    let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    let out = try #require(Self.directory)
+    try write(try #require(bitmap.cgImage), to: "\(out)/shot-\(name)\(dark ? "-dark" : "").png")
   }
 
   private func write(_ image: CGImage, to path: String) throws {
@@ -1440,4 +3287,31 @@ struct ScreenshotSnapshotTests {
     try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(filePath: path))
     window.orderOut(nil)
   }
+}
+
+/// 只提供具名剪贴板和操作许可，直接驱动接收端而不发起系统拖放会话。
+@MainActor private final class CompositionDrop: NSObject, NSDraggingInfo {
+  let draggingPasteboard: NSPasteboard
+  var draggingSourceOperationMask: NSDragOperation = .copy
+  var draggingDestinationWindow: NSWindow? { nil }
+  var draggingLocation: NSPoint { .zero }
+  var draggedImageLocation: NSPoint { .zero }
+  nonisolated var draggedImage: NSImage? { nil }
+  var draggingSource: Any? { nil }
+  var draggingSequenceNumber: Int { 0 }
+  var draggingFormation: NSDraggingFormation = .none
+  var animatesToDestination = false
+  var numberOfValidItemsForDrop = 0
+  var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+
+  /// 接收现成的测试剪贴板，读写只发生在该拖放会话。
+  init(pasteboard: NSPasteboard) { draggingPasteboard = pasteboard }
+
+  func slideDraggedImage(to screenPoint: NSPoint) {}
+  func enumerateDraggingItems(
+    options: NSDraggingItemEnumerationOptions, for view: NSView?, classes: [AnyClass],
+    searchOptions: [NSPasteboard.ReadingOptionKey: Any],
+    using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void
+  ) {}
+  func resetSpringLoading() {}
 }

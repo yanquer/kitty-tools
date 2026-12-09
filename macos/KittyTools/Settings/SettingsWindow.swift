@@ -21,9 +21,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   // 2026-11-17 插件页改版（A1）：插件组第一行固定是「全部插件」（plugins，不是哪个功能的页）
   // 片段（2026-12-05 从剪贴板里分出来的功能）紧跟在剪贴板后面
   case general, clipboard, snippets, launcher, translate, screenshot, record, plugins, notes,
-    reminders, statusScreen, launchpad, dockPreview, finderMenu, keepAwake, bluetoothSnooze,
+    reminders, statusScreen, launchpad, dockPreview, windowSwitcher, windowLayout, finderMenu, keepAwake, bluetoothSnooze,
     smoothScroll, appShortcuts, keyRemapping, trackpadGestures, transcribe,
-    island,
+    island, presentation,
     hotkeys, about
 
   var id: String { rawValue }
@@ -129,6 +129,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .notes: "便签"
     case .statusScreen: "状态屏"
     case .reminders: "提醒"
+    case .windowSwitcher: "窗口切换"
+    case .windowLayout: "窗口管理"
+    case .presentation: "演示画布"
     case .dockPreview: "程序坞预览"
     case .finderMenu: "访达右键"
     case .keepAwake: "保持唤醒"
@@ -163,6 +166,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .statusScreen: HotKeyAction.statusScreen.symbol
     // 自己画的闹钟（拍板 F2；icons/feature/kitty.reminders.svg）
     case .reminders: "kitty.reminders"
+    case .windowSwitcher: "rectangle.on.rectangle"
+    case .windowLayout: "rectangle.split.2x2"
+    case .presentation: "pencil.and.outline"
     case .dockPreview: "kitty.dock.preview"
     case .finderMenu: "kitty.finder.menu"
     case .keepAwake: "kitty.keep.awake"
@@ -193,6 +199,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .notes: Style.Family.notes
     case .statusScreen: Style.Family.statusScreen
     case .reminders: Style.Family.reminders
+    case .windowSwitcher: Style.Family.dockPreview
+    case .windowLayout: Style.Family.dockPreview
+    case .presentation: Style.Family.screenshot
     case .dockPreview: Style.Family.dockPreview
     case .finderMenu: Style.Family.finderMenu
     case .keepAwake: Style.Family.keepAwake
@@ -215,6 +224,9 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .dockPreview: return "停在程序坞图标上时弹出窗口缩略图"
     case .appShortcuts: return "按住一个键，看当前 App 的全部快捷键"
     case .keyRemapping: return "在选定键盘上把一个键改成另一个键"
+    case .windowSwitcher: return "按最近使用顺序切换窗口"
+    case .windowLayout: return "分屏、吸附与窗口布局"
+    case .presentation: return "独立的屏幕演示画布"
     default: return nil
     }
   }
@@ -224,7 +236,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   var keywords: LocalizedStringResource {
     switch self {
     case .general:
-      "语言,英文,中文,English,Language,外观,浅色,深色,暗黑,主题,跟随系统,强调色,主题色,颜色,开机,登录,自启,权限,辅助功能,屏幕录制,麦克风,剪贴板访问,隐私,菜单栏,状态栏,图标,隐藏,彩色,单色,挤压,弹开,动画,动效,导出,导入,备份,恢复,迁移,换电脑,配置,功能,模块,关闭,停用,启用,不用,同步,iCloud,云盘,多台,几台,另一台,数据,数据目录,访达,文件夹"
+      "语言,英文,中文,English,Language,外观,浅色,深色,暗黑,主题,跟随系统,强调色,主题色,颜色,开机,登录,自启,权限,辅助功能,屏幕录制,麦克风,剪贴板访问,隐私,菜单栏,状态栏,图标,隐藏,彩色,单色,挤压,弹开,动画,动效,导出,导入,备份,恢复,迁移,换电脑,配置,功能,模块,关闭,停用,启用,不用,同步,iCloud,云盘,多台,几台,另一台,数据,数据目录,访达,文件夹,加密,钥匙串,WebDAV"
     case .plugins:
       // 插件自己的名字和词不放这里：没添加的插件的页对上了，算这一页对上（matching）
       "插件,添加,移除,扩展,更多功能,全部插件,新插件"
@@ -249,6 +261,12 @@ enum SettingsPage: String, CaseIterable, Identifiable {
       "清洁,擦屏幕,请勿触碰,马上回来,告示,防误触,退出,Esc,提示,熄屏,透出,样式,图标,电源,不睡眠,屏幕常亮,自动结束,键盘,鼠标,拦截,预览卡片,直接进入,选择状态,动画,表情,出场"
     case .reminders:
       "提醒,定时,闹钟,倒计时,喝水,休息,护眼,久坐,走走,稍后,推迟,间隔,每天,工作日,每周,每月,一次,刘海岛,边框,全屏,声音,提示音,朗读,催促,错过"
+    case .windowSwitcher:
+      "窗口,切换,搜索,最小化,window switcher,alt tab"
+    case .windowLayout:
+      "窗口,布局,分屏,吸附,window layout,tiling"
+    case .presentation:
+      "演示,画板,鼠标焦点,presentation"
     case .dockPreview:
       "程序坞,Dock,预览,缩略图,窗口,切换,悬停,延迟,多久,⌘Tab,Command Tab,切换器,最小化,桌面,全屏,辅助功能,屏幕录制"
     case .finderMenu:

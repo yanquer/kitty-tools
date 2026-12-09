@@ -7,6 +7,7 @@
 // 快速保存叫「存储到「桌面」」（ScreenshotOutput.saveTitle，同截图工具栏、钉图；第四轮体检 U13：原来写「存储到…」，
 // 像会弹框，其实直接存）。
 
+import Combine
 import SwiftUI
 
 struct ShotHistoryView: View {
@@ -14,6 +15,8 @@ struct ShotHistoryView: View {
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// 光标在不在搜索框里：在的话方向键和 ⌘C 让给它（见 shortcuts）
   @FocusState private var searching: Bool
+  @State private var tagEdit: ShotTagEdit?
+  @State private var showsTagFilter = false
   /// 空状态按实际设置说（第四轮体检 U13）：历史关着（截图功能或「保留截图历史」）、保留几天
   @AppStorage(Feature.screenshot.prefsKey) private var screenshotOn = true
   @AppStorage(Prefs.shotHistory) private var keepsHistory = true
@@ -26,18 +29,25 @@ struct ShotHistoryView: View {
   var body: some View {
     HStack(spacing: 0) {
       VStack(spacing: 0) {
+        if model.tagFilter != nil || model.dateFilter != .all { activeFilters }
         grid
         if !model.history.items.isEmpty { clearBar }
       }
       let chosen = model.chosen
       if chosen.count > 1 {
         Divider()
-        many(chosen).frame(width: 280)
+        ScrollView { many(chosen) }.frame(width: 280)
       } else if let item = model.selected {
         Divider()
-        detail(item).frame(width: 280)
+        ScrollView { detail(item) }.frame(width: 280)
       }
       shortcuts
+    }
+    .disabled(model.quickPreview.isOpen)
+    .allowsHitTesting(!model.quickPreview.isOpen)
+    .accessibilityHidden(model.quickPreview.isOpen)
+    .overlay {
+      if model.quickPreview.isOpen { ShotHistoryPreviewView(preview: model.quickPreview) }
     }
     .toolbar {
       ToolbarItem(placement: .principal) {
@@ -45,16 +55,66 @@ struct ShotHistoryView: View {
           ForEach(ShotHistoryModel.Filter.allCases) { Text($0.title).tag($0) }
         }
         .pickerStyle(.segmented)
-        // 至少 280；四段排不下（英文）时按工具栏里那个控件自己要的宽撑开。不另建 NSSegmentedControl 量：
-        // 工具栏里的是 SwiftUI 配的（macOS 27 实测 extraLarge、等宽分段），量出来比它窄，窄了会被挤或裁
         .frame(minWidth: 280)
-        .fixedSize(horizontal: true, vertical: false)
+          .fixedSize(horizontal: true, vertical: false)
+        .disabled(model.quickPreview.isOpen)
+      }
+      ToolbarItem(placement: .automatic) {
+        Button("标签筛选", systemImage: model.tagFilter == nil ? "tag" : "tag.fill") {
+          model.showsDateFilter = false
+          showsTagFilter.toggle()
+        }
+        .accessibilityValue(model.tagFilter ?? "所有标签")
+        .disabled(model.quickPreview.isOpen)
+        .help("按标签筛选")
+        .popover(isPresented: $showsTagFilter, arrowEdge: .bottom) {
+          ShotHistoryTagPicker(names: model.availableTags, selection: model.tagFilter) { name in
+            model.setTagFilter(name)
+            showsTagFilter = false
+          }
+        }
+      }
+      ToolbarItem(placement: .automatic) {
+        Button("日期筛选", systemImage: "calendar") {
+          showsTagFilter = false
+          model.showsDateFilter.toggle()
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityValue(model.dateFilter.title)
+        .help("按日期筛选")
+        .disabled(model.quickPreview.isOpen)
+        .popover(isPresented: $model.showsDateFilter, arrowEdge: .bottom) {
+          ShotHistoryDatePicker(selection: model.dateFilter) { filter in
+            if model.setDateFilter(filter) { model.showsDateFilter = false }
+          }
+        }
       }
     }
-    .searchable(text: $model.search, prompt: "搜来源或种类")
+    .searchable(text: $model.search, prompt: "搜来源、文件名或标签")
     .searchFocused($searching)
+    .onChange(of: model.search) { _, _ in reconcileAfterFilter() }
+    .onChange(of: model.filter) { _, _ in reconcileAfterFilter() }
+    .onChange(of: model.history.revision) { _, _ in model.reconcileQuickPreview() }
+    .onReceive(
+      NotificationCenter.default.publisher(for: .NSCalendarDayChanged)
+        .merge(
+          with: NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange),
+          NotificationCenter.default.publisher(for: .NSSystemClockDidChange)
+        )
+        .receive(on: RunLoop.main)
+    ) { _ in model.calendarChanged() }
+    .sheet(item: $tagEdit) { edit in
+      ShotHistoryTagEditor(edit: edit) { ids, adding, removing in
+        try model.applyTags(ids, adding: adding, removing: removing)
+      }
+    }
     .onKeyPress(.delete) {
-      guard !model.picked.isEmpty else { return .ignored }
+      guard !searching, tagEdit == nil, !showsTagFilter, !model.showsDateFilter,
+        !model.quickPreview.isOpen,
+        !model.chosen.isEmpty
+      else {
+        return .ignored
+      }
       model.deleteSelection()
       return .handled
     }
@@ -81,6 +141,52 @@ struct ShotHistoryView: View {
     }
     .symbolEffectsRemoved(reduceMotion)
     .appAccent()
+  }
+
+  /// 刷新过滤后的网格选区和预览范围，两个游标仍各自独立。
+  private func reconcileAfterFilter() {
+    model.reconcileSelection()
+    model.reconcileQuickPreview()
+  }
+
+  /// 从详情或菜单明确打开预览时结束搜索输入，方向键与 Esc 才归预览。
+  private func openQuickPreview(_ item: ShotHistory.Item) {
+    if model.openQuickPreview(item) { searching = false }
+  }
+
+  /// 当前标签和日期在结果上方并排显示，两种条件可以分别清除。
+  private var activeFilters: some View {
+    HStack(spacing: 12) {
+      if let tag = model.tagFilter {
+        activeFilter(tag, symbol: "tag", clear: "清除标签筛选") { model.setTagFilter(nil) }
+      }
+      if model.dateFilter != .all {
+        activeFilter(model.dateFilter.title, symbol: "calendar", clear: "清除日期筛选") {
+          model.setDateFilter(.all)
+        }
+        .layoutPriority(1)
+      }
+      Spacer(minLength: 0)
+    }
+    .font(.system(size: 12)).foregroundStyle(.secondary)
+    .padding(.horizontal, 16).padding(.vertical, 8)
+  }
+
+  /// 复用当前筛选的行内标签和旁白可识别的移除按钮。
+  private func activeFilter(
+    _ title: String, symbol: String, clear: String, action: @escaping () -> Void
+  ) -> some View {
+    HStack(spacing: 8) {
+      Label(title, systemImage: symbol).lineLimit(1).help(title)
+      Button(clear, systemImage: "xmark.circle.fill", action: action)
+        .labelStyle(.iconOnly).buttonStyle(.borderless).help(clear)
+    }
+  }
+
+  /// 打开编辑器时固定清晰的目标，右键未选中项只编辑该项。
+  private func editTags(_ items: [ShotHistory.Item]) {
+    guard !items.isEmpty else { return }
+    tagEdit = ShotTagEdit(items: items)
   }
 
   // MARK: 快捷键
@@ -131,6 +237,7 @@ struct ShotHistoryView: View {
       }
     }
     .opacity(0)
+    .disabled(tagEdit != nil || showsTagFilter || model.showsDateFilter)
     .frame(width: 0, height: 0)
     .accessibilityHidden(true)
   }
@@ -139,6 +246,8 @@ struct ShotHistoryView: View {
 
   private var grid: some View {
     let groups = model.groups
+    // 让网格本身观察缩略图代数，懒加载卡片拿到的是这次重绘的快照。
+    let generation = model.redraws
     return ScrollViewReader { proxy in
       ScrollView {
         if groups.isEmpty {
@@ -153,7 +262,7 @@ struct ShotHistoryView: View {
                 ForEach(group.items) { item in
                   ShotCard(
                     item: item, chosen: model.picked.contains(item.id), history: model.history,
-                    generation: model.redraws,
+                    generation: generation, activeTag: model.tagFilter,
                     select: { model.click(item.id) }, edit: { edit(item) },
                     drag: { model.beginDrag(item) }
                   )
@@ -217,9 +326,17 @@ struct ShotHistoryView: View {
 
   /// 网格里一条都没有时：搜不到 / 历史关着（给去设置的入口）/ 还没有（保留几天照设置说）
   @ViewBuilder private var emptyState: some View {
-    if !model.search.isEmpty {
+    if model.dateFilter != .all || model.tagFilter != nil || !model.search.isEmpty
+      || model.filter != .all
+    {
       EmptyState(symbol: "magnifyingglass", title: "没有匹配的截图") {
-        Text("换个词试试").foregroundStyle(.secondary)
+        if model.dateFilter != .all {
+          Button("清除日期筛选") { model.setDateFilter(.all) }
+        } else if model.tagFilter != nil {
+          Button("清除标签筛选") { model.setTagFilter(nil) }
+        } else {
+          Text("换个词或筛选条件试试").foregroundStyle(.secondary)
+        }
       }
     } else if !(screenshotOn && keepsHistory) {
       EmptyState(symbol: "clock.arrow.circlepath", title: "截图历史已关闭") {
@@ -279,17 +396,38 @@ struct ShotHistoryView: View {
       }
       .frame(height: 180)
       .onDrag { model.dragProvider(for: item) }
+      if item.supportsQuickPreview {
+        row("快速预览", "magnifyingglass", key: "空格") { openQuickPreview(item) }
+      }
       Text(ShotHistoryModel.caption(item)).font(.system(size: 12))
       let details = ShotHistoryModel.details(item)
       if !details.isEmpty {
         Text(details).font(.system(size: 11)).foregroundStyle(.secondary)
       }
+      detailTags(item)
       Divider()
       actions(item)
       Spacer()
     }
     .padding(16)
     .frame(maxHeight: .infinity, alignment: .top)
+  }
+
+  /// 标签及单条编辑入口放在操作列表前面，紧凑窗里也能从详情直接编辑。
+  private func detailTags(_ item: ShotHistory.Item) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack {
+        Label("标签", systemImage: "tag").foregroundStyle(.secondary)
+        Spacer(minLength: 8)
+        Button(item.tags.isEmpty ? "添加标签…" : "编辑标签…") { editTags([item]) }
+          .buttonStyle(.borderless)
+      }.font(.system(size: 12))
+      if !item.tags.isEmpty {
+        let names = item.tags.joined(separator: " · ")
+        Text(names).font(.system(size: 11)).foregroundStyle(.secondary)
+          .lineLimit(2).help(names).accessibilityLabel("标签，\(names)")
+      }
+    }
   }
 
   /// 多选时右边这一栏：已选几张、各几个多大，底下是能一起做的那几件
@@ -311,6 +449,9 @@ struct ShotHistoryView: View {
         row(ScreenshotOutput.saveTitle, "square.and.arrow.down", key: "⌘S") {
           model.saveSelection()
         }
+        row("拼图或合并 PDF…", "square.grid.2x2") { model.actions.compose(model.chosen) }
+          .disabled(!model.canCompose)
+        row("编辑标签…", "tag") { editTags(model.chosen) }
         row(String(localized: "在访达中显示"), "folder", key: "⇧⌘R") { model.revealSelection() }
         row(String(localized: "删除"), "trash", key: "⌫", danger: true) { model.deleteSelection() }
       }
@@ -389,11 +530,23 @@ struct ShotHistoryView: View {
       Button("存储 \(chosen.count) 项到「\(ScreenshotOutput.saveFolderName)」") {
         model.actions.saveMany(chosen)
       }
+      Button("拼图或合并 PDF…") { model.actions.compose(model.chosen) }
+        .disabled(!model.canCompose)
+      Button("编辑所选标签…") { editTags(model.chosen) }
       Button("在访达中显示") { model.reveal(chosen) }
       Divider()
       Button("删除 \(chosen.count) 项", role: .destructive) {
         model.deleting = chosen.map(\.id)
       }
+    } else if item.filePath == nil {
+      if item.supportsQuickPreview { Button("快速预览") { openQuickPreview(item) } }
+      Button("改标注") { edit(item) }
+      Button("拷贝") { model.actions.copy(item) }
+      Button(ScreenshotOutput.saveTitle) { model.actions.save(item) }
+      Button("另存为…") { model.actions.saveAs(item) }
+      Button("钉到屏幕") { model.actions.pin(item) }
+      Button("识字并拷贝") { model.actions.recognize(item) }
+      Button("查看识字结果") { model.actions.inspect(item) }
     } else {
       // 单张：「在访达中显示」「删除」只在这一支（原来写在 if 外面，多选时菜单底下又多一套单张的）
       if item.filePath == nil {
@@ -423,6 +576,13 @@ struct ShotHistoryView: View {
       Divider()
       Button("删除", role: .destructive) { model.deleting = [item.id] }
     }
+    if chosen.count <= 1 || !chosen.contains(where: { $0.id == item.id }) {
+      Button("编辑标签…") { editTags([item]) }
+    }
+    Button("在访达中显示") { model.reveal(item) }
+      .disabled(!model.hasFile(item))
+    Divider()
+    Button("删除", role: .destructive) { model.deleting = [item.id] }
   }
 
   /// 双击 / 「改标注」：录制的那几条双击是用默认 App 打开（拍板 C3）
@@ -430,6 +590,155 @@ struct ShotHistoryView: View {
     model.pick(item.id)
     if item.filePath == nil { model.actions.edit(item) } else { model.open(item) }
   }
+}
+
+/// 历史日期面板提供快捷范围，自选日期在同一个面板里填写和确认。
+struct ShotHistoryDatePicker: View {
+  let selection: ShotHistoryModel.DateFilter
+  let choose: (ShotHistoryModel.DateFilter) -> Void
+  @State private var editingRange = false
+
+  var body: some View {
+    if editingRange {
+      let initial = initialRange
+      ShotHistoryDateRangeEditor(start: initial.0, end: initial.1) {
+        editingRange = false
+      } apply: { filter in
+        choose(filter)
+      }
+    } else {
+      VStack(alignment: .leading, spacing: 4) {
+        preset(.all)
+        preset(.today)
+        preset(.lastSevenDays)
+        Hairline().padding(.vertical, 4)
+        option("自选日期…", selected: isCustom) { editingRange = true }
+      }
+      .padding(12).frame(width: 240)
+    }
+  }
+
+  /// 重新编辑时从当前范围开始，第一次自选从当天开始。
+  private var initialRange: (Date, Date) {
+    if case .custom(let start, let end) = selection { return (start, end) }
+    let today = Date.now
+    return (today, today)
+  }
+
+  private var isCustom: Bool {
+    if case .custom = selection { return true }
+    return false
+  }
+
+  /// 预设选择立即刷新结果。
+  private func preset(_ filter: ShotHistoryModel.DateFilter) -> some View {
+    option(filter.title, selected: filter == selection) { choose(filter) }
+  }
+
+  /// 复用系统皮肤的填充行与选中标记，旁白读出当前条件。
+  private func option(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack {
+        Text(title)
+        Spacer()
+        if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+      }
+      .padding(.vertical, 4).contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(selected ? .isSelected : [])
+  }
+}
+
+/// 两个本地日期字段保存本次草稿，到应用时才更新历史条件。
+struct ShotHistoryDateRangeEditor: View {
+  @Environment(\.calendar) private var calendar
+  @State private var start: Date
+  @State private var end: Date
+  let cancel: () -> Void
+  let apply: (ShotHistoryModel.DateFilter) -> Void
+
+  /// 每次进入编辑时用已生效范围初始化独立草稿。
+  init(
+    start: Date, end: Date, cancel: @escaping () -> Void,
+    apply: @escaping (ShotHistoryModel.DateFilter) -> Void
+  ) {
+    _start = State(initialValue: start)
+    _end = State(initialValue: end)
+    self.cancel = cancel
+    self.apply = apply
+  }
+
+  var body: some View {
+    let filter = ShotHistoryModel.DateFilter.custom(start: start, end: end)
+    let valid = filter.bounds(now: start, calendar: calendar) != nil
+    VStack(alignment: .leading, spacing: 10) {
+      DatePicker("开始日期", selection: $start, displayedComponents: .date)
+      DatePicker("结束日期", selection: $end, displayedComponents: .date)
+      if !valid {
+        Text("结束日期不能早于开始日期").font(.footnote).foregroundStyle(.secondary)
+      }
+      HStack {
+        Spacer()
+        Button("取消", action: cancel).keyboardShortcut(.cancelAction)
+        Button("应用") {
+          if valid { apply(filter) }
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.defaultAction)
+        .disabled(!valid)
+      }
+    }
+    .datePickerStyle(.stepperField)
+    .padding(12).frame(width: 270)
+  }
+}
+
+/// 标签菜单可查找名称，常规条件与当前标签一起生效。
+struct ShotHistoryTagPicker: View {
+  let names: [String]
+  let selection: String?
+  let choose: (String?) -> Void
+  @State private var tagQuery = ""
+
+  var body: some View {
+    let query = ShotTags.key(tagQuery.trimmingCharacters(in: .whitespacesAndNewlines))
+    let tags = names.filter { query.isEmpty || ShotTags.key($0).contains(query) }
+    return VStack(alignment: .leading, spacing: 8) {
+      TextField("查找标签", text: $tagQuery)
+      Button("所有标签") { choose(nil) }.buttonStyle(.borderless)
+      Hairline()
+      if tags.isEmpty {
+        Text(query.isEmpty ? "还没有标签" : "没有匹配的标签").foregroundStyle(.secondary)
+      } else {
+        ScrollView {
+          LazyVStack(alignment: .leading, spacing: 3) {
+            ForEach(tags.prefix(80), id: \.self) { tag in
+              Button {
+                choose(tag)
+              } label: {
+                HStack {
+                  Text(tag).lineLimit(1)
+                  Spacer()
+                  if selection.map(ShotTags.key) == ShotTags.key(tag) {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                  }
+                }.contentShape(.rect)
+              }
+              .buttonStyle(.plain).help(tag)
+              .accessibilityAddTraits(
+                selection.map(ShotTags.key) == ShotTags.key(tag) ? .isSelected : []
+              )
+              .padding(.vertical, 4)
+            }
+          }
+        }.frame(height: min(220, CGFloat(tags.count) * 27))
+        if tags.count > 80 { Text("输入名称以查看其余标签").font(.footnote).foregroundStyle(.secondary) }
+      }
+    }
+    .padding(12).frame(width: 240)
+  }
+
 }
 
 /// 网格里的一张卡：单独一个视图，换选中时只有受影响的那两张重画（整片网格重画会卡，
@@ -443,6 +752,7 @@ private struct ShotCard: View {
   /// 不把代数摆进卡片的值里，LazyVGrid 就认为这一格没变、不重画
   /// （2026-10-26 用户手测：右边的预览变了、左边的列表没变）
   let generation: Int
+  let activeTag: String?
   let select: () -> Void
   let edit: () -> Void
   /// 拖开 6 pt 时调一次：起 AppKit 拖放会话（选中的几张一起拖，ShotHistoryModel.beginDrag），之后的鼠标事件归它
@@ -483,9 +793,16 @@ private struct ShotCard: View {
         RoundedRectangle(cornerRadius: Style.Radius.card, style: .continuous)
           .strokeBorder(chosen ? Style.brand : .clear, lineWidth: 2)
       }
-      Text(item.createdAt.formatted(date: .omitted, time: .shortened))
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
+      HStack(spacing: 6) {
+        Text(item.createdAt.formatted(date: .omitted, time: .shortened))
+        if let tag = activeTag.flatMap(matchingName) ?? item.tags.first {
+          Spacer(minLength: 0)
+          Label(tag, systemImage: "tag").lineLimit(1)
+          if item.tags.count > 1 { Text("+\(item.tags.count - 1)").monospacedDigit() }
+        }
+      }
+      .frame(width: ShotHistoryView.cardWidth)
+      .font(.system(size: 11)).foregroundStyle(.secondary)
     }
     .contentShape(.rect)
     .simultaneousGesture(TapGesture(count: 2).onEnded { edit() })
@@ -499,7 +816,14 @@ private struct ShotCard: View {
     )
     .accessibilityElement(children: .combine)
     .accessibilityLabel(item.kind.title + Island.comma + ShotHistoryModel.caption(item))
+    .accessibilityValue(item.tags.isEmpty ? "" : "标签，\(item.tags.joined(separator: "、"))")
     .accessibilityAddTraits(chosen ? [.isSelected, .isButton] : .isButton)
+  }
+
+  /// 筛选时优先显示命中的标签，保留这条记录原来的拼写。
+  private func matchingName(_ tag: String) -> String? {
+    let key = ShotTags.key(tag)
+    return item.tags.first { ShotTags.key($0) == key }
   }
 }
 
@@ -525,6 +849,7 @@ struct ShotThumbnail<Content: View>: View {
       .task(id: Load(id: item.id, generation: generation)) {
         guard let history else { return }
         let image = await ShotThumbnails.shared.image(for: item, in: history)
+        guard !Task.isCancelled else { return }
         loaded = (item.id, image)
       }
   }

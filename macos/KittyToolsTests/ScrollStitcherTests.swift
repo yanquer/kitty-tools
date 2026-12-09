@@ -5,6 +5,7 @@
 // 和上一帧没有重叠时在已拼的画布里重新找到位置、小数像素滚动、电脑上的移动端网页（两边留白、旁边不动的面板）、
 // 整屏那么高的大选区每步滚出自动滚动允许的最大领先（半个选区高）。
 
+import AppKit
 import CoreGraphics
 import Foundation
 import Testing
@@ -133,6 +134,27 @@ struct ScrollStitcherTests {
   private static func stitcher(_ first: [UInt8]) throws -> ScrollStitcher {
     try #require(
       ScrollStitcher(first: image(first), scrollbarWidth: scrollbar, maxHeight: 100_000))
+  }
+
+  /// 实际像素跨越向上生长的两段存储，逐字节对照全图的同一裁片。
+  @Test func pixelSlicePreservesOriginalBytesAcrossJoin() throws {
+    var stitcher = try Self.stitcher(Self.frame(at: 160))
+    #expect(stitcher.add(Self.image(Self.frame(at: 80))) == .moved(grown: 80))
+    #expect(stitcher.rows.lowerBound == -80)
+    let full = try #require(stitcher.makeImage())
+    for (rows, columns) in [(-24..<20, 5..<96), (-120 ..< -70, -8..<28), (194..<260, 100..<150)] {
+      let slice = try #require(stitcher.pixelSlice(rows: rows, columns: columns))
+      let actualRows = rows.clamped(to: stitcher.rows)
+      let actualColumns = columns.clamped(to: 0..<full.width)
+      let expected = try #require(
+        full.cropping(
+          to: CGRect(
+            x: actualColumns.lowerBound, y: actualRows.lowerBound - stitcher.rows.lowerBound,
+            width: actualColumns.count, height: actualRows.count)))
+      #expect(Self.pixels(slice) == Self.pixels(expected))
+    }
+    #expect(stitcher.pixelSlice(rows: -100 ..< -80, columns: 0..<1) == nil)
+    #expect(stitcher.pixelSlice(rows: -1..<1, columns: 130..<140) == nil)
   }
 
   /// 行哈希（2026-11-12 换成按 8 字节一吃的快哈希）：同样的字节在不同地址（没对齐）哈希一样；任何一个字节、
@@ -362,6 +384,186 @@ struct ScrollStitcherTests {
     #expect(stitcher.add(Self.image(Self.hovered(next, rows: 40..<70))) == .unchanged)
     // 真滚出一整屏（原地不变的只剩吸顶栏和页脚）还是对不上
     #expect(stitcher.add(Self.image(Self.frame(at: 900))) == .lost)
+  }
+
+  /// 恢复阶段不会从画布较早的位置另起参照，回到最后一帧附近后才能续拼。
+  @Test func reconnectRequiresTheLastReference() throws {
+    let first = Self.frame(at: 0)
+    var stitcher = try Self.stitcher(first)
+    for offset in [80, 160, 240, 320, 400] {
+      #expect(stitcher.add(Self.image(Self.frame(at: offset))) == .moved(grown: 80))
+    }
+    let before = try #require(stitcher.makeImage())
+    let earlier = Self.image(Self.frame(at: 100))
+    #expect(stitcher.add(.init(earlier, layout: stitcher.layout), requiresReference: true) == .lost)
+    #expect(try Self.pixels(#require(stitcher.makeImage())) == Self.pixels(before))
+    let same = Self.image(Self.frame(at: 400, caret: true))
+    #expect(
+      stitcher.add(.init(same, layout: stitcher.layout), requiresReference: true) == .unchanged)
+    let next = Self.frame(at: 440)
+    #expect(
+      stitcher.add(.init(Self.image(next), layout: stitcher.layout), requiresReference: true)
+        == .moved(grown: 40))
+    Self.expect(
+      stitcher.makeImage(), top: 0, bottom: 640, topFrame: first, bottomFrame: next)
+  }
+
+  /// 在输出回调前核对四种动作的完整像素；使用合成帧，不调用系统剪贴板和存储面板。
+  @MainActor @Test(arguments: [ScrollCapture.Action.copy, .save, .saveAs, .annotate])
+  func allOutputsUseTheSamePausedTrim(_ action: ScrollCapture.Action) async throws {
+    let screen = try #require(NSScreen.screens.first)
+    let first = Self.frame(at: 160)
+    let next = Self.image(Self.frame(at: 80))
+    let probe = ScrollFrameProbe(first: Self.image(first))
+    let region = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 300, height: 200))
+    let capture = try await ScrollCapture(region: region, screen: screen, captureImage: probe.grab)
+    let session = Task { await capture.collect(presentsPanel: false) }
+    defer {
+      capture.perform(.cancel)
+      probe.deliver(.failure(CancellationError()))
+    }
+    try await probe.wait { probe.isWaiting }
+    capture.perform(.trim(.top, 10))
+    #expect(capture.outputRows == 0..<200)
+    probe.deliver(.success(next))
+    try await probe.wait { probe.isWaiting && capture.capturedHeight == 280 }
+    capture.perform(.toggleSampling)
+    capture.perform(.trim(.top, -49))
+    capture.perform(.trim(.bottom, -60))
+    #expect(capture.outputRows == -49 ..< -48)
+    capture.perform(.restoreFullImage)
+    #expect(capture.outputRows == -80..<200)
+    capture.perform(.trim(.top, -43))
+    capture.perform(.trim(.bottom, 113))
+    let requests = probe.requests
+    capture.perform(.output(action))
+    let result = try #require(await session.value)
+    #expect(result.action == action && result.scale == screen.backingScaleFactor)
+    #expect(
+      probe.requests == requests && result.image.width == Self.width && result.image.height == 156)
+    var expected = try Self.stitcher(first)
+    _ = expected.add(next)
+    let full = try #require(expected.makeImage())
+    let crop = try #require(full.cropping(to: CGRect(x: 0, y: 37, width: Self.width, height: 156)))
+    #expect(Self.pixels(result.image) == Self.pixels(crop))
+    if action == .copy {
+      // 按长截图历史入口的参数入库，回读实际 PNG 和记录尺寸。
+      let suite = "kitty-trim-" + UUID().uuidString
+      let directory = FileManager.default.temporaryDirectory.appending(path: suite)
+      let defaults = try #require(UserDefaults(suiteName: suite))
+      let history = try ShotHistory(db: Database(path: ":memory:"), directory: directory)
+      defer {
+        defaults.removePersistentDomain(forName: suite)
+        do { try FileManager.default.removeItem(at: directory) } catch {
+          Issue.record("裁剪测试临时历史清理失败：\(error)")
+        }
+      }
+      defaults.set(true, forKey: Prefs.shotHistory)
+      history.defaults = defaults
+      let id = try #require(
+        await history.record(
+          result.image, composed: result.image,
+          scale: result.scale, kind: .scroll, frame: region))
+      #expect(history.item(id)?.pixelSize == CGSize(width: Self.width, height: 156))
+      let stored = try #require(await history.image(for: id))
+      #expect(Self.pixels(stored) == Self.pixels(crop))
+    }
+  }
+
+  /// 拖过的端点固定在绝对行，未拖过的端点随上下拼接和回弹变化。
+  @Test func trimTracksOnlyUntouchedEnds() {
+    var trim = ScrollTrim()
+    trim.move(.bottom, to: 50, in: 0..<100)
+    #expect(trim.kept(in: -80..<140) == -80..<50)
+    trim.move(.top, to: -30, in: -80..<140)
+    #expect(trim.kept(in: -180..<200) == -30..<50)
+    #expect(trim.kept(in: 65..<100) == 65..<66)
+    trim.move(.bottom, to: 200, in: -180..<200)
+    #expect(trim.kept(in: -190..<280) == -30..<280)
+  }
+
+  /// 用受控截图驱动真实采集循环，覆盖旧预取未返回时立刻继续和暂停期间出图。
+  @MainActor @Test(arguments: [false, true]) func capturePausesAndDiscardsLateWork(
+    lateError: Bool
+  ) async throws {
+    let screen = try #require(NSScreen.screens.first)
+    let first = Self.frame(at: 0)
+    let probe = ScrollFrameProbe(first: Self.image(first))
+    let region = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 300, height: 200))
+    let capture = try await ScrollCapture(region: region, screen: screen, captureImage: probe.grab)
+    let session = Task { await capture.collect(presentsPanel: false) }
+    defer {
+      capture.perform(.cancel)
+      probe.deliver(.failure(CancellationError()))
+    }
+    try await probe.wait { probe.isWaiting }
+    probe.deliver(.success(Self.image(Self.frame(at: 80))))
+    try await probe.wait { probe.isWaiting && capture.capturedHeight == 280 }
+
+    capture.perform(.togglePixelPreview)
+    #expect(capture.pixelPreview == nil)
+
+    capture.perform(.toggleSampling)
+    #expect(capture.sampling == .paused)
+    capture.perform(.togglePixelPreview)
+    let preview = try #require(capture.pixelPreview)
+    #expect(!preview.isVisible && !preview.canBecomeKey)
+    capture.perform(.escape)
+    #expect(capture.sampling == .paused && capture.pixelPreview == nil)
+    capture.perform(.togglePixelPreview)
+    #expect(capture.pixelPreview != nil)
+    capture.perform(.trim(.top, 7))
+    capture.perform(.toggleSampling)
+    #expect(capture.sampling == .reconnecting && capture.pixelPreview == nil)
+    probe.deliver(
+      lateError ? .failure(CancellationError()) : .success(Self.image(Self.frame(at: 150))))
+    try await probe.wait { probe.isWaiting }
+    #expect(capture.sampling == .reconnecting && capture.capturedHeight == 280)
+
+    probe.deliver(.success(Self.image(Self.frame(at: 600))))
+    try await probe.wait { probe.isWaiting }
+    #expect(capture.sampling == .reconnecting && capture.capturedHeight == 280)
+    let last = Self.frame(at: 110, caret: true)
+    probe.deliver(.success(Self.image(last)))
+    try await probe.wait { capture.sampling == .capturing && probe.isWaiting }
+    #expect(capture.capturedHeight == 310 && capture.outputRows == 7..<310)
+
+    capture.perform(.toggleSampling)
+    capture.perform(.restoreFullImage)
+    #expect(capture.outputRows == 0..<310)
+    let count = probe.requests
+    probe.deliver(.success(Self.image(Self.frame(at: 170))))
+    try await Task.sleep(for: .milliseconds(45))
+    #expect(capture.sampling == .paused && probe.requests == count && capture.capturedHeight == 310)
+    capture.perform(.togglePixelPreview)
+    #expect(capture.pixelPreview != nil && probe.requests == count)
+    capture.perform(.output(.copy))
+    #expect(capture.pixelPreview == nil)
+    let result = try #require(await session.value)
+    #expect(result.action == .copy)
+    Self.expect(result.image, top: 0, bottom: 310, topFrame: first, bottomFrame: last)
+  }
+
+  /// 当前代次的截图失败会停止采集，已有结果仍能输出。
+  @MainActor @Test func currentCaptureFailureKeepsTheExistingImage() async throws {
+    let screen = try #require(NSScreen.screens.first)
+    let first = Self.frame(at: 0)
+    let probe = ScrollFrameProbe(first: Self.image(first))
+    let region = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 300, height: 200))
+    let capture = try await ScrollCapture(region: region, screen: screen, captureImage: probe.grab)
+    let session = Task { await capture.collect(presentsPanel: false) }
+    defer {
+      capture.perform(.cancel)
+      probe.deliver(.failure(CancellationError()))
+    }
+    try await probe.wait { probe.isWaiting }
+    probe.deliver(.failure(NSError(domain: "KittyTestScrollCapture", code: 17)))
+    try await probe.wait { capture.sampling == .stopped }
+    capture.perform(.toggleSampling)
+    #expect(capture.sampling == .stopped && probe.requests == 2)
+    capture.perform(.output(.copy))
+    let result = try #require(await session.value)
+    Self.expect(result.image, top: 0, bottom: Self.height, topFrame: first, bottomFrame: first)
   }
 
   @Test func relocatesInsideTheCanvas() throws {
@@ -604,6 +806,40 @@ struct ScrollStitcherTests {
       let outcome = stitcher.add(frame(47), heading: heading)
       #expect(outcome == .moved(grown: grown), "heading \(heading)：\(stitcher.attempts)")
     }
+  }
+}
+
+/// 可控制系统截图何时返回的单请求替身，保留实际的预取和取消顺序。
+@MainActor private final class ScrollFrameProbe {
+  private var first: CGImage?
+  private var pending: CheckedContinuation<CGImage, any Error>?
+  private(set) var requests = 0
+  var isWaiting: Bool { pending != nil }
+
+  init(first: CGImage) { self.first = first }
+
+  /// 第一帧立即返回，其余请求由用例在指定状态释放。
+  func grab() async throws -> CGImage {
+    requests += 1
+    if let first {
+      self.first = nil
+      return first
+    }
+    try #require(pending == nil, "前一个截图请求尚未退出")
+    return try await withCheckedThrowingContinuation { pending = $0 }
+  }
+
+  /// 清空当前请求后把像素或错误返回给真实采集循环。
+  func deliver(_ result: Result<CGImage, any Error>) {
+    let waiting = pending
+    pending = nil
+    waiting?.resume(with: result)
+  }
+
+  /// 等到预期入口就绪，超时明确失败。
+  func wait(_ ready: () -> Bool) async throws {
+    for _ in 0..<400 where !ready() { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(ready(), "采集循环未在时限内到达预期状态")
   }
 }
 

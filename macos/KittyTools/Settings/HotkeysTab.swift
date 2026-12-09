@@ -49,8 +49,19 @@ struct HotkeysTab: View {
     Form {
       ForEach(HotKeyAction.sections, id: \.title) { section in
         Section {
-          ForEach(section.actions, id: \.self) {
-            HotKeyRow(target: .global($0), center: center, withheld: withheld)
+          if section.actions.first == .windowLayoutPicker {
+            HotKeyRow(target: .global(.windowLayoutPicker), center: center, withheld: withheld)
+            ForEach(["分屏布局", "细分网格", "尺寸与位置", "显示器", "多个窗口"], id: \.self) { group in
+              DisclosureGroup(group) {
+                ForEach(WindowLayoutAction.allCases.filter { $0.group == group }) { action in
+                  HotKeyRow(target: .global(.windowLayout(action)), center: center, withheld: withheld)
+                }
+              }
+            }
+          } else {
+            ForEach(section.actions, id: \.self) {
+              HotKeyRow(target: .global($0), center: center, withheld: withheld)
+            }
           }
         } header: {
           Text(section.title)

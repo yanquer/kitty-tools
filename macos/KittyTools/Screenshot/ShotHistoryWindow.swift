@@ -38,9 +38,59 @@ import SwiftUI
     }
   }
 
+  /// 日期条件只作用于当前历史窗口，按本地日历日匹配记录的创建时间。
+  enum DateFilter: Equatable {
+    case all, today, lastSevenDays
+    case custom(start: Date, end: Date)
+
+    /// 同一个日期名称用于工具栏状态、当前筛选和旁白。
+    var title: String {
+      switch self {
+      case .all: return "不限日期"
+      case .today: return "今天"
+      case .lastSevenDays: return "最近 7 天"
+      case .custom(let start, let end):
+        let first = start.formatted(date: .numeric, time: .omitted)
+        let last = end.formatted(date: .numeric, time: .omitted)
+        return first == last ? first : "\(first) 至 \(last)"
+      }
+    }
+
+    /// 用次日开始作为排他上界，涵盖结束日期整天及夏令时切换日。
+    func bounds(now: Date, calendar: Calendar) -> Range<Date>? {
+      let first: Date
+      let last: Date
+      switch self {
+      case .all: return nil
+      case .today:
+        first = now
+        last = now
+      case .lastSevenDays:
+        guard let sixDaysAgo = calendar.date(byAdding: .day, value: -6, to: now) else { return nil }
+        first = sixDaysAgo
+        last = now
+      case .custom(let start, let end):
+        first = start
+        last = end
+      }
+      let lower = calendar.startOfDay(for: first)
+      guard let day = calendar.dateInterval(of: .day, for: last), lower <= day.start else {
+        return nil
+      }
+      return lower..<day.end
+    }
+  }
+
   let history: ShotHistory
+  let quickPreview: ShotHistoryPreview
+  @ObservationIgnored private let now: () -> Date
   var search = ""
   var filter = Filter.all
+  private(set) var tagFilter: String?
+  private(set) var dateFilter = DateFilter.all
+  /// 日期面板打开时，窗口级历史快捷键也让给日期控件。
+  var showsDateFilter = false
+  private var calendarRevision = 0
   /// 选中的那几条（多选，2026-10-27 用户要的）：空 = 没选中。
   /// 右边正好一条时是预览，多条时是「已选 N 张」+ 能一起做的那几件
   var picked: Set<UUID> = []
@@ -70,9 +120,14 @@ import SwiftUI
   /// 历史关着时空状态里的「打开设置」：到 设置 › 截图（AppDelegate 给）
   @ObservationIgnored var openSettings: @MainActor () -> Void = {}
 
-  init(history: ShotHistory, actions: ShotActions = ShotActions()) {
+  init(
+    history: ShotHistory, actions: ShotActions = ShotActions(),
+    now: @escaping () -> Date = { .now }
+  ) {
     self.history = history
+    quickPreview = ShotHistoryPreview(history: history)
     self.actions = actions
+    self.now = now
   }
 
   /// 筛过、搜过的那些（新的在前，和网格里的先后一样）
@@ -81,12 +136,18 @@ import SwiftUI
   /// 按天分组（新的在前），标题是「今天」「昨天」或者日期。
   /// 按历史的版本号、搜索词、筛选和今天是哪天记一份（P2：原来每次画都筛一遍、排一遍、按天分一遍）
   var groups: [Group] {
+    let now = now()
+    let calendar = Calendar.current
     let key = GroupKey(
-      revision: history.revision, search: search, filter: filter,
-      day: Calendar.current.startOfDay(for: .now))
+      revision: history.revision, search: search, filter: filter, tag: tagFilter,
+      dateFilter: dateFilter, day: calendar.startOfDay(for: now), calendarRevision: calendarRevision
+    )
     if let memo, memo.key == key { return memo.groups }
     let groups = Self.group(
-      Self.filtered(history.items, search: search, filter: filter), now: .now)
+      Self.filtered(
+        history.items, search: search, filter: filter, tag: tagFilter, dateFilter: dateFilter,
+        now: now, calendar: calendar),
+      now: now, calendar: calendar)
     memo = (key, groups)
     return groups
   }
@@ -95,7 +156,10 @@ import SwiftUI
     let revision: Int
     let search: String
     let filter: Filter
+    let tag: String?
+    let dateFilter: DateFilter
     let day: Date
+    let calendarRevision: Int
   }
   @ObservationIgnored private var memo: (key: GroupKey, groups: [Group])?
 
@@ -105,27 +169,117 @@ import SwiftUI
     var id: String { title }
   }
 
-  var selected: ShotHistory.Item? { selection.flatMap(history.item) }
+  var selected: ShotHistory.Item? {
+    let visible = chosen
+    return visible.count == 1 ? visible.first : nil
+  }
 
-  /// 搜的是来源 App 和种类（截图里没有文字可搜，拍板「搜图里的文字」留到以后）。纯函数，配单测
-  static func filtered(_ items: [ShotHistory.Item], search: String, filter: Filter)
+  /// 日期、类型、标签和关键字同时匹配，同一份结果供列表、预览与批量操作使用。
+  static func filtered(
+    _ items: [ShotHistory.Item], search: String, filter: Filter, tag: String? = nil,
+    dateFilter: DateFilter = .all, now: Date = .now, calendar: Calendar = .current
+  )
     -> [ShotHistory.Item]
   {
     let needle = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let tagNeedle = ShotTags.key(needle)
+    let tagKey = tag.map(ShotTags.key)
+    let dateBounds = dateFilter.bounds(now: now, calendar: calendar)
     return items.filter { item in
       guard filter.matches(item.kind) else { return false }
+      if dateFilter != .all, dateBounds?.contains(item.createdAt) != true { return false }
+      if let tagKey, !item.tags.contains(where: { ShotTags.key($0) == tagKey }) { return false }
       guard !needle.isEmpty else { return true }
       return (item.source ?? "").lowercased().contains(needle)
         || item.kind.title.lowercased().contains(needle)
         || item.kind.titleResource.chinese.contains(needle)  // 英文界面里打中文也找得到（TRANSLATION.md「搜索中英都认」）
         || (item.savedPath.map { ($0 as NSString).lastPathComponent.lowercased().contains(needle) }
           ?? false)
+        || item.tags.contains(where: { ShotTags.key($0).contains(tagNeedle) })
     }
   }
 
+  @ObservationIgnored private var tagMemo: (revision: Int, names: [String])?
+
+  /// 按历史版本缓存标签菜单，输入查找时不反复遍历全部历史记录。
+  var availableTags: [String] {
+    let revision = history.revision
+    if let tagMemo, tagMemo.revision == revision { return tagMemo.names }
+    var order: [String] = []
+    var seen = Set<String>()
+    for item in history.items {
+      order.append(contentsOf: item.tags.filter { seen.insert(ShotTags.key($0)).inserted })
+    }
+    let names = order.sorted {
+      $0.localizedStandardCompare($1) == .orderedAscending
+    }
+    tagMemo = (revision, names)
+    return names
+  }
+
+  /// 应用或清除精确标签筛选，隐藏的记录不参与后续操作。
+  func setTagFilter(_ tag: String?) {
+    tagFilter = tag
+    reconcileSelection()
+    reconcileQuickPreview()
+  }
+
+  /// 应用有效日期范围，同时移除隐藏的多选与预览记录。
+  @discardableResult func setDateFilter(_ filter: DateFilter) -> Bool {
+    guard filter == .all || filter.bounds(now: now(), calendar: .current) != nil else {
+      return false
+    }
+    dateFilter = filter
+    reconcileSelection()
+    reconcileQuickPreview()
+    return true
+  }
+
+  /// 跨午夜、系统时钟或时区调整时重新计算当天边界和当前可操作的记录。
+  func calendarChanged() {
+    calendarRevision += 1
+    reconcileSelection()
+    reconcileQuickPreview()
+  }
+
+  /// 大图只浏览当前筛出来的截图和长截图，保持网格当前选择。
+  @discardableResult func openQuickPreview(_ requested: ShotHistory.Item? = nil) -> Bool {
+    guard deleting.isEmpty, let item = requested ?? selected, item.supportsQuickPreview else {
+      return false
+    }
+    return quickPreview.open(item.id, within: previewableIDs)
+  }
+
+  /// 筛选条件或历史发生变化时更新预览集合，只留下可见项。
+  func reconcileQuickPreview() {
+    guard quickPreview.isOpen else { return }
+    quickPreview.reconcile(with: previewableIDs)
+  }
+
+  private var previewableIDs: [UUID] { shown.filter(\.supportsQuickPreview).map(\.id) }
+
+  /// 筛选条件变更后，选区与锚点只保留可见记录。
+  func reconcileSelection() {
+    guard !picked.isEmpty || anchor != nil else { return }
+    let visible = Set(shown.map(\.id))
+    let current = picked.intersection(visible)
+    if current != picked { picked = current }
+    if let anchor, !visible.contains(anchor) { self.anchor = chosen.first?.id }
+  }
+
+  /// 标签编辑应用于打开编辑器时的编号快照，导出仍从当前筛选后的选区读取。
+  @discardableResult func applyTags(_ ids: [UUID], adding: [String], removing: [String]) throws
+    -> Int
+  {
+    let count = try history.applyTags(to: ids, adding: adding, removing: removing)
+    if count > 0 { reconcileSelection() }
+    return count
+  }
+
   /// 按天分组（新的在前；今天、昨天写成字，更早的写日期）。纯函数，配单测
-  static func group(_ items: [ShotHistory.Item], now: Date) -> [Group] {
-    let calendar = Calendar.current
+  static func group(_ items: [ShotHistory.Item], now: Date, calendar: Calendar = .current)
+    -> [Group]
+  {
     var order: [Date] = []
     var buckets: [Date: [ShotHistory.Item]] = [:]
     for item in items.sorted(by: { $0.createdAt > $1.createdAt }) {
@@ -148,6 +302,7 @@ import SwiftUI
     // 只要日期、不带时间（Date.FormatStyle 加了字段也还会带上 0:00，实测）；今年的不写年份
     let formatter =
       calendar.isDate(day, equalTo: now, toGranularity: .year) ? thisYear : otherYears
+    if formatter.timeZone != calendar.timeZone { formatter.timeZone = calendar.timeZone }
     return formatter.string(from: day)
   }
 
@@ -284,6 +439,7 @@ import SwiftUI
   /// 选中的那几条，按现在列出来的顺序（批量动作都拿它）
   var chosen: [ShotHistory.Item] {
     let ids = picked
+    guard !ids.isEmpty else { return [] }
     return shown.filter { ids.contains($0.id) }
   }
 
@@ -354,9 +510,11 @@ import SwiftUI
   // ⌘A 之后紧接着按 ⌘C，那一下会按「只选着一条」走（2026-10-27 写多选时被这个咬过）
 
   /// 能不能拷（选中了就行，录制的那几条拷的是文件）
-  var canCopy: Bool { !picked.isEmpty }
+  var canCopy: Bool { !chosen.isEmpty }
   /// 能不能存（选中的里面有图才行：录制的那几条本来就是文件）
   var canSave: Bool { chosen.contains { $0.filePath == nil } }
+  /// 拼图只接受 2–20 张截图；混选录制时明确禁用，不静默漏掉选中项。
+  var canCompose: Bool { ShotComposition.accepts(chosen) }
 
   func copySelection() {
     let items = chosen
@@ -432,6 +590,8 @@ import SwiftUI
 
   func windowWillClose(_ notification: Notification) {
     removeKeyMonitor()
+    model.showsDateFilter = false
+    model.quickPreview.close()
     NSApp.leaveDockIfNoWindows(closing: window)
     onClose()
   }
@@ -442,8 +602,27 @@ import SwiftUI
   static func handlesKeyDown(_ event: NSEvent, in window: NSWindow, model: ShotHistoryModel)
     -> Bool
   {
-    guard event.window === window else { return false }
+    guard event.window === window, window.attachedSheet == nil, !model.showsDateFilter,
+      !(window.firstResponder is NSTextView)
+    else { return false }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    // 这几个键只控制当前预览，原来的历史选区和连选锚点保持在网格上。
+    if model.quickPreview.isOpen {
+      guard flags.isEmpty else { return false }
+      switch Int(event.keyCode) {
+      case kVK_Escape: model.quickPreview.close()
+      case kVK_Space:
+        if !event.isARepeat { model.quickPreview.close() }
+      case kVK_LeftArrow: model.quickPreview.move(by: -1)
+      case kVK_RightArrow: model.quickPreview.move(by: 1)
+      default: return false
+      }
+      return true
+    }
+    if flags.isEmpty, Int(event.keyCode) == kVK_Space {
+      if event.isARepeat { return model.selected?.supportsQuickPreview == true }
+      return model.openQuickPreview()
+    }
     // ⇧ + 方向键：从锚点连着选过去
     if flags == .shift, let step = Self.arrowStep(event.keyCode, columns: model.columnsPerRow) {
       model.move(by: step, extend: true)

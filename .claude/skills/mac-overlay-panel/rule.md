@@ -181,6 +181,32 @@ M1 起的实测结论。代码：`Shell/OverlayPanel.swift`、`HotKeyCenter.swif
 - 外观（Whisker）：透明窗口 + 内容图层圆角 10、系统阴影（改尺寸后 `invalidateShadow()`）。钉上 = 窗口从 1.04 倍（以中心为准）弹簧回到原位 + 0.12 s 淡入：窗口帧动画只支持贝塞尔、冲不过头也不认时长，所以用内容视图的 `displayLink` 逐帧按 SwiftUI `Spring(duration: 0.35, bounce: 0.25)` 算帧（`popIn` / `stepPop`，同 `OverlayPanel.squeezeIn`，一样最高 60 Hz），不给内容图层做放大（会被窗口边裁掉圆角）；用户开始拖动、缩放、关闭前先 `finishPopIn()`（停掉 display link、落到原位、`invalidateShadow`），不然下一帧又把窗口按回去；减弱动态效果时只淡入，超过半屏的钉图也只淡入（几乎整屏的透明窗口逐帧改尺寸，窗口服务器每帧重分配缓冲、重算阴影）。关闭先从 `board.panels` 移除、再缩到 0.92 淡出后 `orderOut`。悬停圆钮和缩放百分比是 `HUDBar`（材质 `withinWindow` 模糊的是钉图本身）。
 - **布局回调里不摆子视图**（issue #6，2026-11-05：1x 外接屏上点「钉到屏幕」必闪退）：`layout()` 里只许动图层属性，不改带 autoresizing 约束的子视图 frame——改了会让它的约束失效（`NSView.layout()` 的文档不许），而 `super.layout()` 会把这类子视图吸到像素格上（2x 半点、1x 整点，实测）；原来 `PinView.layout()` 把缩放百分比摆到正中，窗口宽或高是奇数时落在半点上，1x 上吸到整点、又摆回半点，显示周期反复「更新约束 → 布局」超过视图数，AppKit 抛 `NSGenericException` 退出。圆钮在 init 里摆一次、百分比在 `showZoom` 里居中，之后靠 autoresizing 跟着窗口走；`HUDBar.layout()` 同样只跟上阴影，材质的 frame 只在 `applyGeometry()` 里改。单测 `PinLayoutTests` 把内容视图放进 `backingScaleFactor` 报 1 的窗口复现（本机只有 2x 屏）。
 
+### 钉图继续标注与局部放大（2026-11-19）
+- 继续标注复用 `AnnotateOverlay(appliesToPin: true)`，原图、坐标倍率与矢量标注保留在原 `PinPanel`。确认用严格合成结果更新同一张钉图；失败可见提示并保留旧图，取消只恢复旧图。编辑期间钉图隐藏，关闭回调确认原钉图仍存在、功能未关且没有隐藏全部后才恢复显示，不 makeKey。局部放大使用 `PinZoom` 的归一化取景，整窗拖动仍经 `performDrag`；取景拖动直接处理鼠标序列，不进入系统跟踪循环。所有输出使用完整合成图。
+- 独立演示插件复用 `RecordingCanvas` 和 `RecordingToolsBar` 的普通非激活 NSPanel，不新增窗口子类或事件拦截。只在用户显式开始后上屏，画笔最多 256 条、激光最多 96 段；白板退出操作模式时撤下。临时 Esc 用 `HotKeyCenter.registerEscape(forwardingToPanels: false)`，绘图返回操作模式后注销；其他会话保持默认先转发给自家浮层。开始截图、其他全局动作、锁屏、睡眠、屏幕变化或插件移除都收尾，停止时先断回调再释放窗口与监听。
+
+- 「拷贝为 PNG 文件」由同一命令表提供给右键与旁白，使用当前完整合成图。按次承诺一个文件 URL，沿用 §10 的编码、临时文件和剪贴板历史规则。普通拷贝依设置决定格式，选字时拷贝选区。显式文件输出失败时报告失败，结束该承诺的写入重试。
+- 跨截图的标注剪贴板由 `SelectionView` 与 `ScrollCanvas` 共用，只存最近一组矢量对象，跳过平铺水印。粘贴使用同一撤销入口和副本身份，在目标选区或可见图像区域定位。工具栏菜单与 ⌥⌘C / ⌥⌘V 是局部命令，已有自定义截图键优先，⌘C 的整图和文字拷贝照常。
+
+### 识字纠错、快捷截图与钉图收纳（2026-11-19）
+- 识字结果编辑器独立有界撤销栈，所有复制/剪切读取当前文字；恢复原文作为可撤销编辑。组字期间不回写，确认后同步；关闭解除回调、清撤销栈。删除全部保留编辑器，不用“无识字结果”替换用户正在编辑的空正文。
+- 快捷截图不打开遮罩，使用动作发生时快照；上次区域越界不裁小，屏幕/窗口不可采集明确失败。复用现有五秒时限和输出链路；超时只确认没有输出，晚到结果丢弃。默认不占用快捷键。
+- 钉图收纳只改窗口几何与取景，96×64 完整等比图；展开以当前左上角恢复原大小。专注、全局隐藏与编辑状态统一判定可见性，关闭专注图恢复其余；新增图退出专注。自动恢复不 makeKey、不激活应用。
+
+### 外部图片标注、拼图导入与钉图锁定（2026-11-20）
+- 外部图只读取，标注复用 `AnnotateOverlay` 的严格合成路径；解码返回前核对请求代次与截图功能状态，关闭功能作废任务并取消文件对话框。错误只由结果面板或岛显示，不以原图冒充成功输出。
+- 拼图导入采用不可变会话副本，逐张读取与解码；追加/替换整批成功才采用，失败保留旧列表。移除的副本延后到会话关闭回收，防止预览读到消失的输入；数量、单文件/像素和累计字节有界，清理失败独立记录。
+- 拼图成品标注在后台以最终 PNG 的预算和排版生成独立底图。在当前代次、拼图面板仍可见且截图功能开启时，才在该面板所在屏打开严格标注遮罩。拼图面板留在遮罩后面，关闭遮罩后仍可继续编辑原会话。
+- 钉图锁定只防误操作，锁定态不拖窗、不改取景、不缩放、不双击关闭；明确复制/存储/识字/专注/解锁/关闭仍可用，修改几何与编辑需先解锁。右键、局部键与旁白同一 commands 表，不做点击穿透，不新增全局热键。
+
+### 识字原图定位（2026-11-26）
+- 原生 `NSTextStorage` 同步报告真实编辑区间。未受影响的识别区间随 UTF-16 位移更新，触及的识别区间从位置索引移除。组字期间隐藏定位，恢复原文或撤销回完整原文时重新采用原始位置。收起、新识别、加载失败时清除旧结果。左侧缩放和定位均不接管键盘或打开额外面板。
+
+### 方向、对象擦除与尺寸线（2026-11-25）
+- 正交图片变换在后台完成，完成时再一起采用底图、标注和几何；任务取消后不得回填。保持独立底图与可编辑文字方向，不用烘焙标注简化变换。方向与笔画的撤销不保存多份大位图。
+- 对象擦除使用完整鼠标线段命中，一笔只提交一步撤销；拖动中不输出半笔结果，Esc 还原，换工具先收下。两个画布共用同一对象轮廓，截图保留原选区。
+- 尺寸按图片像素读数，显示/导出共用绘制；历史和钉图编辑回写当前底图与标注，不用旧方向底图重开。
+
 ## 10. 长截图（`Screenshot/ScrollCapture.swift`、`ScrollStitcher.swift`）
 - 冻结帧只管框选：截图框选里按 S 后遮罩收起（`session.finish`），在**实时画面**上截；这是「先截后选」的例外（录屏同样：冻结帧上框选、交回 `Outcome.record(选区)`，在实时画面上录，录屏第 1 批；截图调整时按 R 把会话切成录屏（`SelectionSession.mode` 可变、`SelectionView.switchToRecording`，有标注不切），同样交回 `.record`，录屏第 2 批；录制条上的系统声音 / 麦克风 / 显示点按开关（第 4 批）写 `SelectionView.styleDefaults`，开录时 `ScreenRecorder.Options` 读一次、`configure` 配流并挂对应的空输出，录制中改不了；显示点按不配流，开着时盖一块 `InputOverlay` 自己画，见下一条；**录成 GIF**（issue #73，录制条最前面的「GIF」开关，PLAN §10「录成 GIF」）开着时 `Options` 把系统声音、麦克风当成关（两个开关自己记的值不动，录制条上照原样画、禁用变灰，边录边出字也灰、不建字幕），`tick` 录满 1 分钟 `stop(.gifLimit)`；收尾 `finalize` 遇到 `holdsForGIF`（正常停或录满、要存的正好一个文件）不挪那段录像、「进行中」留着，交回 `Result.gif`，AppDelegate `convertRecording` 走 `VideoJob.gif` 转，转好删录像（`ScreenRecorder.forget` 划掉「进行中」，记的是别的就不动）、`landGIF` 记历史 / 出 GIF 卡 / 挂绳子，转不成或取消 `saveRecording` 照常挪进去、`presentRecording` 出视频卡；中断、失败照常存成录屏），不要把它扩散到截图 / 截图翻译的框选。**录屏不照搬下面长截图的 `isCapturing`**：`isCapturing` 只占框选阶段，开录后录制状态在 `ScreenRecorder` 里（C9：录制中截图、识字、截图翻译照常，再按 ⌥R 停止）。
 - **点按圈**（手测反馈第 1 批，2026-10-01，`Screenshot/InputOverlay.swift`；样子见 mac-whisker §6「点按圈」，窗口见 §1）：不用 `SCStreamConfiguration.showMouseClicks`（圈又小又淡，还要 BGRA、文件不带色彩标记），`ScreenRecorder.configure` 不再碰它和像素格式。显示点按开着的录屏（只录声音没有）在倒数之后、`makeStream` 取窗口表**之前**建好并 `present()`（倒数不进文件，倒数时不画），`hideChrome` 里 `close()`（`halt` 和 `tearDown` 两条路径都经过它）。**录进画面**：过滤器排除整个本 App，这块窗口层级在状态栏以上、`ScreenCapture.recordedOwnWindows` 按规矩不列（那个纯函数不改），由 `ScreenRecorder.exceptedOwnWindows()` 把它的窗口号并进例外——`makeFilter` 和每秒的 `refreshFilterIfNeeded` 用这同一个取法，开流那次的窗口表里没有它时下一秒补上（实录验证：故意让第一次过滤器漏掉它，0.5 s 的帧里没有圈、1 s 之后有）。**鼠标事件**：global 监听收别的 App 的按下 / 拖动 / 松开（鼠标事件的全局监听不要辅助功能授权）；local 监听**只收按下、当成一次轻点**（`press` 紧跟 `release`）——控件、窗口拖动的跟踪循环自己取事件，local 监听收不到之后的松开，圈会一直留在屏幕上（`ponytail:` 本 App 窗口里按住拖动圈不跟着走；升级路径是按着期间轮询 `NSEvent.pressedMouseButtons`，或 CGEventTap（要另一项授权））；local 的按下只在会录进画面的自家窗口上画，问录屏用的同一份白名单（`InputOverlay.showsClick(onOwnWindow:)` → `ScreenCapture.recordedOwnWindows`），**不按层级猜**：录制 HUD、停止项、常驻缩略图、截图遮罩（状态栏层级及以上）和长截图面板、不挂在白名单窗口上的确认框（层级低但不在白名单里）上都不画，不然点 HUD 的 ■ 会在最后一帧和 poster 里凭空留个圈；回调里 `MainActor.assumeIsolated`，位置取 `NSEvent.mouseLocation`，local 原样返回事件；监听在 `present` 装、`close` 卸，闭包对覆盖层 `weak`（单测锁住收起后覆盖层和窗口都放掉）。动画都加在 CALayer 上（没有 display link、没有定时器）：最短显示 0.2 s 靠松开动画的 `beginTime`（按图层自己的时间算：`convertTime(CACurrentMediaTime(), from: nil)` + 还差多久）——圆盘的淡出 `fillMode = .backwards`（到点之前保持不透明），涟漪**不**往回填（模型值透明，到点才出现：往回填的话轻点时圆盘还在弹出来、外面先多一圈静止的满尺寸环）；`CATransaction` 的完成回调里移除图层。被录区域外面的按下也建圈、照记（被窗口裁掉、看不见）：按距离丢掉的话，从选区外按住拖进来的拖动全程没有圈。窗口的 frame 会被 AppKit 取成整点（选区带半点时窗口比选区大不到 1 pt），坐标换算一律用窗口实际的 frame。`layer.render(in:)`（截图自检）不认 `shadowPath`、按内容的透明度算阴影（实测）：带阴影的那层不放填充。按需实录 `RecordingProbeTests/inputOverlayTake()`（直接调 `press` / `move`，不发合成鼠标事件）。

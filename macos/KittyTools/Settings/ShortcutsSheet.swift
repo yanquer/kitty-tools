@@ -470,11 +470,31 @@ struct ShortcutsSheet: View {
           Entry(key(.hideBars), text: "隐藏 / 显示工具栏（按住工具栏左头的把手能拖开，双击回原位）"),
           Entry("Esc", text: "逐级退出，最后取消截图"),
         ]),
+      Group(
+        title: "快捷截图", symbol: "camera", color: Style.Family.screenshot,
+        globals: QuickScreenshot.Action.allCases.map(HotKeyAction.quickScreenshot),
+        entries: [
+          Entry(text: "直接复制或存储前台窗口、鼠标所在屏幕、上次区域，不进入框选和调整界面"),
+          Entry(text: "前台窗口指前台应用最前面的普通窗口；上次区域失效时需要重新框选"),
+        ]),
+      Group(
+        title: "图片处理", symbol: "photo.badge.plus", color: Style.Family.screenshot,
+        globals: [.imageEditFile, .imageEditClipboard, .imageCompose],
+        entries: [
+          Entry(text: "打开外部图片或剪贴板图片直接标注；拼图支持添加、替换、移除和拖入图片，原文件保持不变"),
+          Entry(text: "拼图可选透明或预设背景，圆角按像素调整；PDF 可选按图片尺寸或 A4、横竖方向和毫米页边距，逐页预览保留图片顺序"),
+          Entry(text: "每张图片的更多菜单可裁剪、左右旋转和恢复原图；调整同时用于 PNG/PDF。PNG 可选自动、常用或自定义宽度，预览显示实际输出尺寸"),
+          Entry(text: "拖动缩略图调整顺序，也可用上下箭头。⌘Z 撤销排序、裁剪、旋转、恢复原图或移除，⇧⌘Z 重做"),
+          Entry(text: "逐张导出 PNG 在所选位置新建文件夹，按顺序保存各张裁剪与旋转后的图片"),
+          Entry(text: "拼图 PNG 的「标注拼图…」打开完整成品，可加箭头、说明和打码，再复制或保存"),
+        ]),
       // mac-whisker §6 截图「工具」「标注编辑」
       Group(
         title: "截图 · 标注", symbol: "pencil.tip.crop.circle", color: Style.Family.screenshot,
         features: [.screenshot],
         entries: toolEntries + [
+          Entry(key(.erase), text: "对象橡皮擦；拖过删除整条标注，一次拖动一步撤销"),
+          Entry(text: "直线工具的「尺寸（px）」形态显示图片像素长度，调整端点自动更新"),
           Entry("⇧", text: "画正方形、正圆、45° 线；拖角时保持比例"),
           Entry("⌥", text: "从中心画矩形、椭圆，或从中心改大小"),
           Entry("⌘+", "⌘-", text: "文字大一号 / 小一号（输入时、选中文字时）"),
@@ -496,6 +516,8 @@ struct ShortcutsSheet: View {
           Entry(key(.scroll), text: "长截图"),
           Entry(key(.record), text: "录屏（选区不变；有标注时不切）", needs: .record),
           Entry(key(.recognize), text: "识字并拷贝"),
+          Entry(key(.inspect), text: "查看识字结果"),
+          Entry(text: "识字结果中点选文字定位原图，可切换到实际像素查看"),
         ]),
       // mac-overlay-panel §10 长截图；键表在 ScrollCaptureHUD.sessionKeys（长截图期间临时挂的快捷键，面板不当 key）
       Group(
@@ -507,7 +529,7 @@ struct ShortcutsSheet: View {
           Entry("↩", "⌘C", text: "拷贝"),
           Entry("⌘S", text: "快速保存"),
           Entry("⇧⌘S", text: "另存为…"),
-          Entry("Esc", text: "取消"),
+          Entry("Esc", text: "先关闭实际像素预览，再取消长截图"),
         ]),
       // 截图历史（2026-10-26 拍板 C1）：全局的「截图历史」不设默认键，没设时那一行写「未设置」。
       // 窗口里的键在 ShotHistoryView
@@ -528,6 +550,8 @@ struct ShortcutsSheet: View {
           Entry("⇧⌘R", text: "在访达中显示（存过盘的、录制的那几条才有）"),
           Entry("⌘F", text: "搜索（搜来源 App 和种类）"),
           Entry("⌘1", "⌘4", text: "换筛选：⌘1 全部、⌘2 截图、⌘3 长截图、⌘4 录制"),
+          Entry(text: "单条或多选后可编辑标签，工具栏的标签按钮可按名称筛选"),
+          Entry("空格", "Esc", text: "预览截图成品 / 关闭预览。预览内用 ← → 切换当前筛选的图片"),
           Entry("⌫", text: "删掉选中的那条"),
           Entry(String(localized: "拖出去"), text: "发一份到别的 App 或文件夹（历史里那条还在）"),
         ]),
@@ -562,6 +586,7 @@ struct ShortcutsSheet: View {
           Entry(key(.save), text: "快速保存"),
           Entry(key(.saveAs), text: "另存为…"),
           Entry(key(.recognize), text: "识字并拷贝"),
+          Entry(key(.inspect), text: "查看识字结果"),
           Entry("Esc", text: "收起工具 / 退出（画过要按两下）"),
         ]),
       // mac-whisker §6 截图「录屏」（录屏第 1、2 批）；框选、拖边、方向键同「截图 · 框选」，代码在 SelectionView.keyDown，
@@ -596,10 +621,23 @@ struct ShortcutsSheet: View {
         globals: [.pinClipboard],
         entries: [
           Entry("⌘C", text: "拷贝"),
+          Entry(text: "右键「拷贝为 PNG 文件」将完整钉图作为一个文件放进剪贴板"),
           Entry("O", text: "识字并拷贝（翻译在右键菜单里）"),
+          Entry("⇧O", text: "查看识字结果"),
+          Entry("⌘E", text: "继续标注，应用后更新当前钉图"),
+          Entry("⌘T", text: "开启 / 退出原位选字，在图片文字上拖选；跨行选择后 ⌘C 复制所选文字，开启不自动复制"),
+          Entry("Esc", text: "原位选字时先返回图片，再按关闭钉图；缩放和局部放大后文字位置跟随图片"),
+          Entry("⌘Z", text: "进入或退出局部放大"),
+          Entry(text: "右键可旋转、水平/垂直翻转，并撤销/重做图像变换；标注编辑器内使用工具栏的「旋转与镜像」"),
+          Entry("⌘L", text: "锁定 / 解锁钉图，防止误拖、缩放与双击关闭"),
+          Entry("⌘M", text: "收起为小卡片 / 展开钉图"),
+          Entry("⌘F", text: "专注当前钉图 / 恢复其他钉图"),
+          Entry("拖动", "⌥ 拖动", text: "局部放大时：查看细节 / 移动钉图；复制与保存保留完整图片"),
+          Entry("⌘ 滚动", text: "调整钉图透明度，锁定时也可用"),
           Entry("⌘S", text: "快速保存"),
           Entry("⇧⌘S", text: "另存为…"),
-          Entry("⌘0", text: "原始大小（滚轮、捏合缩放）"),
+          Entry("⌘+", "⌘−", text: "放大 / 缩小，鼠标滚轮或触控板捏合也可缩放"),
+          Entry("⌘0", text: "原始大小"),
           Entry("⌘W", "Esc", text: "关闭（双击同样）"),
         ]),
       // 便签（PLAN §10「便签」）：快速记一条的键在 NoteCaptureModel.handleKeyEquivalent 和 SourceTextView（提交模式）。
@@ -765,6 +803,29 @@ struct ShortcutsSheet: View {
           Entry("⌘F", text: "在文字稿里查找"),
           Entry("⌘W", text: "关掉文字稿窗口"),
         ]),
+      Group(
+        title: "窗口切换", symbol: "rectangle.on.rectangle", color: Style.Family.dockPreview,
+        globals: [
+          .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,
+        ],
+        entries: [
+          Entry("松开修饰键", text: "切换到选中的窗口"),
+          Entry("←→", "↑↓", "Tab", "⇧Tab", text: "移动选中项"),
+          Entry("↩", text: "切换到选中的窗口"),
+          Entry("⌘F", text: "进入搜索，随后可以松开修饰键输入应用名或窗口标题"),
+          Entry("⌘W", text: "关闭选中的窗口，未保存内容由所属 App 确认"),
+          Entry("⌘M", text: "最小化或还原选中的窗口"),
+          Entry("Esc", text: "取消切换"),
+        ]),
+      Group(
+        title: "窗口管理", symbol: "rectangle.split.2x2", color: Style.Family.dockPreview,
+        globals: [.windowLayoutPicker] + WindowLayoutAction.allCases.map(HotKeyAction.windowLayout),
+        entries: [
+          Entry("↑↓", text: "布局选择器里选择动作"),
+          Entry("↩", text: "执行选中的窗口布局"),
+          Entry("Esc", text: "关闭布局选择器"),
+          Entry(text: "拖到屏幕边缘预览区域，松手吸附；在窗口管理设置中调整边缘动作和间距"),
+        ]),
       // 刘海岛（mac-whisker S2，2026-10-26）：一直列；2026-11-13 起点刘海那一行和全局键归刘海岛插件，没添加时只剩提示那一行
       Group(
         title: "刘海岛", symbol: HotKeyAction.island.symbol, color: Style.Family.general,
@@ -774,6 +835,14 @@ struct ShortcutsSheet: View {
             text: "点刘海或在刘海上两指往下滑：打开——刘海两边挂着东西时是它的卡片，再往下滑一次轮到下一个，最后是快捷动作",
             needs: .island),
           Entry(text: "鼠标挪到弹出的提示上：停住、展开看全文和按钮；在岛上双指往上滑收起"),
+        ]),
+      Group(
+        title: "演示画布", symbol: "pencil.and.outline", color: Style.Family.screenshot,
+        globals: [.presentation],
+        entries: [
+          Entry("Esc", text: "绘图时返回操作窗口，已有标注保留"),
+          Entry(text: "工具栏白板按钮切换背景，选择操作窗口会收起白板"),
+          Entry(text: "关闭按钮或再次执行演示画布：结束演示并清除本次标注"),
         ]),
       // 主界面（2026-10-29，Shell/HomePanel.swift 的 Home.key / Home.command）：不属于哪个功能，一直列
       Group(

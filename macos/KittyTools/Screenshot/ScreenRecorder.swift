@@ -402,7 +402,7 @@ final class ScreenRecorder: NSObject {
   var onPaused: (Bool) -> Void = { _ in }
   /// 这次真录不录麦克风（开关开着且有授权；开始写了之后才定）
   var capturesMicrophone: Bool { options.microphone }
-  /// 倒数期间临时注册 Esc 用（单测 / 实录自检里是 nil：没有 Esc，只能点 ✕）
+  /// 倒数、绘图和参数气泡使用临时 Esc（单测 / 实录自检可为 nil，以按钮完成操作）。
   private weak var hotKeys: HotKeyCenter?
   /// 快速保存目录；进行中的文件在和它同一个卷的 workFile
   private let directory: URL
@@ -435,6 +435,11 @@ final class ScreenRecorder: NSObject {
   private var hud: RecordingHUD?
   /// 点按圈和按键提示（显示点按 / 显示按键任一开着的录屏才有；只录声音没有）：开流前建、停的那一刻收
   private(set) var inputOverlay: InputOverlay?
+  /// 画板开流前建立，工具箱按需建立；鼠标焦点、标注都随本次录制释放。
+  private(set) var drawingCanvas: RecordingCanvas?
+  private var toolsBar: RecordingToolsBar?
+  private var drawingEscapeAttempted = false
+  private var drawingEscapes = false
   private var stopItem: NSStatusItem?
   private var timer: Timer?
   private var ticks = 0
@@ -582,6 +587,8 @@ final class ScreenRecorder: NSObject {
       hud?.update(.recording(0))
     }
     var stream: SCStream
+
+    if medium == .screen, drawingCanvas == nil { prepareDrawingTools() }
     do {
       stream = try await openStream()
     } catch {
@@ -901,6 +908,7 @@ final class ScreenRecorder: NSObject {
     var ids = ScreenCapture.recordedOwnWindows(ScreenCapture.ownWindows())
     if let overlay = inputOverlay?.windowID { ids.insert(overlay) }
     if hidesDesktopIcons { ids.formUnion(Self.finderWindows()) }
+    if let canvas = drawingCanvas?.windowID { ids.insert(canvas) }
     return ids
   }
 
@@ -1038,6 +1046,7 @@ final class ScreenRecorder: NSObject {
       stopKey: HotKeyAction.screenRecord.hotKey?.display, escapes: escapes,
       systemAudio: options.systemAudio, microphone: options.microphone, gif: options.gif)
     hud.onClick = { [weak self] in self?.clicked($0) }
+    hud.onMove = { [weak self] in self?.placeToolsBar() }
     if let screen = NSScreen.screens.first(where: { $0.displayID == displayID }) {
       hud.present(region: region, on: screen, isFullScreen: isFullScreen)
     }
@@ -1051,6 +1060,7 @@ final class ScreenRecorder: NSObject {
     case .discard: stop(.discarded)
     case .stop: stop()
     case .pause: togglePause()
+    case .tools: toggleDrawingTools()
     // 待录的开始钮和来源开关只有录音的 HUD 有
     case .start, .systemAudio, .microphone: break
     }
@@ -1062,6 +1072,7 @@ final class ScreenRecorder: NSObject {
   private func showChrome() {
     guard medium == .screen else { return onStarted() }
     if hud == nil { showFrame(counting: false) }
+    hud?.setToolsAvailable(drawingCanvas != nil)
     stopItem = Self.makeStopItem(
       label: String(localized: "停止录屏"), target: self, action: #selector(stopClicked))
     // 菜单开着（.eventTracking）时计时也要走
@@ -1094,10 +1105,13 @@ final class ScreenRecorder: NSObject {
     if paused {
       if let activity { ProcessInfo.processInfo.endActivity(activity) }
       activity = nil
+      applyDrawingTool(.close)
+      hud?.setToolsAvailable(false)
       inputOverlay?.close()
       inputOverlay = nil
     } else {
       beginActivity()
+      hud?.setToolsAvailable(drawingCanvas != nil)
     }
     hud?.setPaused(paused)
     (border?.contentView as? ScrollBorderView)?.setPaused(paused)
@@ -1132,6 +1146,13 @@ final class ScreenRecorder: NSObject {
   private func hideChrome() {
     onHalted()
     island?.endActivity(Self.islandActivity)
+    if drawingEscapeAttempted { hotKeys?.unregisterEscape() }
+    drawingEscapeAttempted = false
+    drawingEscapes = false
+    toolsBar?.close()
+    toolsBar = nil
+    drawingCanvas?.close()
+    drawingCanvas = nil
     border?.orderOut(nil)
     border = nil
     hud?.close()
@@ -1142,6 +1163,90 @@ final class ScreenRecorder: NSObject {
     stopItem = nil
     timer?.invalidate()
     timer = nil
+  }
+
+  /// 开流前建立画板并接好状态与过滤器例外；初始化失败时录屏继续，画板入口保持禁用。
+  private func prepareDrawingTools() {
+    guard let canvas = RecordingCanvas(region: region) else {
+      island?.show("录屏画板初始化失败", detail: "本次画板不可用，录屏继续", tone: .warning)
+      return
+    }
+    canvas.onChange = { [weak self] in self?.drawingToolsChanged($0) }
+    canvas.onNotice = { [weak self] in self?.island?.show("\($0)", tone: .warning) }
+    canvas.excludedFrames = { [weak self] in
+      guard let self else { return [] }
+      return [self.hud?.panel, self.toolsBar?.panel, self.toolsBar?.optionsPanel].compactMap {
+        panel in
+        guard let panel, panel.isVisible else { return nil }
+        return panel.frame
+      }
+    }
+    drawingCanvas = canvas
+    canvas.present(below: hud?.panel.windowNumber)
+  }
+
+  /// 控制条上的唯一入口负责展开和收起，收起时返回操作模式，保留标注与焦点。
+  private func toggleDrawingTools() {
+    guard let canvas = drawingCanvas, !isPaused, startedAt != nil, endedAt == nil else { return }
+    if toolsBar?.isShown == true {
+      applyDrawingTool(.close)
+      return
+    }
+    if toolsBar == nil {
+      let bar = RecordingToolsBar()
+      bar.onAction = { [weak self] in self?.applyDrawingTool($0) }
+      bar.onDismissOptions = { [weak self] in
+        guard let self, let state = self.drawingCanvas?.state else { return }
+        self.drawingToolsChanged(state)
+      }
+      toolsBar = bar
+    }
+    drawingToolsChanged(canvas.state)
+    placeToolsBar(show: true)
+    hud?.setToolsAvailable(true, selected: true)
+  }
+
+  /// 工具操作只改变画板的会话状态，关闭工具箱仍保留视频中的既有笔迹。
+  private func applyDrawingTool(_ action: RecordingTools.Action) {
+    drawingCanvas?.apply(action)
+    if case .close = action {
+      toolsBar?.hide()
+      hud?.setToolsAvailable(drawingCanvas != nil)
+    }
+  }
+
+  /// 绘图或参数气泡打开期间复用临时 Esc；注册失败提示使用工具箱里的返回操作入口。
+  private func drawingToolsChanged(_ state: RecordingTools) {
+    toolsBar?.update(state, escapes: drawingEscapes)
+    let needsEscape = state.isDrawing || toolsBar?.hasOptions == true
+    if needsEscape, !drawingEscapeAttempted {
+      drawingEscapeAttempted = true
+      drawingEscapes =
+        hotKeys?.registerEscape { [weak self] in
+          self?.toolsBar?.dismissOptions()
+          self?.applyDrawingTool(.mode(.pointer))
+        } ?? false
+      if !drawingEscapes {
+        Log.record.error(
+          "录屏画板 Esc 不可用 display=\(self.displayID) hotKeyCenter=\(self.hotKeys != nil)")
+        island?.show("画板的 Esc 不可用", detail: "点工具箱左侧箭头返回操作窗口", tone: .warning)
+      }
+    } else if !needsEscape, drawingEscapeAttempted {
+      hotKeys?.unregisterEscape()
+      drawingEscapeAttempted = false
+      drawingEscapes = false
+    }
+    toolsBar?.update(state, escapes: drawingEscapes)
+    placeToolsBar()
+  }
+
+  /// 工具箱跟着控制条与当前屏幕可见区摆放，不激活应用，也不改变录制区域。
+  private func placeToolsBar(show: Bool = false) {
+    guard let toolsBar, show || toolsBar.isShown, let hud,
+      let screen = toolsBar.draggedScreen ?? hud.panel.screen
+        ?? NSScreen.screens.first(where: { $0.displayID == displayID })
+    else { return }
+    toolsBar.present(anchor: hud.screenFrame, visible: screen.visibleFrame)
   }
 
   @objc private func stopClicked() { stop() }

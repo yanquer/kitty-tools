@@ -397,12 +397,95 @@ extension NSEvent {
 }
 
 /// 追加动作只能加在末尾：注册时用 allCases 的下标当热键 id
-enum HotKeyAction: String, CaseIterable {
+enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   case clipboard, selectionTranslate, inputTranslate, screenshotTranslate, launcher, screenshot,
     screenshotLastRegion, recognizeText, translateReplace, screenRecord, audioRecord, pinClipboard,
     statusScreen, noteCapture, noteNew, noteAll, launchpad, shotHistory, island, clothesline, home,
     reminderNew, keepAwake, appShortcuts, noteDeck, delayedScreenshot, recordPause,
-    noteFromSelection, snippets, transcribe
+    noteFromSelection, snippets, transcribe, windowSwitch, windowSwitchPrevious, appWindowSwitch, appWindowSwitchPrevious
+  case windowLayoutPicker
+  case windowLayout(WindowLayoutAction)
+  case presentation
+  case quickScreenshot(QuickScreenshot.Action)
+  case imageEditFile, imageEditClipboard, imageCompose
+
+  /// 保留旧动作的 Carbon 编号，新窗口动作只追加在末尾。
+  static let allCases: [Self] =
+    [
+      .clipboard, .selectionTranslate, .inputTranslate, .screenshotTranslate, .launcher,
+      .screenshot, .screenshotLastRegion, .recognizeText, .translateReplace, .screenRecord,
+      .audioRecord, .pinClipboard, .statusScreen, .noteCapture, .noteNew,
+      .noteAll, .launchpad, .shotHistory, .island, .clothesline,
+      .home, .reminderNew, .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection, .snippets, .transcribe, .windowSwitch, .windowSwitchPrevious, .appWindowSwitch,
+      .appWindowSwitchPrevious,
+      .windowLayoutPicker,
+    ] + WindowLayoutAction.allCases.map(Self.windowLayout) + [.presentation]
+    + QuickScreenshot.Action.allCases.map(Self.quickScreenshot)
+    + [.imageEditFile, .imageEditClipboard, .imageCompose]
+
+  /// 稳定存储名兼容已有快捷键、命令别名和设置文件。
+  var rawValue: String {
+    switch self {
+    case .clipboard: "clipboard"
+    case .selectionTranslate: "selectionTranslate"
+    case .inputTranslate: "inputTranslate"
+    case .screenshotTranslate: "screenshotTranslate"
+    case .launcher: "launcher"
+    case .screenshot: "screenshot"
+    case .screenshotLastRegion: "screenshotLastRegion"
+    case .recognizeText: "recognizeText"
+    case .translateReplace: "translateReplace"
+    case .screenRecord: "screenRecord"
+    case .audioRecord: "audioRecord"
+    case .pinClipboard: "pinClipboard"
+    case .statusScreen: "statusScreen"
+    case .noteCapture: "noteCapture"
+    case .noteNew: "noteNew"
+    case .noteAll: "noteAll"
+    case .launchpad: "launchpad"
+    case .shotHistory: "shotHistory"
+    case .island: "island"
+    case .clothesline: "clothesline"
+    case .home: "home"
+    case .imageEditFile: "imageEditFile"
+    case .imageEditClipboard: "imageEditClipboard"
+    case .imageCompose: "imageCompose"
+    case .presentation: "presentation"
+    case .quickScreenshot(let action): "quickScreenshot." + action.rawValue
+    case .reminderNew: "reminderNew"
+    case .keepAwake: "keepAwake"
+    case .appShortcuts: "appShortcuts"
+    case .noteDeck: "noteDeck"
+    case .delayedScreenshot: "delayedScreenshot"
+    case .recordPause: "recordPause"
+    case .noteFromSelection: "noteFromSelection"
+    case .snippets: "snippets"
+    case .transcribe: "transcribe"
+    case .windowSwitch: "windowSwitch"
+    case .windowSwitchPrevious: "windowSwitchPrevious"
+    case .appWindowSwitch: "appWindowSwitch"
+    case .appWindowSwitchPrevious: "appWindowSwitchPrevious"
+    case .windowLayoutPicker: "windowLayoutPicker"
+    case .windowLayout(let action): "windowLayout." + action.rawValue
+    }
+  }
+
+  /// 从旧动作名或窗口布局动作名恢复，未知版本的动作仍返回空值。
+  init?(rawValue: String) {
+    guard let action = Self.allCases.first(where: { $0.rawValue == rawValue }) else { return nil }
+    self = action
+  }
+
+  /// 直接布局动作供主界面折叠为一个入口，启动器和快捷键页仍完整列出。
+  var layoutAction: WindowLayoutAction? {
+    if case .windowLayout(let action) = self { return action }
+    return nil
+  }
+
+  /// 窗口布局可共用一个普通组合并循环执行，其他功能和连按修饰键仍按冲突处理。
+  func sharesLayoutKey(with other: Self, hotKey: HotKey) -> Bool {
+    layoutAction != nil && other.layoutAction != nil && hotKey.doubleTap == nil
+  }
 
   var title: String { String(localized: titleResource) }
 
@@ -439,10 +522,21 @@ enum HotKeyAction: String, CaseIterable {
     case .launchpad: "启动台"
     case .island: "打开刘海岛"
     case .home: "打开主界面"
+    case .imageEditFile: "标注图片…"
+    case .imageEditClipboard: "标注剪贴板图片"
+    case .imageCompose: "拼图与 PDF"
+    case .presentation: "演示画布"
+    case .quickScreenshot(let action): LocalizedStringResource(stringLiteral: action.title)
     case .reminderNew: "新建提醒"
     case .keepAwake: "保持唤醒"
     case .transcribe: "转文字…"
     case .appShortcuts: "显示 App 快捷键"
+    case .windowSwitch: "切换窗口"
+    case .windowSwitchPrevious: "反向切换窗口"
+    case .appWindowSwitch: "切换当前 App 的窗口"
+    case .appWindowSwitchPrevious: "反向切换当前 App 的窗口"
+    case .windowLayoutPicker: "窗口管理"
+    case .windowLayout(let action): LocalizedStringResource(stringLiteral: action.displayTitle)
     }
   }
 
@@ -536,6 +630,14 @@ enum HotKeyAction: String, CaseIterable {
     case .appShortcuts: nil
     // 延时截图（第五轮体检 N2）不设默认键：要的人到 设置 › 快捷键 里自己设
     case .delayedScreenshot: nil
+    case .presentation, .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose: nil
+    case .windowSwitch: HotKey(keyCode: kVK_Tab, modifiers: optionKey)
+    case .windowSwitchPrevious: HotKey(keyCode: kVK_Tab, modifiers: optionKey | shiftKey)
+    case .appWindowSwitch: HotKey(keyCode: kVK_ANSI_Grave, modifiers: optionKey)
+    case .appWindowSwitchPrevious:
+      HotKey(keyCode: kVK_ANSI_Grave, modifiers: optionKey | shiftKey)
+    case .windowLayoutPicker: nil
+    case .windowLayout(let action): action.defaultHotKey
     }
   }
 
@@ -627,7 +729,10 @@ enum HotKeyAction: String, CaseIterable {
     let decode = { (data: Data) in try? JSONDecoder().decode(HotKey.self, from: data) }
     if let data = stored(self) { return decode(data) }
     guard !withheld.contains(self), let fallback = defaultHotKey,
-      !Self.allCases.contains(where: { $0 != self && stored($0).flatMap(decode) == fallback })
+      !Self.allCases.contains(where: { action in
+        action != self && !sharesLayoutKey(with: action, hotKey: fallback)
+          && stored(action).flatMap(decode) == fallback
+      })
     else { return nil }
     return fallback
   }
@@ -645,7 +750,11 @@ enum HotKeyAction: String, CaseIterable {
   /// 节标题换成它的名字。三个功能合一节的（剪贴板、片段与启动器）关掉一个时剩下两个的名字连起来（「片段与启动器」）
   static func visibleSections(enabled: Set<Feature>) -> [Section] {
     allSections.compactMap { section in
-      let actions = section.actions.filter { $0.feature.map(enabled.contains) ?? true }
+      let actions = section.actions.filter { action in
+        // 显式传入功能，避开 Swift 6.2.4 在 Release 优化下对集合方法引用的错误编译。
+        guard let feature = action.feature else { return true }
+        return enabled.contains(feature)
+      }
       guard let first = actions.first else { return nil }
       let owners = features(of: section.actions)
       let left = features(of: actions)
@@ -686,9 +795,14 @@ enum HotKeyAction: String, CaseIterable {
     case .keepAwake: .keepAwake
     case .transcribe: .transcribe
     case .appShortcuts: .appShortcuts
+    case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
+      .windowSwitcher
+    case .windowLayoutPicker, .windowLayout: .windowLayout
     // 「打开刘海岛」2026-11-13 起归刘海岛插件（原来 nil、一直在）；岛上的提示不归它
     case .island: .island
     case .home: nil
+    case .presentation: .presentation
+    case .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose: .screenshot
     }
   }
 
@@ -717,6 +831,8 @@ enum HotKeyAction: String, CaseIterable {
         .audioRecord, .recordPause, .pinClipboard, .shotHistory, .clothesline,
       ]
     ),
+    ("快捷截图", QuickScreenshot.Action.allCases.map(Self.quickScreenshot)),
+    ("图片处理", [.imageEditFile, .imageEditClipboard, .imageCompose]),
     // 便签（PLAN §10「便签」F②）：菜单栏、启动器、快捷键页、速查表各一节，三项同名同序
     ("便签", [.noteCapture, .noteNew, .noteAll, .noteDeck, .noteFromSelection]),
     // 提醒（2026-11-04）：菜单栏里这一节同状态屏，只有一项「提醒」带子菜单（AppDelegate.addReminderMenu）。
@@ -727,6 +843,8 @@ enum HotKeyAction: String, CaseIterable {
     // 启动台（第八族，2026-10-18）：和便签分开一节，菜单栏、启动器、快捷键页、速查表里的名字和设置页同名；
     // 2026-11-04 起排在状态屏后面（和程序坞预览一组）
     ("启动台", [.launchpad]),
+    ("窗口切换", [.windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious]),
+    ("窗口管理", [.windowLayoutPicker] + WindowLayoutAction.allCases.map(Self.windowLayout)),
     // 插件排在功能后面（同设置侧栏）。保持唤醒：菜单栏里同提醒，只有一项带子菜单（AppDelegate.addKeepAwakeMenu）
     ("保持唤醒", [.keepAwake]),
     // App 快捷键（插件，2026-11-17）：排在启动台后面、刘海岛前面（同设置侧栏）
@@ -735,6 +853,7 @@ enum HotKeyAction: String, CaseIterable {
     ("转文字", [.transcribe]),
     // 刘海岛（2026-10-26）：2026-11-13 起归刘海岛插件，没添加时不列
     ("刘海岛", [.island]),
+    ("演示画布", [.presentation]),
     // 主界面（2026-10-29）：不属于哪个功能、一直在；菜单栏菜单里不列（菜单就是图标的另一半），主界面里也不列它自己
     ("主界面", [.home]),
   ]
@@ -802,6 +921,14 @@ enum HotKeyAction: String, CaseIterable {
     case .island: "kitty.island"
     // 从菜单栏垂下来的那一块
     case .home: "kitty.home"
+    case .imageEditFile: "photo.badge.plus"
+    case .imageEditClipboard: "clipboard"
+    case .imageCompose: "square.grid.2x2"
+    case .presentation: "pencil.and.outline"
+    case .quickScreenshot(let action): action.saves ? "square.and.arrow.down" : "camera"
+    case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
+      "rectangle.on.rectangle"
+    case .windowLayoutPicker, .windowLayout: "rectangle.split.2x2"
     case .reminderNew: SettingsPage.reminders.symbol
     case .keepAwake: SettingsPage.keepAwake.symbol
     case .transcribe: TranscribeCenter.symbol
@@ -822,11 +949,16 @@ enum HotKeyAction: String, CaseIterable {
     case .statusScreen: Style.Family.statusScreen
     case .noteCapture, .noteNew, .noteAll, .noteDeck, .noteFromSelection: Style.Family.notes
     case .launchpad: Style.Family.launchpad
+    case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
+      Style.Family.dockPreview
     case .reminderNew: Style.Family.reminders
     case .keepAwake: Style.Family.keepAwake
     case .transcribe: Style.Family.screenshot
     case .appShortcuts: Style.Family.keyboard
+    case .windowLayoutPicker, .windowLayout: Style.Family.dockPreview
     case .island, .home: Style.Family.general
+    case .presentation, .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose:
+      Style.Family.screenshot
     }
   }
 }
@@ -916,6 +1048,12 @@ enum HotKeyAction: String, CaseIterable {
     handlers[action] = handler
   }
 
+  /// 从当前已注册的绑定中读取共享布局组合，按键路径不逐项重读偏好。
+  func layoutCycle(for action: WindowLayoutAction) -> [WindowLayoutAction] {
+    guard let key = bindings[.windowLayout(action)] else { return [] }
+    return WindowLayoutAction.allCases.filter { bindings[.windowLayout($0)] == key }
+  }
+
   /// 按偏好重新注册全部热键
   func reload() {
     unregisterAll()
@@ -925,8 +1063,11 @@ enum HotKeyAction: String, CaseIterable {
     let trusted = Permissions.isAccessibilityTrusted
     trustedWhenLoaded = trusted
     watchFront()
-    let block = HotKeyBlock.rule(for: frontID, in: HotKeyBlock.stored)
+    let block = HotKeyBlock.rule(
+      for: frontID, in: HotKeyBlock.stored,
+      layoutIgnored: UserDefaults.standard.stringArray(forKey: Prefs.layoutIgnoredApps) ?? [])
     appliedBlock = block
+    var layoutAttempts: [HotKey: OSStatus] = [:]
     for (index, action) in HotKeyAction.allCases.enumerated() {
       guard action.isActive, let hotKey = action.hotKey else { continue }
       if block?.blocks(action) == true {
@@ -942,11 +1083,16 @@ enum HotKeyAction: String, CaseIterable {
         }
         continue
       }
+      if action.layoutAction != nil, let status = layoutAttempts[hotKey] {
+        if status == noErr { bindings[action] = hotKey } else { failures[action] = status }
+        continue
+      }
       var ref: EventHotKeyRef?
       let status = RegisterEventHotKey(
         hotKey.keyCode, hotKey.modifiers,
         EventHotKeyID(signature: Self.signature, id: UInt32(index)), GetApplicationEventTarget(), 0,
         &ref)
+      if action.layoutAction != nil { layoutAttempts[hotKey] = status }
       if status == noErr, let ref {
         refs.append(ref)
         bindings[action] = hotKey
@@ -1286,7 +1432,10 @@ enum HotKeyAction: String, CaseIterable {
     frontID = bundleID
     checkSecureInput(after: .milliseconds(500))
     guard !suspended, handlerRef != nil,
-      HotKeyBlock.rule(for: bundleID, in: HotKeyBlock.stored) != appliedBlock
+      HotKeyBlock.rule(
+        for: bundleID, in: HotKeyBlock.stored,
+        layoutIgnored: UserDefaults.standard.stringArray(forKey: Prefs.layoutIgnoredApps) ?? [])
+        != appliedBlock
     else { return }
     reload()
   }
@@ -1359,13 +1508,16 @@ enum HotKeyAction: String, CaseIterable {
     failures[action] == Self.needsAccessibility
   }
 
+  /// 演示绘图独占临时 Esc；其他会话优先转发给自家浮层。
+  private var escapeForwardsToPanels = true
+
   /// 录屏倒数期间临时抢一个不带修饰键的 Esc（mac-overlay-panel §4）：录制 HUD 永不当 key，按键到不了它。只在倒数那几秒
   /// 挂着，倒数结束 / 取消 / 开录立刻 unregisterEscape（挂着时别的 App 都收不到 Esc）。本 App 自己的面板拿着键盘时
   /// 这一下交给它、不回调（escapePressed）。返回 false = 没注册上（记一条日志，只能用录屏快捷键或 HUD 的 ✕ 取消）。
   /// 录音待录条（第五轮体检 A3）也用它：toWindows = 本 App 的普通窗口（设置窗、全部便签、截图历史）当 key 时同样把 Esc
   /// 转给那扇窗口（倒数只有那几秒，设置窗在前台时 Esc 照旧取消倒数）
   @discardableResult
-  func registerEscape(toWindows: Bool = false, _ handler: @escaping () -> Void) -> Bool {
+  func registerEscape(toWindows: Bool = false, forwardingToPanels: Bool = true, _ handler: @escaping () -> Void) -> Bool {
     unregisterEscape()
     installHandlerIfNeeded()
     var ref: EventHotKeyRef?
@@ -1373,10 +1525,11 @@ enum HotKeyAction: String, CaseIterable {
       UInt32(kVK_Escape), 0, EventHotKeyID(signature: Self.signature, id: Self.escapeID),
       GetApplicationEventTarget(), 0, &ref)
     guard status == noErr, let ref else {
-      Log.record.error("倒数的 Esc 热键没注册上：\(status)")
+      Log.record.error("临时 Esc 热键没注册上：\(status)")
       return false
     }
     escapeRef = ref
+    escapeForwardsToPanels = forwardingToPanels
     onEscape = handler
     escapeToWindows = toWindows
     return true
@@ -1388,6 +1541,7 @@ enum HotKeyAction: String, CaseIterable {
   func unregisterEscape() {
     if let escapeRef { UnregisterEventHotKey(escapeRef) }
     escapeRef = nil
+    escapeForwardsToPanels = true
     onEscape = nil
     escapeToWindows = false
   }
@@ -1475,6 +1629,10 @@ enum HotKeyAction: String, CaseIterable {
   /// 照常派发（和真按键同一条路：本地监听、performKeyEquivalent、第一响应者），不回调；别的 App 或设置窗（NSWindow）在前台时
   /// 才回调（取消倒数）。录音待录条挂的（toWindows）本 App 的普通窗口当 key 时也交给它
   private func escapePressed() {
+    if !escapeForwardsToPanels {
+      onEscape?()
+      return
+    }
     guard let window = NSApp.keyWindow, window is NSPanel || escapeToWindows,
       let escape = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: [],

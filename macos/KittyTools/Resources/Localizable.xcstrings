@@ -1,6 +1,376 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "窗口,布局,分屏,吸附,window layout,tiling" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window, Layout, Split Screen, Snap, Window Layout, Tiling"
+          }
+        }
+      }
+    },
+    "窗口,切换,搜索,最小化,window switcher,alt tab" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window, Switch, Search, Minimize, Window Switcher, Alt-Tab"
+          }
+        }
+      }
+    },
+    "演示,画板,鼠标焦点,presentation" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presentation, Canvas, Whiteboard, Mouse Focus, Pointer Spotlight"
+          }
+        }
+      }
+    },
+    "窗口切换" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window Switcher"
+          }
+        }
+      }
+    },
+    "窗口管理" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window Management"
+          }
+        }
+      }
+    },
+    "演示画布" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Presentation Canvas"
+          }
+        }
+      }
+    },
+    "切换窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Windows"
+          }
+        }
+      }
+    },
+    "反向切换窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Windows Backward"
+          }
+        }
+      }
+    },
+    "切换当前 App 的窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Windows in the Current App"
+          }
+        }
+      }
+    },
+    "反向切换当前 App 的窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch Windows Backward in the Current App"
+          }
+        }
+      }
+    },
+    "按最近使用顺序切换窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch among recently used windows"
+          }
+        }
+      }
+    },
+    "分屏、吸附与窗口布局" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile, snap and arrange windows"
+          }
+        }
+      }
+    },
+    "独立的屏幕演示画布" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "A desktop canvas for presentations"
+          }
+        }
+      }
+    },
+    "搜索、关闭或最小化窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find, close or minimize windows"
+          }
+        }
+      }
+    },
+    "分屏、平铺和跨屏移动" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile windows and move them between displays"
+          }
+        }
+      }
+    },
+    "拖到屏幕边缘吸附" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag a window to a screen edge to snap it"
+          }
+        }
+      }
+    },
+    "按快捷键打开窗口切换器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open the window switcher with a shortcut"
+          }
+        }
+      }
+    },
+    "从主界面打开窗口管理，或使用布局快捷键" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Window Management from Home or use a layout shortcut"
+          }
+        }
+      }
+    },
+    "从主界面打开演示画布" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Presentation Canvas from Home"
+          }
+        }
+      }
+    },
+    "标注图片…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotate Image…"
+          }
+        }
+      }
+    },
+    "标注剪贴板图片" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotate Clipboard Image"
+          }
+        }
+      }
+    },
+    "拼图与 PDF" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Collage and PDF"
+          }
+        }
+      }
+    },
+    "图片处理与快捷截图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Image Tools and Quick Capture"
+          }
+        }
+      }
+    },
+    "快捷截图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quick Capture"
+          }
+        }
+      }
+    },
+    "标注剪贴板" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotation Clipboard"
+          }
+        }
+      }
+    },
+    "复制或粘贴标注" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy or paste annotations"
+          }
+        }
+      }
+    },
+    "查看识字结果" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View Recognized Text"
+          }
+        }
+      }
+    },
+    "应用到钉图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply to Pin"
+          }
+        }
+      }
+    },
+    "应用到钉图（↩）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Apply to Pin (↩)"
+          }
+        }
+      }
+    },
+    "仅离线" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offline Only"
+          }
+        }
+      }
+    },
+    "在线（快捷指令）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online (Shortcuts)"
+          }
+        }
+      }
+    },
+    "自动 · 离线优先" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automatic · Prefer Offline"
+          }
+        }
+      }
+    },
+    "在线 · 快捷指令" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Online · Shortcuts"
+          }
+        }
+      }
+    },
+    "iCloud 同步" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iCloud Sync"
+          }
+        }
+      }
+    },
+    "使用同一 Apple 账户的 Mac 通过 iCloud 云盘同步" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync Mac computers on the same Apple Account through iCloud Drive"
+          }
+        }
+      }
+    },
+    "翻译密钥" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Translation Service Keys"
+          }
+        }
+      }
+    },
+    "同一 Apple 账户并开启 iCloud 钥匙串后自动接入" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync automatically with iCloud Keychain on the same Apple Account"
+          }
+        }
+      }
+    },
     "" : {
       "shouldTranslate" : false
     },
@@ -48672,12 +49042,12 @@
         }
       }
     },
-    "语言,英文,中文,English,Language,外观,浅色,深色,暗黑,主题,跟随系统,强调色,主题色,颜色,开机,登录,自启,权限,辅助功能,屏幕录制,麦克风,剪贴板访问,隐私,菜单栏,状态栏,图标,隐藏,彩色,单色,挤压,弹开,动画,动效,导出,导入,备份,恢复,迁移,换电脑,配置,功能,模块,关闭,停用,启用,不用,同步,iCloud,云盘,多台,几台,另一台,数据,数据目录,访达,文件夹" : {
+    "语言,英文,中文,English,Language,外观,浅色,深色,暗黑,主题,跟随系统,强调色,主题色,颜色,开机,登录,自启,权限,辅助功能,屏幕录制,麦克风,剪贴板访问,隐私,菜单栏,状态栏,图标,隐藏,彩色,单色,挤压,弹开,动画,动效,导出,导入,备份,恢复,迁移,换电脑,配置,功能,模块,关闭,停用,启用,不用,同步,iCloud,云盘,多台,几台,另一台,数据,数据目录,访达,文件夹,加密,钥匙串,WebDAV" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Language,English,Chinese,Appearance,Light,Dark,Dark Mode,Theme,Auto,Accent Color,Color,Startup,Login,Open at Login,Permissions,Accessibility,Screen Recording,Microphone,Clipboard Access,Privacy,Menu Bar,Status Bar,Icon,Hide,Colorful,Monochrome,Squeeze,Bounce,Animation,Motion,Export,Import,Backup,Restore,Migrate,New Mac,Configuration,Features,Modules,Turn Off,Disable,Enable,Sync,iCloud,iCloud Drive,Multiple Macs,Another Mac,Data,Data Folder,Finder,Folder"
+            "value" : "Language,English,Chinese,Appearance,Light,Dark,Dark Mode,Theme,Auto,Accent Color,Color,Startup,Login,Open at Login,Permissions,Accessibility,Screen Recording,Microphone,Clipboard Access,Privacy,Menu Bar,Status Bar,Icon,Hide,Colorful,Monochrome,Squeeze,Bounce,Animation,Motion,Export,Import,Backup,Restore,Migrate,New Mac,Configuration,Features,Modules,Turn Off,Disable,Enable,Sync,iCloud,iCloud Drive,Multiple Macs,Another Mac,Data,Data Folder,Finder,Folder, Encryption, Keychain, WebDAV"
           }
         }
       }

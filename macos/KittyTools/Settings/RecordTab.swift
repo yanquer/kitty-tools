@@ -95,7 +95,7 @@ struct RecordTab: View {
         Section {
           SettingRow(
             title: "录屏和录音的按键", subtitle: "↩ 开始，再按一次快捷键停止",
-            info: "框选和截图一样，双击选区也开始，Esc 取消。"
+            info: "框选和截图一样，双击选区也开始，Esc 取消。录制控制条的「鼠标焦点与画板」提供跟随光圈、聚光灯、画板和激光笔。画图时按 Esc 返回操作窗口。"
           ) {
             ShortcutsButton()
           }

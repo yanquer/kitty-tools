@@ -33,6 +33,7 @@ struct OnboardingView: View {
   static func permissions(for features: Set<Feature>) -> [Permissions.Kind] {
     let accessibility: Set<Feature> = [
       .clipboard, .snippets, .launcher, .translate, .screenshot, .record,
+      .windowSwitcher, .windowLayout,
     ]
     let screenRecording: Set<Feature> = [.translate, .screenshot, .record]
     var needed: Set<Permissions.Kind> = []

@@ -253,6 +253,7 @@ extension SelectionView {
   /// 停掉就地翻译：Esc 收起截图、这块屏被清掉时都要调，不然还在排队的那几段会继续往翻译服务发请求。
   /// 任务的取消点在 TranslateSegments 的每段开头，取消后不会再发新请求
   func cancelTranslation() {
+    codes?.clear()
     translateTask?.cancel()
     translateTask = nil
     guard translating else { return }
@@ -432,6 +433,7 @@ extension SelectionView {
   /// 滚轮 / 触控板双指：待选、悬停着元素时换层，往上（按手指 / 滚轮的方向，不跟着「自然滚动」反过来）大一层、往下小一层，
   /// 最大到那扇窗口；到头了不动。惯性那一段不算
   override func scrollWheel(with event: NSEvent) {
+    session.colorShiftArmed = false
     if wheelRestyle(event) { return }
     guard selection == nil, drag == nil, event.momentumPhase.isEmpty, let mouse,
       hoverRect(at: mouse) != nil, var current = stack, current.layers.count > 1

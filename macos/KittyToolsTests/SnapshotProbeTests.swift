@@ -14,6 +14,94 @@ import UniformTypeIdentifiers
 //   TEST_RUNNER_KITTY_SNAPSHOT_ONLY=clip-,launcher-
 // 只出文件名以这些前缀开头的图（逗号分隔；别的图跳过渲染，各种摆设照做）。
 struct SnapshotProbeTests {
+  /// 窗口管理的设置和动作选择器只在屏外渲染，使用临时偏好，禁止操作真实窗口。
+  @Test(.enabled(if: directory != nil)) func windowLayout() throws {
+    guard let out = Self.directory else { return }
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let name = "kitty-window-layout-snapshot-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.register(defaults: Prefs.defaults)
+    defaults.set(true, forKey: Feature.windowLayout.prefsKey)
+    for dark in [false, true] {
+      let suffix = dark ? "-dark" : ""
+      try snapshot(
+        WindowLayoutTab(center: HotKeyCenter()).defaultAppStorage(defaults),
+        size: NSSize(width: 620, height: 760), dark: dark,
+        to: "\(out)/window-layout-settings\(suffix).png")
+      for (name, fraction) in [("middle", 0.5), ("bottom", 1.0)] {
+        try snapshot(
+          WindowLayoutTab(center: HotKeyCenter()).defaultAppStorage(defaults),
+          size: NSSize(width: 620, height: 760), dark: dark,
+          to: "\(out)/window-layout-settings-\(name)\(suffix).png"
+        ) { root in
+          /// 只滚动屏外表单，确认底部自动操作、快捷键和停用名单的排版。
+          @MainActor func scrollView(in view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            for child in view.subviews {
+              if let found = scrollView(in: child) { return found }
+            }
+            return nil
+          }
+          guard let scroll = scrollView(in: root), let document = scroll.documentView else {
+            Issue.record("窗口管理设置截图没有取得表单滚动区")
+            return
+          }
+          document.scroll(
+            NSPoint(x: 0, y: max(0, document.bounds.height - scroll.contentSize.height) * fraction))
+        }
+      }
+      defaults.set(false, forKey: Feature.windowLayout.prefsKey)
+      try snapshot(
+        WindowLayoutTab(center: HotKeyCenter()).defaultAppStorage(defaults),
+        size: NSSize(width: 620, height: 760), dark: dark,
+        to: "\(out)/window-layout-settings-disabled\(suffix).png")
+      defaults.set(true, forKey: Feature.windowLayout.prefsKey)
+      let model = WindowLayoutPickerModel()
+      model.targetName = "浏览器 · 示例文档"
+      try snapshot(
+        WindowLayoutPickerView(model: model), size: NSSize(width: 540, height: 460),
+        dark: dark, to: "\(out)/window-layout-picker\(suffix).png")
+      model.query = "十六分之一"
+      model.selected = model.results.first
+      try snapshot(
+        WindowLayoutPickerView(model: model), size: NSSize(width: 540, height: 460),
+        dark: dark, to: "\(out)/window-layout-grid\(suffix).png")
+      model.query = "没有这种布局"
+      try snapshot(
+        WindowLayoutPickerView(model: model), size: NSSize(width: 540, height: 460),
+        dark: dark, to: "\(out)/window-layout-empty\(suffix).png")
+      model.portrait = true
+      model.targetName = "浏览器 · 示例文档（竖屏）"
+      model.query = "六分之一"
+      model.selected = model.results.first
+      try snapshot(
+        WindowLayoutPickerView(model: model), size: NSSize(width: 540, height: 460),
+        dark: dark, to: "\(out)/window-layout-portrait\(suffix).png")
+    }
+  }
+
+  /// 系统翻译三种模式的设置页，使用独立偏好域，屏外检查分段、安装入口和说明的布局。
+  @Test(.enabled(if: directory != nil)) func appleTranslationSettings() throws {
+    guard let out = Self.directory else { return }
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let name = "kitty-apple-snapshot-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    var apple = TranslateService.builtin(.apple)
+    apple.isEnabled = true
+    let store = TranslateServiceStore(services: [apple])
+    for mode in AppleTranslation.Mode.allCases {
+      defaults.set(mode.rawValue, forKey: Prefs.translateAppleMode)
+      for dark in [false, true] {
+        try snapshot(
+          TranslateServiceDetail(store: store, id: apple.id).defaultAppStorage(defaults),
+          size: NSSize(width: 590, height: 620), dark: dark,
+          to: "\(out)/settings-translate-apple-\(mode.rawValue)\(dark ? "-dark" : "").png")
+      }
+    }
+  }
+
   nonisolated private static let directory =
     ProcessInfo.processInfo.environment["KITTY_SNAPSHOT_DIR"]
   /// 只出这些前缀的图；nil = 全出
@@ -648,6 +736,9 @@ struct SnapshotProbeTests {
       // 没 start()：不列键盘、不碰系统的键位
       case .keyRemapping: AnyView(KeyRemappingTab(remapping: KeyRemapping(rulesKey: "unused")))
       case .transcribe: AnyView(EmptyView())
+      case .windowSwitcher: AnyView(WindowSwitcherTab())
+      case .windowLayout: AnyView(WindowLayoutTab(center: hotKeys))
+      case .presentation: AnyView(PresentationTab(canvas: PresentationCanvas(), toggle: {}))
       // 系统的三指手势、触控板在不在按固定的画（图不跟着机器变）
       case .trackpadGestures: AnyView(TrackpadGesturesTab(fixed: .init()))
       case .translate:
@@ -1110,7 +1201,10 @@ struct SnapshotProbeTests {
         ShortcutsSheet(page: page), size: NSSize(width: ShortcutsSheet.width, height: 2400),
         dark: false, to: "\(out)/shortcuts-\(page.rawValue).png")
     }
-    for (name, query) in [("shortcuts-search", "删除"), ("shortcuts-search-empty", "没有这种键")] {
+    for (name, query) in [
+      ("shortcuts-search", "删除"), ("shortcuts-search-empty", "没有这种键"),
+      ("shortcuts-search-pin-file", "拷贝为 PNG 文件"),
+    ] {
       try snapshot(
         ShortcutsSheet(query: query), size: sheetSize, dark: false, to: "\(out)/\(name).png")
     }
@@ -2405,6 +2499,12 @@ struct SnapshotProbeTests {
       let home = model(fresh, off: Home.offCount(enabled: fresh.features, available: all))
       try shot(name, HomeView(model: home), home)
     }
+
+    let small = model(state)
+    try snapshot(
+      HomeView(model: small),
+      size: NSSize(width: Home.width, height: Home.fittedHeight(small.size.height, available: 600)),
+      dark: false, to: "\(out)/home-small-screen.png")
     var busy = LauncherItem.ActionState(
       recordingPaused: true, copyToTranslate: true, pinsHidden: false, recording: .screenRecord)
     busy.features = all
@@ -6767,6 +6867,13 @@ struct SnapshotProbeTests {
       return Form { SyncSection(syncer: syncer) }.formStyle(.grouped).defaultAppStorage(prefs)
     }
     try snapshot(section(), size: size, dark: false, to: "\(out)/sync-off.png")
+    prefs.set(true, forKey: Prefs.syncICloudEnabled)
+    try snapshot(
+      section { $0.status = .syncing }, size: size, dark: false,
+      to: "\(out)/sync-icloud-connecting.png")
+    try snapshot(
+      section { $0.status = .stopped(.failed("iCloud 账户不可用，请在系统设置中登录 Apple 账户并开启 iCloud 云盘")) },
+      size: size, dark: true, to: "\(out)/sync-icloud-unavailable-dark.png")
     prefs.set(
       SyncSection.iCloudDrive.appending(path: "Kitty Tools 同步").path,
       forKey: Prefs.notesSyncFolder)
@@ -6828,6 +6935,7 @@ struct SnapshotProbeTests {
       }
     }
     // 连 WebDAV 服务器（issue #18）：服务器那一行、还有几个没拿下来 / 没传上去、请求太多、密码不对；连接的表单
+    prefs.set(false, forKey: Prefs.syncICloudEnabled)
     prefs.set(
       "https://dav.example.com/dav/Kitty%20Tools%20%E5%90%8C%E6%AD%A5/", forKey: Prefs.syncServer)
     prefs.set("kitty@example.com", forKey: Prefs.syncServerUser)
@@ -6922,6 +7030,32 @@ struct SnapshotProbeTests {
         size: NSSize(width: 460, height: 400), dark: dark,
         to: "\(out)/sync-server-form\(dark ? "-dark" : "").png")
     }
+
+    // 自动加密密钥同步的状态，全部使用模拟钥匙串，避免系统提示或真实账户写入。
+    let secretStates: [(String, SecretSync.Status)] = [
+      ("preparing", .preparing), ("waiting", .waiting), ("ready", .ready),
+      ("failed", .failed("钥匙串访问失败（系统错误码 -34018）")), ("paused", .paused),
+    ]
+    for (state, status) in secretStates {
+      for dark in [false, true] {
+        try snapshot(
+          section { syncer in
+            let secrets = SecretSync(
+              services: TranslateServiceStore(services: [.zhipu]), defaults: prefs,
+              read: { _ in nil }, write: { _, _ in }, readCloudKey: { _ in nil },
+              addCloudKey: { _, _ in })
+            secrets.status = status
+            syncer.secretSync = secrets
+            syncer.status = .idle
+            syncer.lastSync = now
+          }, size: NSSize(width: 640, height: 1200), dark: dark,
+          to: "\(out)/sync-secrets-\(state)\(dark ? "-dark" : "").png")
+      }
+    }
+    prefs.set(false, forKey: Prefs.syncICloudEnabled)
+    try snapshot(
+      section { $0.status = .idle }, size: size, dark: false, to: "\(out)/sync-legacy-folder.png")
+    prefs.set(true, forKey: Prefs.syncICloudEnabled)
     // 从只同步便签的版本升上来：新加的几类没勾、文件夹那一行多一句（第三轮体检 R1）
     prefs.removeObject(forKey: Prefs.syncSkipped)
     try snapshot(
@@ -6951,6 +7085,63 @@ struct SnapshotProbeTests {
   }
 
   /// 程序坞预览（第九族第 2 批）：面板（程序坞在下面 / 左边、窗口多到要滚、没有屏幕录制授权、长标题），浅深各一份；
+  /// 窗口切换器的浅深色、搜索、空结果、读取失败和小屏布局，屏外渲染且不读取真实窗口。
+  @Test(.enabled(if: directory != nil)) func windowSwitcher() throws {
+    let out = try #require(Self.directory)
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let model = WindowSwitcherModel()
+    model.screenRecording = true
+    var windows: [SwitchWindow] = []
+    let states: [DockWindow.State] = [.shown, .shown, .minimized, .hidden, .elsewhere]
+    let names = ["浏览器", "文本编辑", "项目工作区"]
+    for index in 1...18 {
+      let title = index == 2 ? "很长的项目文档标题，检查窗口标题在窄卡片中的截断方式与归属展示" : "项目文档 \(index)"
+      let state: DockWindow.State = index <= states.count ? states[index - 1] : .shown
+      let window = DockWindow(
+        id: CGWindowID(index), title: title, state: state,
+        size: CGSize(width: 1200, height: 800))
+      windows.append(SwitchWindow(window: window, pid: pid_t(index % 3), appName: names[index % 3]))
+    }
+    model.windows = windows
+    model.icons[0] = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+    model.icons[1] = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
+    model.icons[2] = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+    model.selectedID = 2
+    model.manageable = [1, 2, 3, 4]
+    model.closable = [1, 2, 3, 4]
+    for dark in [false, true] {
+      try snapshot(
+        WindowSwitcherView(model: model), size: NSSize(width: 940, height: 570),
+        dark: dark, to: "\(out)/window-switcher-grid\(dark ? "-dark" : "").png")
+    }
+    model.selectedID = 18
+    try snapshot(
+      WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
+      dark: false, to: "\(out)/window-switcher-selected-last.png")
+    model.searching = true
+    model.query = "文本编辑"
+    try snapshot(
+      WindowSwitcherView(model: model), size: NSSize(width: 570, height: 440),
+      dark: false, to: "\(out)/window-switcher-search-small.png")
+    model.query = "不存在的窗口"
+    try snapshot(
+      WindowSwitcherView(model: model), size: NSSize(width: 680, height: 400),
+      dark: false, to: "\(out)/window-switcher-empty.png")
+    model.query = ""
+    model.screenRecording = false
+    model.issue = "2 个 App 的窗口读取失败，列表可能不完整"
+    try snapshot(
+      WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
+      dark: true, to: "\(out)/window-switcher-partial.png")
+    model.loading = true
+    try snapshot(
+      WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
+      dark: false, to: "\(out)/window-switcher-loading.png")
+    try snapshot(
+      WindowSwitcherTab(), size: NSSize(width: 620, height: 480),
+      dark: false, to: "\(out)/window-switcher-settings.png")
+  }
+
   /// 设置 › 程序坞预览（私有接口都在 / 缺几个）。图以 dock-preview- 开头（设置页是 settings-dock-preview-）。悬停的样子
   /// （浅灰底、抬起、✕）是视图自己的状态，屏外摆不出来，看真机
   @Test(.enabled(if: directory != nil)) func dockPreview() throws {
@@ -7561,7 +7752,7 @@ private final class PaperFill: NSView {
 }
 
 /// 截图自检：有标题栏的窗口摆在屏外（系统默认会把它挪回屏幕里）
-private final class OffscreenTitledWindow: NSWindow {
+final class OffscreenTitledWindow: NSWindow {
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
     frameRect
   }

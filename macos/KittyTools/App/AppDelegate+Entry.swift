@@ -56,6 +56,8 @@ extension AppDelegate {
 
   /// 快捷键「打开主界面」、启动器里那一项：开着、是 key 时再按一次 = 收起
   func toggleHome() {
+    builtWindowSwitcher?.hide()
+    builtWindowLayout?.hide()
     if homePanel.isVisible && homePanel.isKeyWindow { return homePanel.dismiss() }
     showHome()
   }
@@ -96,10 +98,12 @@ extension AppDelegate {
           state: menuState, keys: [:], layout: Home.Layout(order: layout.order), commands: commands
         ).isEmpty,
       appearing: appearing)
+    let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
+    let height = Home.fittedHeight(homeModel.size.height, available: screen?.visibleFrame.height ?? 700)
     if appearing {
-      homePanel.setContentSize(homeModel.size)
+      homePanel.setContentSize(CGSize(width: homeModel.size.width, height: height))
     } else {
-      homePanel.setContentHeight(homeModel.size.height, animated: true)
+      homePanel.setContentHeight(height, animated: true)
     }
   }
 
@@ -251,7 +255,32 @@ extension AppDelegate {
     if action != .launchpad, launchpad.isOpen { launchpad.close(animated: false) }
     // 主界面开着时按了别的功能（快捷键）：先收起它（从主界面点的，它已经收了）
     if action != .home { builtHomePanel?.hide() }
+    let switching = [
+      .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,
+    ]
+    .contains(action)
+    if !switching { builtWindowSwitcher?.hide() }
+    if action != .windowLayoutPicker { builtWindowLayout?.hide() }
+    if action != .presentation { builtPresentation?.stop() }
     switch action {
+    case .windowLayout(let layout):
+      windowLayout.run(layout, cycle: byKey ? hotKeys.layoutCycle(for: layout) : [])
+    case .windowLayoutPicker: windowLayout.showPicker()
+    case .presentation: presentation.toggle()
+    case .quickScreenshot(let action): quickScreenshot(action)
+    case .imageEditFile: editExternalImage(fromClipboard: false)
+    case .imageEditClipboard: editExternalImage(fromClipboard: true)
+    case .imageCompose:
+      compositionWindow().showFiles()
+    case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
+      if builtWindowSwitcher?.isOpen != true {
+        builtClipboardPanel?.hide()
+        builtLauncherPanel?.hide()
+        statusPicker.panel?.hide()
+        noteCapture?.panel.hide()
+        builtTranslatePanel?.hideUnlessPinned()
+      }
+      windowSwitcher.show(action, byKey: byKey)
     case .clipboard: toggleClipboard()
     case .snippets: toggleSnippets()
     case .launcher: toggleLauncher()
@@ -528,6 +557,9 @@ extension AppDelegate {
 
   /// 三块浮层、选状态的面板、快速记一条、主界面都收起，固定着的也收（打开设置、打开全部便签、进入状态屏）
   func hidePanels() {
+    builtWindowSwitcher?.hide()
+    builtWindowLayout?.hide()
+    builtPresentation?.stop()
     launchpad.close(animated: false)
     builtHomePanel?.hide()
     builtClipboardPanel?.hide()

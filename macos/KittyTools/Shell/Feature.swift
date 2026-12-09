@@ -27,11 +27,11 @@ nonisolated enum Feature: String, CaseIterable {
   // 启动台、程序坞预览一组）。rawValue 是偏好键，不能改
   // 片段（2026-12-05）紧跟在剪贴板后面：同一组「文字与搜索」，侧栏、快捷键页里挨着
   case clipboard, snippets, launcher, translate, screenshot, record, notes, reminders, statusScreen
-  case launchpad, dockPreview, finderMenu
+  case launchpad, dockPreview, windowSwitcher, windowLayout, finderMenu
   // 2026-11-13 起便签之后这几个都是插件（isPlugin），保持唤醒、睡眠关蓝牙、平滑滚动（2026-11-17）、触控板手势（2026-11-28）新加在
   // 刘海岛前面（刘海岛那一节一直排在菜单栏、快捷键页最后）
   case keepAwake, bluetoothSnooze, smoothScroll, appShortcuts, keyRemapping, trackpadGestures,
-    transcribe, island
+    transcribe, island, presentation
 
   /// 同名的设置页（名字、符号、家族色从它取）
   @MainActor var page: SettingsPage { SettingsPage(rawValue: rawValue) ?? .general }
@@ -56,6 +56,8 @@ nonisolated enum Feature: String, CaseIterable {
     case .statusScreen: "盖住屏幕、拦住键盘鼠标的告示"
     case .reminders: "到点提醒你：一次、每天、每周或每隔一阵"
     case .dockPreview: "鼠标停在程序坞的 App 图标上，看它所有窗口的缩略图"
+    case .windowSwitcher: "用键盘切换所有 App 的窗口，搜索、关闭或最小化窗口"
+    case .windowLayout: "分屏布局、拖拽吸附、跨屏移动和多窗口平铺"
     case .finderMenu: "在访达里右键：新建文件、拷贝路径、移动复制、压缩解压"
     case .keepAwake: "不让电脑睡、不让屏幕熄：手动开一段，或按时段自动开"
     case .bluetoothSnooze: "合上盖子睡着时关掉蓝牙，醒来再打开：放进包里不会被蓝牙键鼠弄醒"
@@ -65,14 +67,15 @@ nonisolated enum Feature: String, CaseIterable {
     case .transcribe: "录音、录屏和音视频文件转成文字，能导出字幕"
     case .trackpadGestures: "三到五根手指轻点、双击、长按，单指点四个角，打开 Kitty 的功能和启动器命令"
     case .island: "点刘海叫出快捷动作，录屏计时、提醒倒数、正在播放挂在刘海两边、点开是卡片"
+    case .presentation: "在桌面画箭头、圈重点、使用激光笔和白板讲解"
     }
   }
 
   /// 插件（2026-11-12 起新的大模块；2026-11-13 起除了核心五个都是，2026-12-05 片段成了第六个核心功能）
   static let plugins: Set<Feature> = [
-    .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .finderMenu, .keepAwake,
+    .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout, .finderMenu, .keepAwake,
     .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .transcribe,
-    .island,
+    .island, .presentation,
   ]
   var isPlugin: Bool { Self.plugins.contains(self) }
 
@@ -115,11 +118,15 @@ nonisolated enum Feature: String, CaseIterable {
         "subtitles", "captions", "speech to text",
       ]
     case .island: ["刘海岛", "刘海", "灵动岛", "island", "notch", "dynamic island"]
+    case .windowSwitcher: ["窗口切换", "切换窗口", "window switcher", "alt tab"]
+    case .windowLayout: ["窗口管理", "窗口布局", "分屏", "window layout", "tiling"]
+    case .presentation: ["演示", "画布", "白板", "讲解", "presentation", "whiteboard"]
     default: []
     }
   }
 
   /// 没存过时开不开。程序坞预览默认关（拍板 A3：改的是系统程序坞的行为、还要屏幕录制授权，由用户自己打开）；
+  /// 窗口切换默认关，按需启用后才注册快捷键和观察焦点。
   /// 访达右键也默认关（2026-11-08 拍板 D2：改的是访达的菜单，还要去系统设置里打开扩展，默认开着也不生效）。
   /// 全 App 只有这一套：新装插件都不添加不是靠改它，是第一次启动时把开关明写进偏好（seedNewInstall）——导出、同步里「没有这一项
   /// = 默认值」，各台默认值不一样的话，导入老电脑的文件、加入同步时没动过的开关会被悄悄换成这台的默认
@@ -128,7 +135,7 @@ nonisolated enum Feature: String, CaseIterable {
   /// 点刘海，升级上来照旧能用。新装照样一个插件都没添加：seedNewInstall 把核心以外的都明写成关
   var defaultOn: Bool {
     ![
-      .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
+      .windowSwitcher, .windowLayout, .presentation, .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
       .keyRemapping, .trackpadGestures, .transcribe,
     ]
     .contains(self)

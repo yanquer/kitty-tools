@@ -222,6 +222,8 @@ extension AppDelegate {
       case .submenu(let title, let actions, let extras):
         // 父项的符号、颜色用这一节的第一项（同快捷键页那一节的色块）
         guard let first = actions.first else { continue }
+        if first == .windowLayoutPicker { addWindowLayoutMenu(to: menu); continue }
+        if case .quickScreenshot = first { addQuickScreenshotMenu(to: menu); continue }
         let item = menu.addAction("\(title)", symbol: first.symbol, color: NSColor(first.color)) {}
         let submenu = NSMenu()
         for action in actions { addAction(action, to: submenu) }
@@ -305,5 +307,51 @@ extension AppDelegate {
         blocked ? "「\(name)」里恢复了快捷键" : "「\(name)」里不再响应快捷键",
         detail: blocked ? nil : "按键交给它；设置 › 快捷键 里可以改", symbol: "keyboard")
     }
+  }
+
+  func addQuickScreenshotMenu(to menu: NSMenu) {
+    let item = menu.addAction("快捷截图", symbol: "camera", color: NSColor(Style.Family.screenshot)) {}
+    let submenu = NSMenu()
+    for action in QuickScreenshot.Action.allCases {
+      let global = HotKeyAction.quickScreenshot(action)
+      let key = hotKeys.bindings[global]
+      submenu.addAction(
+        "\(action.title)", symbol: global.symbol, color: NSColor(global.color),
+        key: key?.menuKeyEquivalent ?? "", modifiers: key?.modifierFlags ?? []
+      ) { [unowned self] in run(global) }
+    }
+    item.submenu = submenu
+  }
+
+  func addWindowLayoutMenu(to menu: NSMenu) {
+    let parent = menu.addAction(
+      "窗口管理", symbol: "rectangle.split.2x2", color: NSColor(Style.Family.dockPreview)
+    ) {}
+    let submenu = NSMenu()
+    submenu.addAction(
+      "选择布局…", symbol: "rectangle.split.2x2", color: NSColor(Style.Family.dockPreview)
+    ) { [unowned self] in run(.windowLayoutPicker) }
+    for group in ["分屏布局", "尺寸与位置", "显示器", "多个窗口", "细分网格"] {
+      let heading = submenu.addAction(
+        "\(group)", symbol: "square.grid.2x2", color: NSColor(Style.Family.dockPreview)
+      ) {}
+      let actions = NSMenu()
+      for action in WindowLayoutAction.allCases where action.group == group {
+        let global = HotKeyAction.windowLayout(action)
+        let key = hotKeys.bindings[global]
+        actions.addAction(
+          "\(action.displayTitle)", symbol: "rectangle", color: NSColor(Style.Family.dockPreview),
+          key: key?.menuKeyEquivalent ?? "", modifiers: key?.modifierFlags ?? []
+        ) {
+          [unowned self] in run(global)
+        }
+      }
+      heading.submenu = actions
+    }
+    submenu.addItem(.separator())
+    submenu.addAction("窗口管理设置…", symbol: "gearshape", color: NSColor(Style.Family.dockPreview)) {
+      [unowned self] in showSettings(page: .windowLayout)
+    }
+    parent.submenu = submenu
   }
 }

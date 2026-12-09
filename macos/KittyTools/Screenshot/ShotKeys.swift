@@ -11,7 +11,7 @@ import Carbon.HIToolbox
 
 enum ShotKey: String, CaseIterable {
   case rectangle, ellipse, arrow, line, pen, highlighter, text, counter, mosaic, spotlight
-  case copy, save, saveAs, pin, recognize, scroll, record, undo, redo, lastRegion, pickColor
+  case copy, save, saveAs, pin, recognize, scroll, record, undo, redo, lastRegion, pickColor, inspect, erase
   /// 标注遮罩（长截图、截图历史的改标注）里的裁剪（第四轮体检 X17，默认 X，Windows 同一个键）
   case crop
   /// 截图框选时藏起 / 叫回工具栏、样式托盘和尺寸胶囊（issue #65，默认 H）。只在截图框选里有，标注遮罩、录屏不管它
@@ -57,6 +57,8 @@ enum ShotKey: String, CaseIterable {
     case .pickColor: String(localized: "复制放大镜里的色值")
     case .crop: String(localized: "裁剪")
     case .hideBars: String(localized: "隐藏 / 显示工具栏")
+    case .erase: String(localized: "对象橡皮擦")
+    case .inspect: String(localized: "查看识字结果")
     default: ""
     }
   }
@@ -65,11 +67,13 @@ enum ShotKey: String, CaseIterable {
   var symbol: String {
     if let tool { return tool.symbol }
     return switch self {
+    case .erase: "eraser"
     case .copy: "checkmark"
     case .save: "square.and.arrow.down"
     case .saveAs: "square.and.arrow.down.on.square"
     case .pin: "pin"
     case .recognize: "text.viewfinder"
+    case .inspect: "text.magnifyingglass"
     case .scroll: "rectangle.expand.vertical"
     case .record: "record.circle"
     case .undo: "arrow.uturn.backward"
@@ -88,11 +92,13 @@ enum ShotKey: String, CaseIterable {
     if let tool { return HotKey(keyCode: digits[tool.rawValue - 1], modifiers: 0) }
     let (code, modifiers) =
       switch self {
+      case .erase: (kVK_ANSI_E, 0)
       case .copy: (kVK_ANSI_C, cmdKey)
       case .save: (kVK_ANSI_S, cmdKey)
       case .saveAs: (kVK_ANSI_S, cmdKey | shiftKey)
       case .pin: (kVK_ANSI_T, 0)
       case .recognize: (kVK_ANSI_O, 0)
+      case .inspect: (kVK_ANSI_O, shiftKey)
       case .scroll: (kVK_ANSI_S, 0)
       case .record: (kVK_ANSI_R, 0)
       case .undo: (kVK_ANSI_Z, cmdKey)

@@ -12,6 +12,23 @@ extension SelectionView {
   ]
 
   override func keyDown(with event: NSEvent) {
+    if Int(event.keyCode) == kVK_Escape, case .marquee(_, let before)? = drag {
+      drag = nil
+      marquee = nil
+      selectAnnotations(before)
+      return
+    }
+    if Int(event.keyCode) == kVK_Escape, let before = eraseBefore {
+      annotations = before
+      eraseBefore = nil
+      erasePoint = nil
+      return
+    }
+    if Int(event.keyCode) == kVK_Escape, erasing {
+      chooseEraser()
+      return
+    }
+    session.colorShiftArmed = false
     if let key = rebinding { return rebind(key, with: event) }
     let code = Int(event.keyCode)
     if code == kVK_Escape { return escape() }
@@ -67,6 +84,12 @@ extension SelectionView {
     case .lastRegion:
       if !session.selectLastRegion() { refuseWipe(String(localized: "有标注时不跳到别的屏")) }
       return true
+    case .erase:
+      if annotates, isAdjusting { chooseEraser() }
+      return true
+    case .inspect:
+      if annotates, isAdjusting { output(.inspect) }
+      return true
     case .pickColor:
       // 吸管取色时 C 也是取色（放大镜的信息卡上亮着 C），不能结束截图把选区和标注丢掉
       if pickingColor {
@@ -74,7 +97,7 @@ extension SelectionView {
         return true
       }
       // 设置里不显示色值时不取：看不见要拷的是什么，误按一下这次截图就结束了（录屏没有色值卡，照旧按设置）
-      if showsMagnifier, loupeStyle == .full, let sampled { session.finish(.color(sampled.hex)) }
+      if showsMagnifier, showsColorCard, let sampledColor { session.finish(.color(sampledColor)) }
       return true
     case .record where !Feature.record.isOn:
       return false
@@ -105,12 +128,14 @@ extension SelectionView {
 
   /// 修饰键按下 / 松开：⌘ 十字准线跟着出现 / 消失；框选、拖边、画 / 拖标注途中按上次的鼠标位置重算（⇧ ⌥ ⌃ 立刻生效）
   override func flagsChanged(with event: NSEvent) {
+    updateColorFormat(with: event)
     modifiers = event.modifierFlags
     if let dragPoint {
       switch drag {
       case .draw(_, let last, _)?: extend(to: last)
       case .resize(let handle, let original)?: resize(handle, from: original, to: dragPoint)
-      case .annotate?, .moveAnnotation?, .resizeAnnotation?: dragAnnotation(to: dragPoint)
+      case .annotate?, .moveAnnotation?, .resizeAnnotation?, .groupMove?, .marquee?:
+        dragAnnotation(to: dragPoint)
       default: break
       }
     }
@@ -118,6 +143,7 @@ extension SelectionView {
   }
 
   override func keyUp(with event: NSEvent) {
+    session.colorShiftArmed = false
     if Int(event.keyCode) == kVK_Space { isSpaceDown = false } else { super.keyUp(with: event) }
   }
 
@@ -173,6 +199,13 @@ extension SelectionView {
     }
     // 出图 / 撤销这些（ShotKeys，默认 ⌘C ⌘S ⇧⌘S ⌘Z ⇧⌘Z，能改）；⌘D 复制标注固定
     if let key = ShotKey.matching(event), perform(key) { return true }
+    if annotates, let action = AnnotationClipboard.Action.matching(event) {
+      if !event.isARepeat {
+        hudMenu?.dismiss()
+        useAnnotationClipboard(action)
+      }
+      return true
+    }
     guard annotates, key == kVK_ANSI_D, flags == .command, selectedAnnotation != nil
     else { return super.performKeyEquivalent(with: event) }
     duplicateSelected()
@@ -189,13 +222,32 @@ extension SelectionView {
   /// 方向键：选中了标注就挪标注（每下记一步撤销），否则微调选区
   private func nudge(_ dx: CGFloat, _ dy: CGFloat) {
     guard isAdjusting, !isDraggingAnnotation, let selection else { return }
-    if let id = selectedAnnotation, let index = annotations.firstIndex(where: { $0.id == id }) {
-      var next = annotations
-      next[index] = next[index].offset(by: CGSize(width: dx, height: dy))
-      return commit(next)
+    let ids = Set(selectedItems.map(\.id))
+    if !ids.isEmpty {
+      return commit(
+        annotations.map { ids.contains($0.id) ? $0.offset(by: CGSize(width: dx, height: dy)) : $0 })
     }
     self.selection = RegionSelector.moved(
       selection, by: CGSize(width: dx, height: dy), within: bounds)
     refreshCursor()
+  }
+
+  func updateColorFormat(with event: NSEvent) {
+    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift, .function])
+    guard [kVK_Shift, kVK_RightShift].contains(Int(event.keyCode)) else {
+      session.colorShiftArmed = false
+      return
+    }
+    if flags == .shift {
+      session.colorShiftArmed = adjusts && showsMagnifier && drag == nil
+      return
+    }
+    let switches =
+      session.colorShiftArmed && flags.isEmpty && adjusts && showsMagnifier && drag == nil
+    session.colorShiftArmed = false
+    guard switches else { return }
+    session.colorUsesRGB.toggle()
+    refreshPointer()
+    announce(session.colorUsesRGB ? "颜色格式 RGB" : "颜色格式 HEX")
   }
 }

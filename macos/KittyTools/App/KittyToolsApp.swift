@@ -39,10 +39,10 @@ enum Main {
       // 升级上来的保持中文（拍板 D2b）：要在第一次取字之前做，当次启动就生效。单测宿主不碰（不写用户的偏好）
       if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
         InterfaceLanguage.keptChinese = InterfaceLanguage.keepChineseOnUpgrade()
+        // macOS 26 默认程序坞图标常驻，单测宿主维持 LSUIElement。
+        if NSApplication.keepsDockIcon { NSApplication.shared.setActivationPolicy(.regular) }
       }
       InterfaceLanguage.storedAtLaunch = InterfaceLanguage.stored
-      // macOS 26 默认程序坞图标常驻：进 SwiftUI 之前就设成 .regular（见 NSApplication.keepsDockIcon）
-      if NSApplication.keepsDockIcon { NSApplication.shared.setActivationPolicy(.regular) }
       KittyToolsApp.main()
     }
   }

@@ -11,9 +11,14 @@ extension SelectionView {
     toolbar.onRightClick = { [unowned self] item in offerRebind(item) }
     toolbar.onClick = { [unowned self] item in
       finishSizeEditing(commit: true)  // 输入着尺寸点了栏：先按输入的改选区再出图
-      if item != .saveMenu { hudMenu?.dismiss() }
+      if item != .saveMenu && item != .annotationClipboard { hudMenu?.dismiss() }
       switch item {
       case .tool(let tool): choose(tool)
+      case .erase: chooseEraser()
+      case .caption: editCaption()
+      case .watermark: addWatermark()
+      case .transform: break
+      case .annotationClipboard: toggleAnnotationClipboardMenu()
       case .undo: undo()
       case .redo: redo()
       case .output(let action): output(action)
@@ -42,6 +47,9 @@ extension SelectionView {
     styleBar.onOption = { [unowned self] option in restyle { $0.option = option } }
     styleBar.onFontStep = { [unowned self] step in restyle { $0 = $0.stepped(step, for: .text) } }
     styleBar.onFontMenu = { [unowned self] button in toggleFontMenu(from: button) }
+    styleBar.onWatermarkMenu = { [unowned self] button, angle in
+      toggleWatermarkMenu(from: button, angle: angle)
+    }
     styleBar.onNumber = { [unowned self] delta in renumberSelected(by: delta) }
     styleBar.onAutoRedact = { [unowned self] in autoRedact() }
     // ponytail: macOS 26 上工具栏（两段已在同一个玻璃容器里）、样式托盘、HUD 菜单、尺寸胶囊是各自独立的玻璃兄弟视图，
@@ -99,8 +107,11 @@ extension SelectionView {
       return
     }
     // 输入文字时重做钮灰掉：点它会先收下文字（记一步、清空重做），什么也重做不了（⇧⌘Z 归输入框自己）
+    toolbar.setEraserSelected(erasing)
     toolbar.update(
-      tool: tool, canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty && editor == nil)
+      tool: tool, canUndo: !undoStack.isEmpty, canRedo: !redoStack.isEmpty && editor == nil,
+      canCaption: canEditCaption)
+    toolbar.fit(to: bounds.width - 20)
     // 拖过就按拖到的地方（issue #65），否则贴着选区
     let (origin, edge, anchorX) =
       toolbarOrigin.map {
@@ -111,9 +122,19 @@ extension SelectionView {
     let moved = toolbar.frame.origin != origin
     if moved { toolbar.setFrameOrigin(origin) }
     toolbar.grow(true, from: edge, anchorX: anchorX)
-    let owner: Annotation.Tool? = editor != nil ? .text : selected?.tool ?? tool
+    let owner: Annotation.Tool?
+    if editor != nil {
+      owner = .text
+    } else if selectionMix.mixedTools {
+      owner = selectedItems.contains { $0.tool.hasColor } ? .rectangle : nil
+    } else {
+      owner = selected?.tool ?? tool
+    }
     guard let owner else { return styleBar.setShown(false) }
-    styleBar.update(tool: owner, style: shownStyle, number: selectedCounterNumber)
+    styleBar.update(
+      tool: owner, style: shownStyle, number: selectedCounterNumber,
+      selection: editor == nil ? selectionMix : .init(),
+      watermark: selectedItems.count == 1 ? selected?.watermark : nil)
     let button = toolbar.toolButtonFrame(owner).offsetBy(dx: origin.x, dy: origin.y)
     let size = styleBar.preferredSize
     // 托盘跟着栏横向夹：栏在选区里（上下都放不下）就夹在选区里、离四边 8 pt，不压能拖的边；栏在选区旁边就夹在那一侧，
@@ -456,7 +477,7 @@ extension SelectionView {
   }
 
   /// 开着的正是这个菜单就收起（再点一下同一个按钮）；开着的是另一个时不收，由 present 换成新的（一下就开，不用点两次）
-  private func closesMenu(_ label: String) -> Bool {
+  func closesMenu(_ label: String) -> Bool {
     guard let hudMenu, hudMenu.accessibilityLabel() == label else { return false }
     hudMenu.dismiss()
     return true
@@ -537,6 +558,7 @@ extension SelectionView {
   /// Esc 依次：HUD 菜单 → 译文卡片 → 尺寸输入 → 输入中的文字 → 选中的标注 → 工具 → 取消截图（免得一下把画好的标注全丢了；
   /// 画过标注时最后这一下也要按两次，cancel）
   func escape() {
+    if codes?.dismissCard() == true { return }
     if let hudMenu {
       hudMenu.dismiss()
     } else if pickingColor {
@@ -576,7 +598,7 @@ extension SelectionView {
   }
 
   /// 同时最多开一个 HUD 菜单
-  private func present(_ next: HUDMenu, anchor: CGRect) {
+  func present(_ next: HUDMenu, anchor: CGRect) {
     hudMenu?.dismiss()
     hudMenu = next
     next.onDismiss = { [weak self, weak next] in

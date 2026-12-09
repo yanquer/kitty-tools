@@ -202,12 +202,12 @@ struct SelectionInteractionTests {
     }
 
     /// 按下 / 松开修饰键（拖动中也行）
-    func modifiers(_ flags: NSEvent.ModifierFlags) {
+    func modifiers(_ flags: NSEvent.ModifierFlags, keyCode: Int = kVK_Shift) {
       view.flagsChanged(
         with: NSEvent.keyEvent(
           with: .flagsChanged, location: .zero, modifierFlags: flags, timestamp: 0,
           windowNumber: window.windowNumber, context: nil, characters: "",
-          charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56)!)
+          charactersIgnoringModifiers: "", isARepeat: false, keyCode: UInt16(keyCode))!)
     }
 
     func rightClick(_ point: CGPoint) {

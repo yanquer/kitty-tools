@@ -259,6 +259,7 @@ struct ScreenshotTests {
         13, "SelectionOverlay",
         level: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)),
       window(14, "ScrollCapturePanel"),  // 长截图面板（浮动层级，只能按类名认）
+      window(17, "ScrollPixelPreviewPanel"),
       window(15, "NSMenuWindowManagerWindow", level: .popUpMenu),  // 正在淡出的菜单
       window(16, "NSToolTipPanel", level: .normal),
       window(18, "NSPanel", level: .screenSaver),
@@ -300,6 +301,7 @@ struct ScreenshotTests {
         12, "SelectionOverlay",
         level: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)),
       window(13, "ScrollCapturePanel"),
+      window(19, "ScrollPixelPreviewPanel"),
       window(14, "NSMenuWindowManagerWindow", level: .popUpMenu),
       window(15, "NSToolTipPanel", level: .normal),
       window(16, "_NSPopoverWindow"),
@@ -433,8 +435,10 @@ struct ScreenshotTests {
       context.fill(CGRect(x: 0, y: 10, width: 20, height: 10))
     }
     #expect(SelectionView.sample(image, x: 10, y: 15, size: 15)?.hex == "#3478F6")
+    #expect(SelectionView.sample(image, x: 10, y: 15, size: 15)?.rgb == "rgb(52, 120, 246)")
     let corner = try #require(SelectionView.sample(image, x: 0, y: 2, size: 15))
     #expect(corner.hex == "#FF0000")
+    #expect(corner.rgb == "rgb(255, 0, 0)")
     #expect(corner.image.width == 15 && corner.image.height == 15)
     // 放大的图也是正的：顶上 5 行、左边 7 列在图外（黑），其余是红
     let pixels = try #require(corner.image.dataProvider?.data as Data?)
@@ -512,18 +516,37 @@ struct ScreenshotTests {
     item.setDataProvider(offer, forTypes: [.fileURL])
     pasteboard.clearContents()
     pasteboard.writeObjects([item])
+    let stamp = pasteboard.changeCount
     #expect(!FileManager.default.fileExists(atPath: named.path))
     #expect(pasteboard.string(forType: .fileURL) == named.absoluteString)
     let written = try Data(contentsOf: named)
     let source = try #require(CGImageSourceCreateWithData(written as CFData, nil))
     #expect(CGImageSourceGetType(source) as String? == UTType.png.identifier)
+    let decoded = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    #expect(decoded.width == image.width && decoded.height == image.height)
     #expect(await offer.fulfill(Data([1, 2, 3])))  // 已经写好：不再写
-    #expect(try Data(contentsOf: named) == written)
+    #expect(await offer.fulfill(nil))  // 接收方已拿到文件，后台编码失败也不影响已经交付的结果
+    #expect(pasteboard.changeCount == stamp)
+    #expect(try Data(contentsOf: offer.url) == written)
     // 后台先编好：写的就是这一份
-    let png = Data([0x89, 0x50, 0x4E, 0x47])
+    let png = written
     let early = ScreenshotOutput.FileOffer(url: fresh, source: .png(png), format: .init())
     #expect(await early.fulfill(png))
     #expect(try Data(contentsOf: fresh) == png)
+
+    // 把已有文件当成上级目录，验证强制文件动作最终失败后，迟到的读取也拿不到旧承诺。
+    let blockedURL = ScreenshotOutput.copyFileURL(name: "blocked.png")
+    let blockedParent = blockedURL.deletingLastPathComponent()
+    defer { try? FileManager.default.removeItem(at: blockedParent) }
+    try written.write(to: blockedParent)
+    let blocked = ScreenshotOutput.FileOffer(url: blockedURL, source: .png(written), fileOnly: true)
+    #expect(Paster.write(promising: blocked, to: pasteboard))
+    let blockedStamp = pasteboard.changeCount
+    #expect(!(await blocked.fulfill(written)))
+    try FileManager.default.removeItem(at: blockedParent)
+    #expect(pasteboard.string(forType: .fileURL) == nil)
+    #expect(!(await blocked.fulfill(written)))
+    #expect(pasteboard.changeCount == blockedStamp)
 
     let now = Date(timeIntervalSinceReferenceDate: 800_000_000)
     let old = URL(filePath: "/tmp/old")

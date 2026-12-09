@@ -124,6 +124,12 @@ struct ScreenshotTab: View {
           .onChange(of: copyAs) { WhatsNew.touch(section: "截图拷贝为", of: .screenshot) }
           .settingsAnchor(.screenshotCopyAs)
           SettingRow(
+            title: "图片处理与快捷截图",
+            info: "从菜单栏、主界面或启动器标注图片、拼图与导出 PDF，也可直接复制或存储窗口、屏幕和上次区域。"
+          ) {
+            ShortcutsButton()
+          }
+          SettingRow(
             title: "截图圆角", subtitle: "框选的框和截出来的图都是这个圆角",
             info:
               "拖到最左是直角。截出来的图四角透明（PNG），粘进不认透明的程序时四角可能是黑的或白的。单击整扇窗口截下、开着「窗口截图带阴影」时按窗口自己的圆角；录屏、长截图是直角。",

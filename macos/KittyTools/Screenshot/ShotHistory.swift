@@ -15,6 +15,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import OSLog
 import UniformTypeIdentifiers
 
 /// 历史里一条的那几样操作（AppDelegate 接到截图那条路上：拷贝、快速保存、另存为、钉到屏幕、识字并拷贝、改标注）。
@@ -25,6 +26,10 @@ import UniformTypeIdentifiers
   var saveAs: @MainActor (ShotHistory.Item) -> Void = { _ in }
   var pin: @MainActor (ShotHistory.Item) -> Void = { _ in }
   var recognize: @MainActor (ShotHistory.Item) -> Void = { _ in }
+  /// 查看识字结果，历史、晾衣绳共用同一入口。
+  var inspect: @MainActor (ShotHistory.Item) -> Void = { _ in }
+  /// 多张截图合成 PNG 或逐页导出 PDF。
+  var compose: @MainActor ([ShotHistory.Item]) -> Void = { _ in }
   var edit: @MainActor (ShotHistory.Item) -> Void = { _ in }
   /// 录屏转成 GIF / 压缩（第四轮体检 U1：原来只有角落的视频卡上有，卡片滑走就找不到了；VideoJob.available 给哪几件）
   var convert: @MainActor (ShotHistory.Item, VideoJob) -> Void = { _, _ in }
@@ -86,6 +91,10 @@ import UniformTypeIdentifiers
     var bytes: Int = 0
     /// 透明圆角带阴影的窗口截图（第五轮体检 N1）：再钉出来时不套圆角和描边、圆钮放在窗口里；裁过就不算了
     var isWindow = false
+    /// 本机标签跟着历史编号和清理策略，与文件路径无关。
+    var tags: [String] = []
+
+    var supportsQuickPreview: Bool { filePath == nil && (kind == .shot || kind == .scroll) }
   }
 
   /// 新的在前
@@ -122,13 +131,14 @@ import UniformTypeIdentifiers
         annotations TEXT, -- [Annotation] 的 JSON（拍板 A1）
         pinned_at REAL, bytes INTEGER NOT NULL DEFAULT 0,
         frame TEXT, -- 当初框的那一块（NSStringFromRect），钉回原位用
-        window INTEGER) -- 1 = 透明圆角带阴影的窗口截图（第五轮体检 N1）
+        window INTEGER, tags TEXT) -- 1 = 透明圆角带阴影的窗口截图（第五轮体检 N1）
       """)
     // 旧库补列（幂等，每次启动都跑；旧版本读写都写明列名，碰不到新加的列）
     let columns = try db.query("PRAGMA table_info(shots)", row: { $0.text(1) })
     if !columns.contains("frame") {
       try db.execute("ALTER TABLE shots ADD COLUMN frame TEXT")
     }
+    if !columns.contains("tags") { try db.execute("ALTER TABLE shots ADD COLUMN tags TEXT") }
     if !columns.contains("window") {
       try db.execute("ALTER TABLE shots ADD COLUMN window INTEGER")
     }
@@ -354,6 +364,70 @@ import UniformTypeIdentifiers
       [now.timeIntervalSinceReferenceDate, id.uuidString])
   }
 
+  /// 对稳定记录编号做同一组增删，全部写成功后才更新历史窗口与缓存版本。
+  @discardableResult func applyTags(to ids: [UUID], adding: [String], removing: [String]) throws
+    -> Int
+  {
+    let operation = UUID().uuidString
+    let target = Set(ids)
+    let began = ContinuousClock.now
+    Log.storage.notice("截图标签更新开始 operation=\(operation, privacy: .public) count=\(target.count)")
+    do {
+      let additions = ShotTags.unique(try adding.map(ShotTags.name))
+      let removals = Set(try removing.map { ShotTags.key(try ShotTags.name($0)) })
+        .subtracting(additions.map(ShotTags.key))
+      var updates: [(index: Int, value: TagUpdate)] = []
+      for id in target {
+        guard let index = positions[id] else { throw ShotTags.Failure.missingItems }
+        let before = items[index].tags
+        let after = try ShotTags.applying(to: before, adding: additions, removing: removals)
+        if after != before { updates.append((index, TagUpdate(id: id.uuidString, tags: after))) }
+      }
+      if !updates.isEmpty {
+        try storeTagUpdates(updates.map(\.value))
+        var changed = items
+        for update in updates { changed[update.index].tags = update.value.tags }
+        items = changed
+      }
+      Log.storage.notice(
+        "截图标签更新完成 operation=\(operation, privacy: .public) changed=\(updates.count) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
+      )
+      return updates.count
+    } catch {
+      let cause = String(String(reflecting: error).prefix(400))
+      Log.storage.error(
+        "截图标签更新未完成 operation=\(operation, privacy: .public) count=\(target.count) cause=\(cause, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
+      )
+      throw error
+    }
+  }
+
+  /// 用一个有界批次传入编号和标签，在同一个事务中验证全部更新结果。
+  private func storeTagUpdates(_ updates: [TagUpdate]) throws {
+    try db.transaction {
+      for start in stride(from: 0, to: updates.count, by: 256) {
+        let batch = updates[start..<min(start + 256, updates.count)]
+        let data = try JSONEncoder().encode(Array(batch))
+        let updated = try db.query(
+          """
+          UPDATE shots SET tags = json_extract(batch.value, '$.tags')
+          FROM json_each(?) AS batch WHERE shots.id = json_extract(batch.value, '$.id')
+          RETURNING id
+          """, [String(decoding: data, as: UTF8.self)]
+        ) { $0.text(0) }
+        guard Set(updated.compactMap { $0 }) == Set(batch.map(\.id)) else {
+          throw ShotTags.Failure.missingItems
+        }
+      }
+    }
+  }
+
+  /// 一条待提交的标签修改，只持有标签和稳定编号。
+  private struct TagUpdate: Encodable {
+    let id: String
+    let tags: [String]
+  }
+
   // MARK: 拖出去
 
   /// 拖出去的那一份（历史窗口用它；晾衣绳先 await 它把截图那份备好，拖的那一下用 dragFileNow）。
@@ -535,6 +609,70 @@ import UniformTypeIdentifiers
     return Self.compose(original, annotations: item.annotations, scale: item.scale)
   }
 
+  /// 预览按图像版本识别结果，编辑包括已写入原图的打码，即使标注数组最后又相同。
+  func previewVersion(for id: UUID) -> Int? {
+    _ = revision
+    guard item(id)?.supportsQuickPreview == true else { return nil }
+    return versions[id] ?? 0
+  }
+
+  /// 预览明确区分原图读取、像素限制与标注合成失败。
+  nonisolated enum PreviewFailure: LocalizedError {
+    case changed, unreadable, pixelLimit, composition
+
+    var errorDescription: String? {
+      switch self {
+      case .changed: "截图已变化，请重新预览。"
+      case .unreadable: "无法读取截图像素。"
+      case .pixelLimit: "截图像素超过预览上限。"
+      case .composition: "无法生成包含标注的成品。"
+      }
+    }
+  }
+
+  /// 只读一张原图。读盘和解码留在后台，实际合成前由预览确认仍要显示这一张。
+  func quickPreviewOriginal(for id: UUID) async throws -> CGImage {
+    try await Self.decodePreview(url(for: id))
+  }
+
+  /// 用当前版本严格合成。带标注时，失败不能返回可能包含未打码内容的原图。
+  func composeQuickPreview(_ original: CGImage, id: UUID, expectedVersion: Int) throws -> CGImage {
+    guard previewVersion(for: id) == expectedVersion, let item = item(id) else {
+      throw PreviewFailure.changed
+    }
+    guard !item.annotations.isEmpty else { return original }
+    let size = CGSize(width: original.width, height: original.height)
+    guard item.scale.isFinite, item.scale > 0,
+      let image = Annotation.render(
+        item.annotations, over: original,
+        pixelRect: CGRect(origin: .zero, size: size),
+        viewSize: CGSize(width: size.width / item.scale, height: size.height / item.scale))
+    else { throw PreviewFailure.composition }
+    return image
+  }
+
+  /// 保留本机文件的读错误，验证元信息后才解码有界的单张图。
+  @concurrent nonisolated private static func decodePreview(_ url: URL) async throws -> CGImage {
+    let fileSize = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+    guard fileSize <= ImageStore.maxPixels * 5 else { throw PreviewFailure.pixelLimit }
+    let bytes = try Data(contentsOf: url, options: .mappedIfSafe)
+    guard bytes.count <= ImageStore.maxPixels * 5 else { throw PreviewFailure.pixelLimit }
+    guard let input = CGImageSourceCreateWithData(bytes as CFData, nil),
+      CGImageSourceGetCount(input) == 1, CGImageSourceGetStatus(input) == .statusComplete,
+      let props = CGImageSourceCopyPropertiesAtIndex(input, 0, nil) as? [CFString: Any],
+      let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+      let height = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue,
+      width.isFinite, height.isFinite, width > 0, height > 0
+    else { throw PreviewFailure.unreadable }
+    guard width * height <= Double(ImageStore.maxPixels) else { throw PreviewFailure.pixelLimit }
+    guard
+      let image = CGImageSourceCreateImageAtIndex(
+        input, 0,
+        [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    else { throw PreviewFailure.unreadable }
+    return image
+  }
+
   /// 纯函数：把标注画到原图上（标注的坐标是这张图的点坐标）。
   /// Annotation.render 是 MainActor 的（它只碰图和路径，没有共享状态）：这里留在主 actor 上
   static func compose(
@@ -698,7 +836,7 @@ import UniformTypeIdentifiers
     items = try db.query(
       """
       SELECT id, kind, created_at, pixel_width, pixel_height, scale, source_name, saved_path,
-        file_path, annotations, pinned_at, bytes, frame, window FROM shots ORDER BY created_at DESC
+        file_path, annotations, pinned_at, bytes, frame, window, tags FROM shots ORDER BY created_at DESC
       """
     ) { row -> Item? in
       guard let id = row.text(0).flatMap(UUID.init(uuidString:)),
@@ -711,8 +849,16 @@ import UniformTypeIdentifiers
         filePath: row.text(8), annotations: row.text(9).flatMap(Self.decode) ?? [],
         pinnedAt: row.double(10).map(Date.init(timeIntervalSinceReferenceDate:)),
         frame: row.text(12).map(NSRectFromString), bytes: Int(row.int(11) ?? 0),
-        isWindow: row.int(13) == 1)
+        isWindow: row.int(13) == 1, tags: Self.readTags(row.text(14), id: id))
     }.compactMap { $0 }
+  }
+
+  /// 标签元数据受损时保留该历史记录和图像，并记录可追溯的编号。
+  private static func readTags(_ stored: String?, id: UUID) -> [String] {
+    guard let stored else { return [] }
+    if let tags = ShotTags.decode(stored) { return tags }
+    Log.storage.error("截图标签读取失败 id=\(id.uuidString, privacy: .public) stage=decode")
+    return []
   }
 
   // MARK: 图和 JSON

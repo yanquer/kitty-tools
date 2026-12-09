@@ -49,7 +49,7 @@ struct AboutTab: View {
   var updater: Updater?
   /// 重看欢迎引导
   var showOnboarding: () -> Void = {}
-  @AppStorage(Prefs.updateAutoCheck) private var autoCheck = true
+  @AppStorage(Prefs.updateAutoCheck) private var autoCheck = false
   @AppStorage(Prefs.updateInstallOnQuit) private var installOnQuit = true
   @AppStorage(Prefs.updateEarlyAccess) private var earlyAccess = false
   /// 「拷贝环境信息」之后说一声（截图自检里没有）

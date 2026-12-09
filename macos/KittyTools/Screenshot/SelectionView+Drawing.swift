@@ -12,6 +12,7 @@ extension SelectionView {
       shade, spotlightDim, outline, outlineOuter, edgeHighlight, crossLight, crossDark, highlight,
       guideLayer,
       annotationOutline, annotationHandles, loupeGrid, loupeBands, loupeCenter, infoText, infoKey,
+      infoFormatHint,
     ] + Array(handleLayers.values) as [CALayer] {
       layer.contentsScale = scale
     }
@@ -22,7 +23,10 @@ extension SelectionView {
   /// 出场：蒙层 0.15 s 淡入；提示浮上来，3 s 后淡出。同时挂上跟手的显示链（见 followPointer）
   override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
-    guard window != nil else { return stopFollowing() }
+    guard window != nil else {
+      codes?.clear()
+      return stopFollowing()
+    }
     startFollowing()
     updateScale()
     let fade = CABasicAnimation(keyPath: "opacity")
@@ -182,6 +186,7 @@ extension SelectionView {
     updateSizeField(for: selection ?? hovered)
     updateMagnifier()
     updateCrosshair()
+    updateCodes()
   }
 
   /// 尺寸：选区（或悬停的窗口）旁边，见 sizeFieldOrigin；哪儿都放不下时放进里面、只读（不挡拖边和平移）。调整时可输入
@@ -386,7 +391,8 @@ extension SelectionView {
   /// 选中的标注：1 pt 粉色虚线框 [4, 3]（箭头、直线、荧光笔不画）+ 手柄（白 9 pt 圆 + 1.5 pt 粉环；矩形类四角和边中点、线类两端，
   /// 箭头、直线的弧线中点是小一号的 7 pt 弯曲手柄；序号是外切正方形的四角；文字、画笔没有）。输入文字时不画（输入框自己有边框，大小跟着输入变）
   private func updateAnnotationChrome() {
-    guard editor == nil, let selected else {
+    annotationCanvas?.group = editor == nil && selectedItems.count > 1 ? selectedItems : []
+    guard selectedItems.count <= 1, editor == nil, let selected else {
       annotationOutline.path = nil
       annotationHandles.path = nil
       return
@@ -420,7 +426,7 @@ extension SelectionView {
 
   /// 正在拖动 / 缩放 / 平移选区：两条栏只在这时让位淡出（画标注、拖标注时不动）。按在选区里 / 边上还没拖开不算，
   /// 不然单击一下（取消选中标注）栏就闪一下
-  private var movesSelection: Bool {
+  var movesSelection: Bool {
     switch drag {
     case .move(_, let original)?, .resize(_, let original)?: selection != original
     case .draw?: true
@@ -539,11 +545,12 @@ extension SelectionView {
     let scaleY = CGFloat(image.height) / max(bounds.height, 1)
     let x = min(max(Int(mouse.x * scaleX), 0), image.width - 1)
     let y = min(max(Int((bounds.height - mouse.y) * scaleY), 0), image.height - 1)
-    if sampled?.x != x || sampled?.y != y,
+    if sampled?.x != x || sampled?.y != y || sampledUsesRGB != session.colorUsesRGB,
       let sample = Self.sample(image, x: x, y: y, size: Self.loupePixels)
     {
       loupe.contents = sample.image
-      sampled = (x, y, sample.hex)
+      sampled = (x, y, sample.hex, sample.rgb)
+      sampledUsesRGB = session.colorUsesRGB
       let color = Self.color(hex: sample.hex)
       infoSwatch.backgroundColor = color.cgColor
       // 中心格描边按亮度选黑或白
@@ -551,15 +558,15 @@ extension SelectionView {
         0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent
       loupeCenter.strokeColor = (luminance > 0.6 ? NSColor.black : NSColor.white).cgColor
       // 翻译 / 识字、设置里不显示色值时没有那张信息卡
-      if showsColorCard { writeInfo((x, y, sample.hex)) }
+      if showsColorCard { writeInfo((x, y, sample.hex, sample.rgb)) }
     }
     placeMagnifier()
   }
 
   /// 信息卡上的 HEX 和坐标
-  func writeInfo(_ sample: (x: Int, y: Int, hex: String)) {
+  func writeInfo(_ sample: (x: Int, y: Int, hex: String, rgb: String)) {
     let info = NSMutableAttributedString(
-      string: sample.hex,
+      string: session.colorUsesRGB ? sample.rgb : sample.hex,
       attributes: [
         .font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold),
         .foregroundColor: Style.HUD.text,
@@ -628,7 +635,7 @@ extension SelectionView {
   private var magnifierMoment: Bool {
     guard let mouse, !isOverBars(mouse) else { return false }
     switch drag {
-    case .move?, .annotate?, .moveAnnotation?, .resizeAnnotation?, .moveToolbar?: return false
+    case .move?, .annotate?, .moveAnnotation?, .resizeAnnotation?, .moveToolbar?, .groupMove?, .marquee?: return false
     case .pending?, .draw?, .resize?: return true
     case nil: return !isAdjusting || pickingColor
     }
@@ -688,7 +695,8 @@ extension SelectionView {
 
   /// 以像素 (x, y)（原点左上）为中心取 size×size 像素，转成 sRGB（放大镜显示用），中心像素的色值写成 #RRGGBB。
   /// 超出图的部分是黑色。纯函数，配单测
-  static func sample(_ image: CGImage, x: Int, y: Int, size: Int) -> (image: CGImage, hex: String)?
+  static func sample(_ image: CGImage, x: Int, y: Int, size: Int)
+    -> (image: CGImage, hex: String, rgb: String)?
   {
     let half = size / 2
     let region = CGRect(x: x - half, y: y - half, width: size, height: size)
@@ -711,6 +719,10 @@ extension SelectionView {
     guard let data = context.data, let zoomed = context.makeImage() else { return nil }
     // 内存里第 0 行是图的顶行
     let pixel = data.assumingMemoryBound(to: UInt8.self) + half * size * 4 + half * 4
-    return (zoomed, String(format: "#%02X%02X%02X", pixel[0], pixel[1], pixel[2]))
+    return (
+      zoomed, String(format: "#%02X%02X%02X", pixel[0], pixel[1], pixel[2]),
+      "rgb(\(pixel[0]), \(pixel[1]), \(pixel[2]))"
+    )
   }
+
 }

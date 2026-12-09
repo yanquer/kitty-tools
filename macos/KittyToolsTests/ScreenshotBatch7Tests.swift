@@ -51,14 +51,28 @@ struct ScreenshotBatch7Tests {
     settle()
     let (over, aside) = (board.panels[0], board.panels[1])
     over.opacity = 0.6
+    aside.opacity = 0.8
+    let overPicture = try pictureLayer(in: over)
+    let asidePicture = try pictureLayer(in: aside)
     board.suspend(covering: CGRect(x: -19950, y: -19950, width: 400, height: 300))
     #expect(over.ignoresMouseEvents)
-    #expect(abs(over.alphaValue - 0.3) < 0.01)
+    #expect(abs(over.alphaValue - 0.3) < 0.01 && overPicture.opacity == 1)
     #expect(!aside.ignoresMouseEvents && !aside.isSuspended)
-    #expect(abs(aside.alphaValue - 1) < 0.01)
+    #expect(aside.alphaValue == 1 && abs(asidePicture.opacity - 0.8) < 0.01)
+    over.opacity = 0.2
+    #expect(abs(over.alphaValue - 0.3) < 0.01 && overPicture.opacity == 1)
     board.resume()
     #expect(!over.ignoresMouseEvents && !over.isSuspended)
-    #expect(abs(over.alphaValue - 0.6) < 0.01)
+    #expect(over.alphaValue == 1 && abs(overPicture.opacity - 0.2) < 0.01)
+    board.suspend(covering: over.frame)
+    #expect(abs(over.alphaValue - 0.2) < 0.01 && overPicture.opacity == 1)
+    board.resume()
+    #expect(over.alphaValue == 1 && abs(overPicture.opacity - 0.2) < 0.01)
+  }
+
+  /// 定位承载钉图位图的合成层，便于与窗口和控制区的透明度分别核对。
+  private func pictureLayer(in panel: PinPanel) throws -> CALayer {
+    try #require(panel.contentView?.layer?.sublayers?.first { $0.name == "pin-picture" })
   }
 
   // 叠着两张常驻缩略图、选区只盖到最底下那张：收走它后上面那张落进同一格，也要一起收走（不留在选区上挡滚轮）
@@ -113,6 +127,87 @@ struct ScreenshotBatch7Tests {
     #expect(abs(half.height - (box.height - 4) / 2) < 0.01 && abs(half.midY - box.midY) < 0.01)
     // 长图整张都在预览里：不画
     #expect(ScrollCaptureHUD.scrubberFrame(in: box, shown: 0..<200, total: 0..<200) == nil)
+  }
+
+  /// 经屏外 HUD 的原生位置条拖动和键盘入口回看，覆盖两种生长方向与窗外松手。
+  @Test(arguments: [false, true]) func scrollPreviewScrubberMovesToCapturedRows(growingUp: Bool)
+    throws
+  {
+    let page = try ScreenshotTests.render([
+      "A record of captured rows", "Blue clouds glide slowly", "Swift structs and protocols",
+      "敏捷的棕色狐狸跳过了懒狗", "日本語の文書見本", "한국어 텍스트", "Привет мир",
+      "Good afternoon", "Different shapes appear", "Last row of this example",
+    ])
+    let offsets = growingUp ? [720, 480, 240, 0] : [0, 240, 480, 720]
+    let frames = try offsets.map { y in
+      try #require(page.cropping(to: CGRect(x: 0, y: y, width: 400, height: 480)))
+    }
+    var stitcher = try #require(
+      ScrollStitcher(first: frames[0], scrollbarWidth: 8, maxHeight: 30_000))
+    let first = stitcher
+    for frame in frames.dropFirst() { _ = stitcher.add(frame) }
+    #expect(stitcher.outputHeight > 900 && stitcher.isGrowingUp == growingUp)
+
+    let bounds = CGRect(x: 0, y: 0, width: ScrollCaptureHUD.width, height: 420)
+    let window = NSWindow(
+      contentRect: bounds.offsetBy(dx: -20000, dy: -20000),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    let hud = ScrollCaptureHUD()
+    hud.frame = bounds
+    window.contentView = hud
+    hud.layoutSubtreeIfNeeded()
+    let scrubber = try #require(descendants(hud).compactMap { $0 as? ScrollPreviewScrubber }.first)
+    hud.updatePreview(stitcher: first, scale: 2)
+    #expect(scrubber.isHidden)
+    hud.updatePreview(stitcher: stitcher, scale: 2)
+    #expect(!scrubber.isHidden && scrubber.accessibilityLabel() == "长截图预览位置")
+    #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 0 : 100))
+    var requests: [Int?] = []
+    var actions: [ScrollCaptureHUD.Item] = []
+    hud.onAction = { actions.append($0) }
+    hud.onBrowse = {
+      requests.append(hud.browseFrom)
+      hud.updatePreview(stitcher: stitcher, scale: 2)
+    }
+    defer { hud.onBrowse = {} }
+    func mouse(_ type: NSEvent.EventType, y: CGFloat, clicks: Int = 1) throws -> NSEvent {
+      let point = scrubber.convert(CGPoint(x: scrubber.bounds.midX, y: y), to: nil)
+      return try #require(
+        NSEvent.mouseEvent(
+          with: type, location: point, modifierFlags: [],
+          timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+          clickCount: clicks, pressure: 1))
+    }
+    let start = growingUp ? scrubber.bounds.maxY - 6 : scrubber.bounds.minY + 6
+    let point = scrubber.convert(CGPoint(x: scrubber.bounds.midX, y: start), to: hud)
+    #expect(hud.hitTest(point) === scrubber)
+    scrubber.mouseDown(with: try mouse(.leftMouseDown, y: start))
+    #expect(hud.isScrubbing && requests.isEmpty)
+    scrubber.mouseDragged(with: try mouse(.leftMouseDragged, y: scrubber.bounds.midY))
+    #expect(hud.browseFrom != nil && requests.count == 1)
+    let oppositeEdge = growingUp ? scrubber.bounds.minY - 30 : scrubber.bounds.maxY + 30
+    scrubber.mouseUp(with: try mouse(.leftMouseUp, y: oppositeEdge))
+    #expect(!hud.isScrubbing && requests.count == 2)
+    #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 100 : 0))
+    let arrow = try #require(
+      NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "",
+        charactersIgnoringModifiers: "", isARepeat: false,
+        keyCode: UInt16(growingUp ? kVK_UpArrow : kVK_DownArrow)))
+    hud.keyDown(with: arrow)
+    #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 90 : 10))
+    #expect(
+      growingUp
+        ? scrubber.accessibilityPerformDecrement() : scrubber.accessibilityPerformIncrement())
+    #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 80 : 20))
+    scrubber.mouseDown(with: try mouse(.leftMouseDown, y: scrubber.bounds.midY, clicks: 2))
+    #expect(hud.browseFrom == nil && !hud.isScrubbing && actions.isEmpty && !window.isKeyWindow)
+  }
+
+  /// 从原生布局查找目标控件，无需打开可成为前台的窗口。
+  private func descendants(_ view: NSView) -> [NSView] {
+    view.subviews.flatMap { [$0] + descendants($0) }
   }
 
   @Test func scrollStatusTones() {
@@ -228,6 +323,101 @@ struct ScreenshotBatch7Tests {
     #expect(h.view.announcement == "长截图不带这些标注，拼完可以在长图上标")
   }
 
+  /// 经屏外手柄、键盘、旁白和恢复按钮检查从缩略图位置到源图行的换算。
+  @Test func trimHandlesUseSourceRowsAndRestoreFullImage() throws {
+    let hud = ScrollCaptureHUD()
+    let window = NSWindow(
+      contentRect: CGRect(x: -20000, y: -20000, width: 216, height: 420), styleMask: .borderless,
+      backing: .buffered, defer: false)
+    window.contentView = hud
+    let stitcher = try #require(
+      ScrollStitcher(first: Self.image, scrollbarWidth: 0, maxHeight: 1000))
+    hud.sampling = .paused
+    hud.layoutSubtreeIfNeeded()
+    hud.updatePreview(stitcher: stitcher, scale: 2)
+    let overlay = try #require(descendants(hud).compactMap { $0 as? ScrollTrimOverlay }.first)
+    var trim = ScrollTrim()
+    hud.onAction = { [weak hud] action in
+      switch action {
+      case .trim(let edge, let row): trim.move(edge, to: row, in: stitcher.rows)
+      case .restoreFullImage: trim = ScrollTrim()
+      default: return
+      }
+      hud?.trim = trim
+    }
+    hud.layoutSubtreeIfNeeded()
+    let top = try #require(overlay.subviews.first { $0.accessibilityLabel() == "裁剪起点" })
+    let bottom = try #require(overlay.subviews.first { $0.accessibilityLabel() == "裁剪终点" })
+    let start = top.convert(CGPoint(x: top.bounds.midX, y: top.bounds.midY), to: nil)
+    /// 本地响应方法接收模拟鼠标位移，不投递到系统队列。
+    func mouse(_ type: NSEvent.EventType, dy: CGFloat) throws -> NSEvent {
+      try #require(
+        NSEvent.mouseEvent(
+          with: type, location: CGPoint(x: start.x, y: start.y + dy), modifierFlags: [],
+          timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1,
+          clickCount: 1, pressure: 1))
+    }
+    top.mouseDown(with: try mouse(.leftMouseDown, dy: 0))
+    top.mouseDragged(with: try mouse(.leftMouseDragged, dy: -10))
+    top.mouseUp(with: try mouse(.leftMouseUp, dy: -25))
+    // 400 像素宽的图片显示为 196 点，实际高度为 98 点。
+    #expect(trim.kept(in: stitcher.rows) == 51..<200)
+    hud.keyDown(
+      with: try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+          keyCode: UInt16(kVK_RightArrow))))
+    #expect(trim.kept(in: stitcher.rows) == 52..<200)
+    #expect(bottom.accessibilityPerformDecrement())
+    #expect(trim.kept(in: stitcher.rows) == 52..<199)
+    let reset = try #require(
+      descendants(hud).compactMap { $0 as? NSButton }.first { $0.title == "恢复全图" })
+    #expect(reset.isEnabled && !reset.isHidden)
+    reset.performClick(nil)
+    #expect(trim.kept(in: stitcher.rows) == stitcher.rows && !reset.isEnabled)
+    hud.sampling = .capturing
+    #expect(overlay.isHidden && reset.isHidden)
+  }
+
+  /// P 和实际按钮都切换采集，暂停时空格不会启动自动滚动。
+  @Test func scrollPanelPauseControlsAreIndependent() throws {
+    let hud = ScrollCaptureHUD()
+    var actions: [ScrollCaptureHUD.Item] = []
+    hud.onAction = { actions.append($0) }
+    func buttons(in view: NSView) -> [NSButton] {
+      view.subviews.flatMap { ($0 as? NSButton).map { [$0] } ?? buttons(in: $0) }
+    }
+    let capture = try #require(buttons(in: hud).first { $0.toolTip == "暂停采集（P）" })
+    let auto = try #require(buttons(in: hud).first { $0.toolTip == "自动滚动（空格）" })
+    capture.performClick(nil)
+    #expect(actions == [.toggleSampling])
+    hud.sampling = .paused
+    #expect(capture.accessibilityLabel() == "继续采集（P）" && !auto.isEnabled)
+    let pixels = try #require(buttons(in: hud).first { $0.toolTip == "查看实际像素（I）" })
+    #expect(!pixels.isHidden)
+    pixels.performClick(nil)
+    hud.showsPixelPreview = true
+    #expect(pixels.accessibilityLabel() == "关闭实际像素（I）")
+    for (code, key, repeating) in [
+      (kVK_Space, " ", false), (kVK_ANSI_I, "i", true), (kVK_ANSI_I, "i", false),
+      (kVK_ANSI_P, "p", true), (kVK_ANSI_P, "p", false),
+    ] {
+      let event = try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+          context: nil, characters: key, charactersIgnoringModifiers: key,
+          isARepeat: repeating, keyCode: UInt16(code)))
+      hud.keyDown(with: event)
+    }
+    #expect(
+      actions == [.toggleSampling, .togglePixelPreview, .togglePixelPreview, .toggleSampling])
+    hud.sampling = .reconnecting
+    #expect(!auto.isEnabled && capture.toolTip == "暂停采集（P）" && pixels.isHidden)
+    hud.sampling = .capturing
+    #expect(auto.isEnabled && capture.isEnabled)
+  }
+
   /// 长截图面板：A 进标注；存储右边的 ▾ 弹「存储到「桌面」／另存为…」，点了交回 saveAs
   @MainActor @Test func scrollPanelAnnotateAndSaveMenu() throws {
     let hud = ScrollCaptureHUD()
@@ -296,8 +486,11 @@ struct ScreenshotBatch7Tests {
   @Test func pinMenuMatchesShotOutputs() throws {
     let board = PinBoard()
     var outputs: [RegionSelector.Action] = []
+    var fileCopies: [(CGImage, CGFloat)] = []
     board.output = { action, _, _ in outputs.append(action) }
-    board.pin(Self.image, frame: CGRect(x: -20000, y: -20000, width: 200, height: 100))
+    board.copyAsFile = { fileCopies.append(($0, $1)) }
+    let image = Self.image
+    board.pin(image, frame: CGRect(x: -20000, y: -20000, width: 200, height: 100), scale: 2)
     defer { board.closeAll() }
     let view = try #require(board.panels.first?.contentView)
     let event = try #require(
@@ -350,6 +543,7 @@ struct ScreenshotBatch7Tests {
     try press(kVK_ANSI_O, "o")
     try press(kVK_ANSI_O, "o", repeating: true)
     #expect(outputs == [.copy, .save, .saveAs, .save, .recognize])
+    #expect(fileCopies.count == 3)
   }
 
   // 滚动拿来做什么（2026-11-24 拍板）：滚轮、平滑滚动换出来的滚轮、妙控鼠标缩放；触控板两指滑不管（缩放交给捏合）；
@@ -471,10 +665,54 @@ struct ScreenshotBatch7Tests {
     #expect(label.stringValue == "100%" && slider.accessibilityLabel() == "透明度")
     slider.doubleValue = 34.6
     NSApp.sendAction(try #require(slider.action), to: slider.target, from: slider)
-    #expect(abs(panel.opacity - 0.35) < 0.001 && abs(panel.alphaValue - 0.35) < 0.01)
+    let picture = try pictureLayer(in: panel)
+    #expect(panel.opacity == 0.35 && panel.alphaValue == 1 && abs(picture.opacity - 0.35) < 0.01)
     #expect(label.stringValue == "35%" && slider.accessibilityValueDescription() == "35%")
     #expect(view.accessibilityValue() as? String == "200 × 100 点，透明度 35%")
     #expect(try row().0.doubleValue == 35)
+    slider.doubleValue = 10
+    NSApp.sendAction(try #require(slider.action), to: slider.target, from: slider)
+    #expect(abs(picture.opacity - 0.1) < 0.01 && panel.alphaValue == 1)
+    #expect(panel.image === Self.image)
+  }
+
+  /// 锁定时可调透明度，滑块读取同一个值，长截图让位不受滚动影响。
+  @Test func pinCommandWheelUsesLockedOpacityAndSlider() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let view = try #require(pin.contentView)
+    pin.setLocked(true)
+    view.scrollWheel(with: try pinScrollEvent(-1, command: true))
+    #expect(pin.opacityPercent == 95 && pin.frame == frame && pin.alphaValue == 1)
+    let hud = try #require(view.subviews.compactMap { $0 as? HUDBar }.first)
+    let label = try #require(hud.stack.arrangedSubviews.compactMap { $0 as? NSTextField }.first)
+    #expect(!hud.isHidden && label.stringValue == "透明度 95%")
+    view.scrollWheel(with: try pinScrollEvent(-20, command: true))
+    #expect(pin.opacityPercent == 10)
+    let event = try #require(
+      NSEvent.mouseEvent(
+        with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
+        context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    let row = try #require(
+      view.menu(for: event)?.items.first { $0.title == "透明度" }?.submenu?.items.first?.view)
+    let slider = try #require(row.subviews.compactMap { $0 as? NSSlider }.first)
+    #expect(slider.doubleValue == 10)
+    pin.suspend()
+    view.scrollWheel(with: try pinScrollEvent(20, command: true))
+    #expect(pin.opacityPercent == 10)
+    pin.resume()
+    view.scrollWheel(with: try pinScrollEvent(20, command: true))
+    #expect(pin.opacityPercent == 100 && pin.frame == frame && !pin.isKeyWindow)
+
+    let narrow = CGRect(origin: frame.origin, size: CGSize(width: 58, height: 40))
+    pin.setFrame(narrow, display: false)
+    pin.layoutIfNeeded()
+    view.scrollWheel(with: try pinScrollEvent(-1, command: true))
+    let picture = try pictureLayer(in: pin)
+    #expect(pin.frame == narrow && abs(picture.opacity - 0.95) < 0.01)
+    #expect(label.stringValue == "95%" && label.accessibilityLabel() == "透明度 95%")
+    #expect(hud.frame.width <= view.bounds.width)
   }
 
   // MARK: D18 截完图放哪（2026-10-26 晾衣绳拍板 B1 起是三选一）

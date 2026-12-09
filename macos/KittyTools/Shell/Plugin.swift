@@ -53,7 +53,7 @@ extension Feature {
   var pluginGroup: PluginGroup? {
     switch self {
     case .notes, .reminders, .transcribe: .notesAndReminders
-    case .launchpad, .dockPreview, .finderMenu, .island: .desktop
+    case .launchpad, .dockPreview, .finderMenu, .island, .windowSwitcher, .windowLayout, .presentation: .desktop
     case .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures: .keyboardAndMouse
     case .statusScreen, .keepAwake, .bluetoothSnooze: .sleepAndScreen
     default: nil
@@ -70,6 +70,13 @@ extension Feature {
         PluginPermission(kind: .accessibility, reason: "知道鼠标停在哪个图标上，列出、切换和关掉窗口；没有它用不了"),
         PluginPermission(kind: .screenRecording, reason: "截窗口的缩略图；没有它只列窗口的名字"),
       ]
+    case .windowSwitcher:
+      [
+        PluginPermission(kind: .accessibility, reason: "读取和切换窗口"),
+        PluginPermission(kind: .screenRecording, reason: "显示可用的窗口缩略图"),
+      ]
+    case .windowLayout:
+      [PluginPermission(kind: .accessibility, reason: "移动窗口并调整大小")]
     case .finderMenu:
       [
         PluginPermission(kind: .finderExtension, reason: "系统要你自己打开一次访达扩展，右键里才会出现这几项"),
@@ -116,7 +123,7 @@ extension Feature {
   var syncsAddition: Bool {
     ![
       .launchpad, .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .appShortcuts,
-      .keyRemapping, .trackpadGestures,
+      .keyRemapping, .trackpadGestures, .windowSwitcher, .windowLayout,
     ]
     .contains(self)
   }
@@ -139,6 +146,12 @@ extension Feature {
       Self.points("全屏的 App 图标网格：翻页、搜索、拖成文件夹", "触控板捏合或触发角打开")
     case .dockPreview:
       Self.points("鼠标停在程序坞的 App 图标上，弹出它所有窗口的缩略图", "点一张切过去，悬停点 ✕ 关掉；按 ⌘Tab 时也能显示")
+    case .windowSwitcher:
+      Self.points("按最近使用顺序切换窗口", "搜索、关闭或最小化窗口")
+    case .windowLayout:
+      Self.points("分屏、平铺和跨屏移动", "拖到屏幕边缘吸附")
+    case .presentation:
+      Self.points("在桌面标记重点", "使用光圈、聚光灯和白板演示")
     case .finderMenu:
       Self.points(
         "在访达里右键：新建文件、拷贝路径、用指定的 App 打开", "移动、复制到常用的位置，压缩和解压",
@@ -182,6 +195,9 @@ extension Feature {
     case .reminders: "启动器里打一句话，或在菜单栏、主界面里新建"
     case .statusScreen: "从菜单栏、主界面或启动器进入"
     case .launchpad: "触控板捏合、触发角，或从菜单栏、启动器打开"
+    case .windowSwitcher: "按快捷键打开窗口切换器"
+    case .windowLayout: "从主界面打开窗口管理，或使用布局快捷键"
+    case .presentation: "从主界面打开演示画布"
     case .dockPreview: "添加后自己工作：鼠标停在程序坞的图标上"
     case .finderMenu: "添加后在访达里右键；第一次要在系统设置里打开访达扩展"
     case .keepAwake: "菜单栏、主界面，或在启动器里打「awake 2小时」"
@@ -203,6 +219,9 @@ extension Feature {
     case .reminders: "等着下一条提醒；一条都没有时什么都不跑"
     case .statusScreen: "没进入时什么都不跑"
     case .launchpad: "看着触控板捏合和触发角，装卸 App 时重扫一遍"
+    case .windowSwitcher: "跟踪窗口焦点，按需生成窗口缩略图"
+    case .windowLayout: "监听配置的窗口拖动和自动布局动作"
+    case .presentation: "画布打开时才接收演示输入"
     case .dockPreview: "看着程序坞；鼠标停在图标上才截缩略图；打开了「点图标收起前台 App」才看着鼠标点在哪个图标上"
     case .finderMenu: "只在你右键时动；打开了「⌘X 剪切、⌘V 移动」才看着按给访达的这两个键，别的键不看、不记"
     case .keepAwake: "开着时让系统别睡；没开时什么都不跑"

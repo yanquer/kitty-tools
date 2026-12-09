@@ -42,10 +42,11 @@ struct SettingsListTests {
       pages == [
         .general, .clipboard, .snippets, .launcher, .translate, .screenshot, .record, .plugins,
         .notes,
-        .reminders, .statusScreen, .launchpad, .dockPreview, .finderMenu, .keepAwake,
+        .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout,
+        .finderMenu, .keepAwake,
         .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures,
         .transcribe,
-        .island, .hotkeys, .about,
+        .island, .presentation, .hotkeys, .about,
       ])
     // 分组盖住侧栏里的每一页（插件的页算「插件」那一行）、和 allCases 同序
     #expect(SettingsPage.groups.flatMap { $0 } == pages.filter { $0.sidebarPage == $0 })
@@ -106,8 +107,14 @@ struct SettingsListTests {
     #expect(SettingsPage.keepsQuery(on: .general, matches: [.notes, .general]))
     #expect(!SettingsPage.keepsQuery(on: .clipboard, matches: [.notes]))
     #expect(!SettingsPage.keepsQuery(on: .notes, matches: [.clipboard]))
-    let sections = HotKeyAction.sections.map(\.title)
-    #expect(sections.firstIndex(of: "翻译")! < sections.firstIndex(of: "截图与录制")!)
+    let sections = HotKeyAction.visibleSections(enabled: Set(Feature.allCases)).map(\.key)
+    if let translate = sections.firstIndex(of: "翻译"),
+      let screenshot = sections.firstIndex(of: "截图与录制")
+    {
+      #expect(translate < screenshot)
+    } else {
+      Issue.record("快捷键分组缺少翻译或截图与录制")
+    }
   }
 
   /// 侧栏收起了哪几组按 SidebarSection 的 rawValue 存（多语言：不存显示的标题）；0.9.0 及以前存的中文标题照样认
@@ -146,6 +153,8 @@ struct SettingsListTests {
     #expect(SettingsPage.translate.matches("浮窗位置") && SettingsPage.translate.matches("清空"))
     // 截图拷贝为 PNG 文件（2026-11-06）
     #expect(SettingsPage.screenshot.matches("PNG") && SettingsPage.screenshot.matches("对拷线"))
+    // 自动加密密钥同步从通用页进入。
+    #expect(SettingsPage.general.matches("加密") && SettingsPage.general.matches("钥匙串"))
   }
 
   /// 搜页名停在那一页：「录制」也是通用页（屏幕录制）、快捷键页里的说法，「快捷键」也是录制页里的（只显示快捷键）；

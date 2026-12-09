@@ -84,8 +84,13 @@ struct ShortcutsTests {
       action.defaultHotKey.map { (action, $0) }
     }
     #expect(!defaults.isEmpty)
+    let yieldsByDefault: Set<HotKeyAction> = [
+      .selectionTranslate, .inputTranslate, .screenshotTranslate, .screenshot, .screenshotLastRegion,
+      .recognizeText, .screenRecord, .pinClipboard, .shotHistory, .noteCapture,
+      .appWindowSwitch, .appWindowSwitchPrevious,
+    ]
     for (action, key) in defaults {
-      #expect(key.yieldsToSecureInput == (action != .launcher), "\(action)")
+      #expect(key.yieldsToSecureInput == yieldsByDefault.contains(action), "\(action)")
     }
     // 录制框的提示跟着同一个判断走
     let optionC = HotKey(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(optionKey))
@@ -224,6 +229,10 @@ struct ShortcutsTests {
       (.pinClipboard, kVK_ANSI_W, optionKey),
       (.shotHistory, kVK_ANSI_E, optionKey),
       (.noteCapture, kVK_ANSI_N, optionKey),
+      (.windowSwitch, kVK_Tab, optionKey),
+      (.windowSwitchPrevious, kVK_Tab, optionKey | shiftKey),
+      (.appWindowSwitch, kVK_ANSI_Grave, optionKey),
+      (.appWindowSwitchPrevious, kVK_ANSI_Grave, optionKey | shiftKey),
     ]
     for (action, code, modifiers) in expected {
       let hotKey = HotKey(keyCode: code, modifiers: modifiers)
@@ -231,7 +240,9 @@ struct ShortcutsTests {
       #expect(action.resolve { _ in nil } == hotKey)
     }
     let defaults = HotKeyAction.allCases.compactMap(\.defaultHotKey)
-    #expect(defaults.count == expected.count)
+    #expect(
+      defaults.count == expected.count
+        + WindowLayoutAction.allCases.filter { $0.defaultHotKey != nil }.count)
     #expect(Set(defaults).count == defaults.count)
     #expect(defaults.allSatisfy { $0.isUsable })
   }
@@ -269,7 +280,8 @@ struct ShortcutsTests {
     #expect(
       ShortcutsSheet.sections(groups) == [
         .clipboard, .launcher, .translate, .screenshot, .record, .notes, .reminders, .statusScreen,
-        .launchpad, .keepAwake, .appShortcuts, .transcribe, .island, .general,
+        .launchpad, .keepAwake, .appShortcuts, .transcribe, .windowSwitcher, .windowLayout,
+        .island, .presentation, .general,
       ])
     #expect(groups.first { $0.title.key == "提醒" }?.page == .reminders)
     func page(_ title: String) -> SettingsPage? { groups.first { $0.title.key == title }?.page }

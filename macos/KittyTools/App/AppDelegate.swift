@@ -15,6 +15,7 @@ import AppKit
 import FinderSync
 import OSLog
 import SwiftUI
+import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
   /// 数据打开之后才算跑起来，才做退出清理、才响应「再打开一次」：让位退出的重复实例、还停在「数据打不开」弹框上的
@@ -169,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 还在出图、记历史，看标记的话绳子不先下来、挂上了也不出来）
     line.isSuppressed = { [unowned self] in
       statusScreen.isActive || Clothesline.isCovered(by: NSApp.windows)
-        || (Feature.launchpad.isOn && launchpad.isOpen)
+        || (Feature.launchpad.isOn && launchpad.isOpen) || builtWindowSwitcher?.isOpen == true
     }
     line.onHide = { [unowned self] in idleReclaim.schedule() }
     line.actions = shotActions
@@ -239,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   lazy var statusPickerModel: StatusPickerModel = {
     let model = StatusPickerModel()
     model.onEnter = { [unowned self] preset, card in
+      builtPresentation?.stop()
       let panel = statusPicker.panel
       let origin = card.flatMap { panel?.screenRect(of: $0) }
       panel?.hide()
@@ -303,6 +305,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     builtDockPreview = preview
     return preview
   }()
+  /// 独立窗口切换器，后台只跟踪焦点，面板和缩略图按需建立。
+  lazy var windowSwitcher: WindowSwitcher = {
+    let switcher = WindowSwitcher()
+    switcher.isSuppressed = { [unowned self] in
+      isCapturing || statusScreen.isActive || recorder?.isCountingDown == true
+        || OverlayPanel.isSelectingRegion(in: NSApp.windows)
+    }
+    switcher.onHide = { [unowned self] in idleReclaim.schedule() }
+    switcher.onProblem = { [unowned self] detail in
+      island.show("窗口操作未完成", detail: "\(detail)", tone: .warning)
+    }
+    builtWindowSwitcher = switcher
+    return switcher
+  }()
+  weak var builtWindowSwitcher: WindowSwitcher?
+
+  /// 独立窗口管理，关闭功能时停止鼠标监听并释放布局面板。
+  lazy var windowLayout: WindowLayout = {
+    let layout = WindowLayout()
+    layout.isSuppressed = { [unowned self] in
+      isCapturing || statusScreen.isActive || recorder?.isCountingDown == true
+        || OverlayPanel.isSelectingRegion(in: NSApp.windows)
+        || (Feature.launchpad.isOn && launchpad.isOpen)
+    }
+    layout.onProblem = { [unowned self] detail in
+      island.show("窗口操作未完成", detail: "\(detail)", tone: .warning)
+    }
+    layout.onInfo = { [unowned self] detail in island.show("窗口管理", detail: "\(detail)") }
+    builtWindowLayout = layout
+    return layout
+  }()
+  weak var builtWindowLayout: WindowLayout?
+
+  /// 演示画布仅在用户添加插件后按需打开，后台不常驻窗口或输入监听。
+  lazy var presentation: PresentationCanvas = {
+    let canvas = PresentationCanvas()
+    canvas.hotKeys = hotKeys
+    canvas.isSuppressed = { [unowned self] in
+      isCapturing || isReadingSelection || recorder != nil || audioRecorder != nil
+        || statusScreen.isActive || hotKeys.recording != nil
+        || OverlayPanel.isSelectingRegion(in: NSApp.windows)
+    }
+    canvas.onNotice = { [unowned self] in island.show("演示画布", detail: "\($0)", tone: .warning) }
+    builtPresentation = canvas
+    return canvas
+  }()
+  weak var builtPresentation: PresentationCanvas?
+
   /// 程序坞预览建过没有（空闲回收看它，别为了回收把关着的功能建出来，同 builtLauncherPanel）
   private weak var builtDockPreview: DockPreview?
 
@@ -410,6 +460,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   var annotateOverlay: AnnotateOverlay?
   /// 截图历史窗口（菜单栏 / 启动器打开，关掉就放掉）
   var shotHistoryWindow: ShotHistoryWindow?
+  /// 用时建立的识字结果与拼图面板，截图功能关闭时一并收起。
+  var recognitionPanel: RecognitionPanel?
+  var compositionPanel: ShotCompositionPanel?
+  /// 外部图片解码只保留最后一次请求，功能关闭时作废待返回结果。
+  var imageImportTask: Task<Void, Never>?
+  var imageImportGeneration = 0
+  var imageOpenPanel: NSOpenPanel?
   /// 钉图（菜单栏显示「隐藏 / 关闭全部钉图」）
   lazy var pins: PinBoard = {
     let board = PinBoard()
@@ -430,6 +487,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             leading: Island.thumbnail(of: image), actions: .file(saved.url))
         case .saveAs: await saveImageAs(image, scale: scale)
         case .recognize: await copyRecognizedText(in: image)
+        case .inspect: showRecognition(image)
         case .translate: await translateInPanel(image)
         case .pin: break
         }
@@ -462,6 +520,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       }
     }
+    board.copyAsFile = { [unowned self] image, scale in copyPinAsFile(image, scale: scale) }
+    board.edit = { [unowned self] panel in editPin(panel) }
+    board.problem = { [unowned self] in island.show("图片未变换", detail: "\($0)", tone: .error) }
     return board
   }()
 
@@ -598,6 +659,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     ThumbnailView.dropPreviews()
     // 程序坞预览关着也放（R10：原来只在开着时放，关掉之后弹过的面板一直留着）；没建过就不建
     builtDockPreview?.reclaim()
+    builtWindowSwitcher?.reclaim()
     // 截图关着也放（R10：原来只在开着时放，关掉截图之后那块面板一直留着）；历史的缩略图只留挂在绳子上的那几张
     clothesline.reclaim()
     ShotThumbnails.shared.keep(only: clothesline.model.pegged)
@@ -1119,6 +1181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             [unowned self] in
             openTrackpadSettings()
           })
+      case .windowSwitcher: AnyView(WindowSwitcherTab())
+      case .windowLayout: AnyView(WindowLayoutTab(center: hotKeys))
+      case .presentation:
+        AnyView(
+          PresentationTab(canvas: presentation, toggle: { [unowned self] in run(.presentation) }))
       case .translate:
         AnyView(
           TranslateTab(services: serviceStore, history: historyStore, speaker: speaker)
@@ -1277,7 +1344,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     actions.pin = { [unowned self] item in
       Task {
-        guard let image = await shotHistory.composed(item) else { return missingShot() }
+        guard let original = await shotHistory.image(for: item.id) else { return missingShot() }
+        let image = ShotHistory.compose(original, annotations: item.annotations, scale: item.scale)
         // 钉回当初那一块（拍板 B2），大小按图的比例重算（长截图记的是选区，E3）；没记位置的（老条目）、那块屏已经拔掉的
         // 钉在可见区中央，同「钉住剪贴板里的图」
         let frame = PinBoard.historyFrame(
@@ -1285,7 +1353,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           source: item.frame, screens: NSScreen.screens.map { ($0.frame, $0.visibleFrame) },
           fallback: (NSScreen.main ?? NSScreen.screens[0]).visibleFrame,
           pinned: pins.panels.map(\.frame))
-        pins.pin(image, frame: frame, window: item.isWindow)
+        pins.pin(
+          image, frame: frame, original: original, annotations: item.annotations, scale: item.scale, window: item.isWindow)
         shotHistory.markPinned(item.id)
       }
     }
@@ -1294,6 +1363,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let image = await shotHistory.composed(item) else { return missingShot() }
         await copyRecognizedText(in: image)
       }
+    }
+    actions.inspect = { [unowned self] item in
+      Task {
+        guard let image = await shotHistory.composed(item) else { return missingShot() }
+        showRecognition(image)
+      }
+    }
+    actions.compose = { [unowned self] items in
+      guard Feature.screenshot.isOn else { return }
+      compositionWindow().show(items)
     }
     actions.notice = { [unowned self] text, warning in
       island.show("\(text)", tone: warning ? .warning : .info)

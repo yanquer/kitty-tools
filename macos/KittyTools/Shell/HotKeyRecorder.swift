@@ -249,6 +249,7 @@ struct HotKeyRecorder: View {
     if let hotKey,
       let other = HotKeyAction.allCases.first(where: {
         $0 != action && $0.isAvailable && $0.hotKey == hotKey
+          && !action.sharesLayoutKey(with: $0, hotKey: hotKey)
       })
     {
       let feature = other.feature?.title ?? String(localized: "它", comment: "快捷键重复：那个动作所属的功能")

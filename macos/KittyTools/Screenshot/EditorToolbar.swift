@@ -212,10 +212,11 @@ class HUDBar: PopView {
 
 final class EditorToolbar: PopView {
   /// 用在哪儿：截图框选的调整阶段（完整），或长截图的标注窗口（右段只有识字和出图，拍板 C1）
-  enum Mode { case capture, longShot }
+  enum Mode { case capture, longShot, pinShot }
 
   enum Item: Equatable {
     case tool(Annotation.Tool)
+    case erase, transform, caption, watermark, annotationClipboard
     case undo
     case redo
     /// .output(.save) 是保存本体（单击快速保存）
@@ -240,12 +241,18 @@ final class EditorToolbar: PopView {
   private var buttons: [(item: Item, button: BarButton)] = []
   /// 最左头的把手（issue #65，只在截图框选里：栏能拖）
   private var grip: BarGrip?
+  private let mode: Mode
   /// 当前工具的粉色底块（全 App 唯一一处强调色填满的块），在工具间滑动
   private let toolHighlight = CALayer()
   private var state: (tool: Annotation.Tool?, canUndo: Bool, canRedo: Bool, cropping: Bool)?
 
-  /// done：右段末尾多一颗「完成」（从截图历史改标注时，U7）
+  private var compactableWidths: [NSLayoutConstraint] = []
+  private var standardWidth: CGFloat = 0
+  private var isCompact = false
+
+  /// 从截图历史编辑时显示独立的完成按钮。
   init(mode: Mode = .capture, done: Bool = false) {
+    self.mode = mode
     super.init(frame: .zero)
     wantsLayer = true
     // (item, 符号, 旁白名字, 悬停提示)
@@ -253,7 +260,14 @@ final class EditorToolbar: PopView {
     let left: [[Spec]] = [
       // 有快捷键的按钮悬停提示由 tip(for:name:) 现写（截图时的快捷键能改），这里的提示位先填名字
       Annotation.Tool.allCases.map { (.tool($0), $0.symbol, $0.title, $0.title) },
+      ([
+        (.erase, "eraser", "对象橡皮擦", "对象橡皮擦"), (.caption, "text.bubble", "编辑关联文字", "编辑关联文字"),
+        (.watermark, "text.badge.star", "平铺文字水印", "平铺文字水印"),
+      ]
+        as [Spec])
+        + (mode == .capture ? [] : [(.transform, "rotate.right", "旋转与镜像", "旋转与镜像")]),
       [
+        (.annotationClipboard, "clipboard", String(localized: "标注剪贴板"), String(localized: "复制或粘贴标注")),
         (.undo, "arrow.uturn.backward", String(localized: "撤销"), String(localized: "撤销")),
         (.redo, "arrow.uturn.forward", String(localized: "重做"), String(localized: "重做")),
       ],
@@ -267,6 +281,10 @@ final class EditorToolbar: PopView {
         )
       ]
       : []
+    let primary: Spec =
+      mode == .pinShot
+      ? (.output(.pin), "checkmark", String(localized: "应用到钉图"), String(localized: "应用到钉图（↩）"))
+      : (.output(.copy), "checkmark", String(localized: "拷贝"), String(localized: "拷贝（↩）"))
     let right: [[Spec]] = [
       ([
         // 裁剪（X17）：截图框选时调选区就是裁剪，只有标注遮罩（长截图、截图历史的改标注）才有这颗
@@ -275,13 +293,14 @@ final class EditorToolbar: PopView {
           .output(.recognize), "text.viewfinder", String(localized: "识字并拷贝"),
           String(localized: "识字并拷贝")
         ),
+        (.output(.inspect), "text.magnifyingglass", String(localized: "查看识字结果"), String(localized: "查看识字结果")),
         (.output(.translate), "translate", String(localized: "翻译"), String(localized: "翻译")),
         (.scroll, "rectangle.expand.vertical", String(localized: "长截图"), String(localized: "长截图")),
         (.record, "record.circle", String(localized: "录屏"), String(localized: "录屏")),
         (.output(.pin), "pin", String(localized: "钉到屏幕"), String(localized: "钉到屏幕")),
       ] as [Spec]).filter { spec in
         // 长图的标注窗口：这一组只留裁剪和识字（翻译、长截图、录屏、钉图对一张长图没意义，拍板 C1）；截图框选时没有裁剪
-        guard mode == .capture ? spec.0 != .crop : [.crop, .output(.recognize)].contains(spec.0)
+        guard mode == .capture ? spec.0 != .crop : [.crop, .output(.recognize), .output(.inspect)].contains(spec.0)
         else { return false }
         // 翻译、录制这两个功能关着（Feature）时没有它们的钮
         return (spec.0 != .output(.translate) || Feature.translate.isOn)
@@ -293,7 +312,7 @@ final class EditorToolbar: PopView {
       ],
       finish + [
         (.cancel, "xmark", String(localized: "取消"), String(localized: "取消（Esc）")),
-        (.output(.copy), "checkmark", String(localized: "拷贝"), String(localized: "拷贝（↩）")),
+        primary,
       ],
     ]
     if mode == .capture {
@@ -323,6 +342,7 @@ final class EditorToolbar: PopView {
     }
     outputs.frame.origin.x = tools.frame.maxX + 6
     frame.size = CGSize(width: outputs.frame.maxX, height: 40)
+    standardWidth = frame.width
     layoutSubtreeIfNeeded()
     toolHighlight.backgroundColor = Style.Shot.accent.cgColor
     toolHighlight.cornerRadius = Style.Shot.toolRadius
@@ -333,7 +353,34 @@ final class EditorToolbar: PopView {
     update(tool: nil, canUndo: false, canRedo: false)
   }
 
+  /// 独立擦除命令沿用截图强调色和原生读屏状态，不改变原有十种工具编号。
+  func setEraserSelected(_ selected: Bool) {
+    button(for: .erase)?.contentTintColor = selected ? Style.Shot.accent : Style.HUD.text
+    button(for: .erase)?.setAccessibilityValue(selected ? "已选中" : "未选中")
+  }
+
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+  /// 窄屏收紧按钮的横宽及间距，保留两段工具栏的顺序、高度和所有动作。
+  func fit(to width: CGFloat) {
+    let compact = standardWidth > width
+    guard compact != isCompact else { return }
+    isCompact = compact
+    let buttonWidth: CGFloat = compact ? 28 : 32
+    for constraint in compactableWidths { constraint.constant = buttonWidth }
+    for bar in [tools, outputs] {
+      bar.stack.spacing = compact ? 1 : 2
+      bar.fit()
+    }
+    outputs.frame.origin.x = tools.frame.maxX + 6
+    frame.size.width = outputs.frame.maxX
+    layoutSubtreeIfNeeded()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    toolHighlight.bounds.size.width = buttonWidth
+    CATransaction.commit()
+    moveHighlight(from: state?.tool)
+  }
 
   private func makeButtons(_ groups: [[(Item, String, String, String)]]) -> [NSView] {
     var views: [NSView] = []
@@ -343,17 +390,24 @@ final class EditorToolbar: PopView {
         let size: CGSize =
           switch item {
           case .output(.copy): CGSize(width: 28, height: 28)
+          case .output(.pin) where mode == .pinShot: CGSize(width: 28, height: 28)
           case .output(.save): CGSize(width: 30, height: 32)
           case .saveMenu: CGSize(width: 14, height: 32)
           default: CGSize(width: 32, height: 32)
           }
         let button = barButton(
           NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
-          tip: Self.shotKey(for: item) == nil ? tip : Self.tip(for: item, name: label),
+          tip: mode == .pinShot && item == .output(.pin)
+            ? tip : (Self.shotKey(for: item) == nil ? tip : Self.tip(for: item, name: label)),
           label: label, action: #selector(clicked(_:)), size: size)
         button.tag = buttons.count
+        if size.width == 32,
+          let width = button.constraints.first(where: { $0.firstAttribute == .width })
+        {
+          compactableWidths.append(width)
+        }
         switch item {
-        case .output(.copy):
+        case .output(.pin) where mode == .pinShot, .output(.copy):
           // 拷贝：28 pt 强调色实心圆 + 对勾（主按钮），不出悬停底
           button.showsHover = false
           button.layer?.backgroundColor = Style.Shot.accent.cgColor
@@ -379,9 +433,11 @@ final class EditorToolbar: PopView {
   static func shotKey(for item: Item) -> ShotKey? {
     switch item {
     case .tool(let tool): ShotKey(tool)
+    case .erase: .erase
     case .undo: .undo
     case .redo: .redo
     case .output(.recognize): .recognize
+    case .output(.inspect): .inspect
     case .output(.pin): .pin
     case .output(.save): .save
     case .output(.copy): .copy
@@ -481,7 +537,8 @@ final class EditorToolbar: PopView {
   }
 
   /// 当前工具的底块滑过去、图标换成强调色上的符号色（白，黄色这类亮色上是深色）；撤销 / 重做没得做时变灰。跟着鼠标移动一直在调，状态没变就不动
-  func update(tool: Annotation.Tool?, canUndo: Bool, canRedo: Bool, cropping: Bool = false) {
+  func update(tool: Annotation.Tool?, canUndo: Bool, canRedo: Bool, cropping: Bool = false, canCaption: Bool = false) {
+    button(for: .caption)?.isEnabled = canCaption
     if let state, state.tool == tool, state.canUndo == canUndo, state.canRedo == canRedo,
       state.cropping == cropping
     {
@@ -889,6 +946,7 @@ final class StyleBar: HUDBar {
   var onFontStep: (Int) -> Void = { _ in }
   /// 点了字号的数字：调用方在这颗钮旁弹出档位菜单（HUD 菜单归调用方管：同时最多开一个、Esc 先收它）
   var onFontMenu: (NSView) -> Void = { _ in }
+  var onWatermarkMenu: (NSView, Bool) -> Void = { _, _ in }
   /// 选中序号时编号的 − / +（拍板 O2）
   var onNumber: (Int) -> Void = { _ in }
   /// 打码托盘上的「自动」：找出手机号、邮箱这些自动打码（拍板 C5）
@@ -902,6 +960,10 @@ final class StyleBar: HUDBar {
   /// 现在排着的那个取色点（吸管取过色才有）：换了颜色要重排
   private var custom: Int?
   private var style: Annotation.Style?
+  private var selectionMix = Annotation.SelectionStyle()
+  private var watermark: Annotation.Watermark?
+  private var watermarkAngle: BarButton?
+  private var watermarkOpacity: BarButton?
   private var colors: [Swatch] = []
   private var weights: [Swatch] = []
   private var options: [BarButton] = []
@@ -912,6 +974,7 @@ final class StyleBar: HUDBar {
   /// 托盘高（工具栏放哪时要给它留地方）
   static let height: CGFloat = 34
 
+  /// 截图样式托盘在窗口内取样，录屏参数行直接复用下面的色点控件。
   init() {
     super.init(radius: Style.Radius.card, height: Self.height)
     stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
@@ -924,40 +987,66 @@ final class StyleBar: HUDBar {
 
   /// 换了工具就重排内容（色点只给有颜色的工具、三档或字号、选项分段、选中序号时的编号），样式变了只改选中状态（色点 pop）。
   /// number：选中的是序号时它的编号（托盘多一段「编号 − n +」）；别的 nil
-  func update(tool: Annotation.Tool, style: Annotation.Style, number: Int? = nil) {
-    if tool != self.tool || (number == nil) != (self.number == nil) || style.custom != custom {
+  func update(
+    tool: Annotation.Tool, style: Annotation.Style, number: Int? = nil,
+    selection: Annotation.SelectionStyle = .init(), watermark: Annotation.Watermark? = nil
+  ) {
+    let oldMix = selectionMix
+    let oldWatermark = self.watermark
+    self.watermark = watermark
+    selectionMix = selection
+    let watermarkChanged =
+      oldWatermark?.angle != watermark?.angle || oldWatermark?.opacity != watermark?.opacity
+    if tool != self.tool || (number == nil) != (self.number == nil) || style.custom != custom
+      || oldMix.mixedTools != selection.mixedTools || watermarkChanged
+    {
       rebuild(for: tool, numbered: number != nil, custom: style.custom)
       self.tool = tool
       self.custom = style.custom
       self.style = nil
     }
     self.number = number
-    numberValue?.stringValue = number.map(String.init) ?? ""
-    guard style != self.style else { return }
+    numberValue?.stringValue = number.map(style.counterFormat.label) ?? ""
+    guard style != self.style || oldMix != selection || watermarkChanged else { return }
+    if let watermark {
+      if let watermarkAngle { Self.setValue(watermarkAngle, "角度 \(Int(watermark.angle))°") }
+      if let watermarkOpacity {
+        Self.setValue(watermarkOpacity, "透明度 \(Int((watermark.opacity * 100).rounded()))%")
+      }
+    }
     if let sizeValue {
-      Self.setValue(sizeValue, Self.sizeText(style.textSize))
-      sizeValue.setAccessibilityValue(Self.sizeText(style.textSize))
+      Self.setValue(sizeValue, selection.font ? "混合" : Self.sizeText(style.textSize))
+      sizeValue.setAccessibilityValue(selection.font ? "混合字号" : Self.sizeText(style.textSize))
     }
     let animated = self.style != nil
     self.style = style
     // 取过色时亮的是取色点（tag -1），预设色都不亮
     for swatch in colors {
       swatch.setChosen(
-        style.custom == nil ? swatch.tag == style.color.rawValue : swatch.tag == -1,
+        !selection.color
+          && (style.custom == nil ? swatch.tag == style.color.rawValue : swatch.tag == -1),
         animated: animated)
     }
     // 序号拖角改过大小时三档都不亮
     for swatch in weights {
       swatch.setChosen(
-        style.diameter == nil && swatch.tag == style.weight.rawValue, animated: animated)
+        !selection.weight && style.diameter == nil && swatch.tag == style.weight.rawValue,
+        animated: animated)
     }
-    for button in options { Self.mark(button, on: button.tag == style.option) }
+    let activeOption = tool == .counter ? style.counterFormat.rawValue : style.option
+    for button in options {
+      let chosen = !selection.option && button.tag == activeOption
+      Self.mark(button, on: chosen)
+      if tool == .counter { button.setAccessibilityValue(chosen ? "已选中" : "未选中") }
+    }
   }
 
   private func rebuild(for tool: Annotation.Tool, numbered: Bool, custom: Int?) {
     for view in stack.arrangedSubviews { view.removeFromSuperview() }
     sizeValue = nil
     numberValue = nil
+    watermarkAngle = nil
+    watermarkOpacity = nil
     colors =
       tool.hasColor
       ? Annotation.Palette.allCases.map { color in
@@ -1003,6 +1092,18 @@ final class StyleBar: HUDBar {
       dropper.heightAnchor.constraint(equalToConstant: 26).isActive = true
       views.append(dropper)
     }
+    if selectionMix.mixedTools {
+      weights = []
+      options = []
+      let hint = NSTextField(labelWithString: "混合工具 · 仅改颜色")
+      hint.font = .systemFont(ofSize: 11)
+      hint.textColor = Style.HUD.secondaryText
+      views += [barSeparator(), hint]
+      views.forEach(stack.addArrangedSubview)
+      preferredSize = CGSize(
+        width: ceil(stack.fittingSize.width + 2 * Self.materialInset), height: Self.height)
+      return
+    }
     if !colors.isEmpty { views.append(barSeparator()) }
     views += weights
     if tool == .text {
@@ -1039,7 +1140,18 @@ final class StyleBar: HUDBar {
       chip.toolTip = String(localized: "改这个序号的编号")
       views += [barSeparator(), chip]
     }
-    options = tool.optionOrder.map { index in
+    if let watermark {
+      let angle = Self.chipButton(
+        "角度 \(Int(watermark.angle))°", target: self, action: #selector(openWatermarkAngle(_:)),
+        label: "水印角度")
+      let opacity = Self.chipButton(
+        "透明度 \(Int((watermark.opacity * 100).rounded()))%", target: self,
+        action: #selector(openWatermarkOpacity(_:)), label: "水印透明度")
+      watermarkAngle = angle
+      watermarkOpacity = opacity
+      views += [barSeparator(), angle, opacity]
+    }
+    options = (watermark == nil ? tool.optionOrder : []).map { index in
       let title = tool.optionTitles[index]
       let button = BarButton(title: title, target: self, action: #selector(pickOption(_:)))
       button.isBordered = false
@@ -1181,6 +1293,11 @@ final class StyleBar: HUDBar {
   }
 
   @objc private func pickOption(_ sender: NSButton) { onOption(sender.tag) }
+  /// 在当前按钮旁展开水印角度菜单。
+  @objc private func openWatermarkAngle(_ sender: NSButton) { onWatermarkMenu(sender, true) }
+  /// 在当前按钮旁展开水印透明度菜单。
+  @objc private func openWatermarkOpacity(_ sender: NSButton) { onWatermarkMenu(sender, false) }
+
   @objc private func smallerFont() { onFontStep(-1) }
   @objc private func largerFont() { onFontStep(1) }
   @objc private func openFontMenu(_ sender: NSButton) { onFontMenu(sender) }
@@ -1206,11 +1323,26 @@ extension HUDMenu {
   }
 
   static var fontMenuLabel: String { String(localized: "字号") }
+  /// 可辨认的水印角度与透明度档位，两个标注画布共用。
+  static func watermarkValues(
+    current: Annotation.Watermark, angle: Bool, pick: @escaping (CGFloat) -> Void
+  ) -> HUDMenu {
+    let values: [CGFloat] =
+      angle ? [-60, -45, -30, 0, 30, 45, 60, 90] : [0.1, 0.2, 0.35, 0.5, 0.75, 1]
+    return HUDMenu(
+      values.map { value in
+        Entry(
+          title: angle ? "\(Int(value))°" : "\(Int((value * 100).rounded()))%",
+          checked: value == (angle ? current.angle : current.opacity)
+        ) { pick(value) }
+      }, label: angle ? "水印角度" : "水印透明度")
+  }
+
 }
 
 /// 托盘里的色点 / 粗细点：选中时外圈 2 pt 品牌粉环（离点 2 pt）、整体放大 1.1（pop）。
 /// 环用圆角 + 描边的普通图层：自己加的 CAShapeLayer 不继承屏幕的 contentsScale，Retina 上发糊
-private final class Swatch: BarButton {
+final class Swatch: BarButton {
   private let body = CALayer()
   private let ring = CALayer()
   private var chosen = false
@@ -1281,7 +1413,25 @@ final class HUDMenu: HUDBar {
     let title: String
     var key: String? = nil
     var checked = false
+    var enabled = true
     let action: () -> Void
+  }
+
+  static let annotationClipboardLabel = "标注剪贴板"
+
+  /// 两个画布复用命令的显示名称、键帽和不可用状态。
+  static func annotationClipboard(
+    canCopy: Bool, canPaste: Bool, perform: @escaping (AnnotationClipboard.Action) -> Void
+  ) -> HUDMenu {
+    HUDMenu(
+      AnnotationClipboard.Action.allCases.map { action in
+        Entry(
+          title: action.title, key: action.availableKeyLabel,
+          enabled: action == .copy ? canCopy : canPaste
+        ) {
+          perform(action)
+        }
+      }, label: annotationClipboardLabel)
   }
 
   var onDismiss: () -> Void = {}
@@ -1380,25 +1530,31 @@ private final class HUDMenuRow: NSView {
     setAccessibilityLabel(entry.title)
     setAccessibilityHelp(entry.key)
     setAccessibilityValue(entry.checked ? String(localized: "已选中") : nil)
+    setAccessibilityEnabled(entry.enabled)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-  override func mouseEntered(with event: NSEvent) { hovering = true }
+  override func mouseEntered(with event: NSEvent) { hovering = entry.enabled }
   override func mouseExited(with event: NSEvent) { hovering = false }
   override func mouseDown(with event: NSEvent) {}
 
   override func mouseUp(with event: NSEvent) {
-    if bounds.contains(convert(event.locationInWindow, from: nil)) { onPick() }
+    if entry.enabled, bounds.contains(convert(event.locationInWindow, from: nil)) { onPick() }
   }
 
   override func accessibilityPerformPress() -> Bool {
+    guard entry.enabled else { return false }
     onPick()
     return true
   }
 
   override func draw(_ dirtyRect: NSRect) {
+    let dimmed = entry.enabled ? nil : NSGraphicsContext.current?.cgContext
+    dimmed?.saveGState()
+    dimmed?.setAlpha(0.35)
+    defer { dimmed?.restoreGState() }
     if hovering {
       Style.HUD.hoverFill.setFill()
       NSBezierPath(

@@ -34,6 +34,7 @@ import Foundation
     Prefs.notesDeckDisplay,
     // 平滑滚动：反不反向跟着这台 Mac 接的鼠标（另一台可能只有触控板；添没添加见 Feature.syncsAddition）
     Prefs.smoothScrollReverseVertical, Prefs.smoothScrollReverseHorizontal,
+    Feature.windowSwitcher.prefsKey, Feature.windowLayout.prefsKey,
     Prefs.statusItemVisible,
     Prefs.clipboardHideOnUnfocus, Prefs.floatingPinned,
     // 保持唤醒的定时跟着这台 Mac（拍板 B4）
@@ -300,7 +301,7 @@ import Foundation
       guard let data = defaults.data(forKey: action.prefsKey),
         let hotKey = try? JSONDecoder().decode(HotKey.self, from: data)
       else { continue }
-      if let first = owners[hotKey] {
+      if let first = owners[hotKey], !action.sharesLayoutKey(with: first, hotKey: hotKey) {
         return String(localized: "「\(first.title)」和「\(action.title)」")
       }
       owners[hotKey] = action

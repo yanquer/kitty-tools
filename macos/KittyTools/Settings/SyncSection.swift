@@ -3,6 +3,7 @@
 // 服务器、状态、停止 / 立即同步，「同步的内容」每类一个勾（A3，这台电脑自己的），其他电脑。第五轮体检：服务器不认密码时
 // 「更新密码…」（E1，表单 SyncPasswordForm 在 SyncServerForm.swift）、连服务器时「停止同步…」先确认、http 连着时服务器名后面
 // 一个橙色的「未加密」（U2）；刘海岛「打开同步设置」推进到 设置 › 通用 › 同步 这一页（U1，设置改版起这一节在子页里）。
+// 一键开启 iCloud 同步，由应用自动管理普通云盘中的固定目录；已有自选文件夹继续兼容，打开 iCloud 开关后切换到固定云盘目录。
 
 import AppKit
 import SwiftUI
@@ -36,9 +37,9 @@ struct SyncSection: View {
   @State private var looking = false
   /// 每分钟走一下：「上次同步：3 分钟前」自己往前走（便签关着时没有新的一轮来刷新）
   @State private var tick = Date.now
-  /// 要不要和文件夹里的合在一起（确认框开着时有值）
-  @State private var joining: Joining?
   /// 勾上会是第一次合的那一类（NoteSyncer.joins）：先问合不合在一起，确认框开着时有值
+  /// 选中的目录有已有同步记录时等待确认。
+  @State private var joining: Joining?
   @State private var confirming: String?
   /// 「连接服务器」的表单开着
   @State private var connecting = false
@@ -52,6 +53,7 @@ struct SyncSection: View {
   static let stopMessage: LocalizedStringResource =
     "会删掉钥匙串里存的密码和这台 Mac 上那份服务器文件的副本，再连接要重新填写、重新下载；服务器上的文件留着，这台 Mac 上的便签和别的数据也不动。"
 
+  /// 文件夹首次合并前展示已有设备和便签数量。
   struct Joining {
     var folder: URL
     var devices: Int
@@ -60,6 +62,17 @@ struct SyncSection: View {
 
   var body: some View {
     Section {
+      Toggle(
+        isOn: Binding { syncer.iCloudEnabled } set: { enabled in
+          if enabled { syncer.enableICloud() } else { syncer.disable() }
+        }
+      ) {
+        Text("iCloud 同步")
+        Text("使用同一 Apple 账户的 Mac 通过 iCloud 云盘同步")
+        if syncer.iCloudEnabled, syncer.folder == nil, let trouble {
+          Text(trouble).foregroundStyle(.orange)
+        }
+      }
       if let folder = syncer.folder {
         folderRow(folder)
           .confirmationDialog(
@@ -92,8 +105,20 @@ struct SyncSection: View {
           detail: "启动器里的网页搜索和快捷链接", feature: .launcher, isOn: launcherOn)
         part(
           SyncRecords.Kind.services.rawValue, title: SyncRecords.Kind.services.titleResource,
-          detail: "服务、顺序和设置，密钥不同步", info: "别的 Mac 上要自己填一次密钥。", feature: .translate,
+          detail: "服务、顺序、设置和加密密钥", info: "加密密钥由同一 Apple 账户的 iCloud 钥匙串传递。", feature: .translate,
           isOn: translateOn)
+        if let secrets = syncer.secretSync {
+          LabeledContent {
+            if case .failed = secrets.status {
+              Text(secretStatus(secrets)).foregroundStyle(.orange)
+            } else {
+              Text(secretStatus(secrets)).foregroundStyle(.secondary)
+            }
+          } label: {
+            Text("翻译密钥")
+            Text("同一 Apple 账户并开启 iCloud 钥匙串后自动接入")
+          }
+        }
         part(
           SyncRecords.Kind.statuses.rawValue, title: SyncRecords.Kind.statuses.titleResource,
           detail: "状态屏里自己写的那几个状态", feature: .statusScreen, isOn: statusScreenOn)
@@ -112,7 +137,7 @@ struct SyncSection: View {
           Text(peersLine)
         }
         .settingsAnchor(.generalSyncPeers)
-      } else {
+      } else if !syncer.iCloudEnabled {
         offRow
       }
     } header: {
@@ -124,11 +149,24 @@ struct SyncSection: View {
       }
       .settingsAnchor(.generalSync)
     } footer: {
-      SectionFootnote("同步文件夹（连服务器时是服务器上那个文件夹）里是不加密的文本文件和图片，能打开它的人都看得到。")
+      SectionFootnote(
+        "勾上的几类在几台电脑之间保持一样，取消一类只是不再同步它。翻译密钥使用随机密钥加密，解密密钥由同一 Apple 账户的 iCloud 钥匙串传递；其他内容以文本文件和图片保存在同步文件夹（连服务器时是服务器上那个文件夹）里，能打开这个文件夹的人都看得到。每台电脑只往自己的那份里写、读所有电脑的，改动一般几十秒到几分钟传过去（看同步盘多快；连服务器时大约一分钟一轮）。两台都改了同一条时，后改的留下（便签的另一版放进「最近删除」）；别处删掉的片段、收藏和生词，这台 Mac 上只是不再收藏；一轮要删的太多会先停下来问。停止同步后，文件夹里的东西留着，这台 Mac 上的也不动。"
+      )
     }
   }
 
   // MARK: 没开
+
+  /// 独立展示密钥的自动解锁和失败状态，等待钥匙串时其他同步内容继续处理。
+  private func secretStatus(_ secrets: SecretSync) -> String {
+    switch secrets.status {
+    case .preparing: "正在准备加密同步…"
+    case .waiting: "等待 iCloud 钥匙串，请确认系统已开启「密码与钥匙串」同步"
+    case .ready: "已自动解锁，随翻译服务同步"
+    case .paused: "随翻译服务暂停"
+    case .failed(let reason): reason
+    }
+  }
 
   private var offRow: some View {
     LabeledContent {
@@ -227,6 +265,7 @@ struct SyncSection: View {
     }
   }
 
+  /// 启用检查过的目录，并将执行层的失败原因显示在设置页。
   private func start(_ folder: URL) {
     isBusy = true
     looking = true
@@ -247,6 +286,8 @@ struct SyncSection: View {
           if let server = syncer.server {
             Label(Self.shown(server: server), systemImage: "server.rack")
               .help("\(server.absoluteString)（\(syncer.serverUser ?? "")）")
+          } else if syncer.iCloudEnabled {
+            Label("iCloud", systemImage: "icloud")
           } else {
             Label(folder.lastPathComponent, systemImage: "folder")
               .help(Self.shown(folder))
@@ -296,7 +337,7 @@ struct SyncSection: View {
         }
       }
     } label: {
-      Text(syncer.server == nil ? "同步文件夹" : "同步服务器")
+      Text(syncer.iCloudEnabled ? "同步状态" : syncer.server == nil ? "同步文件夹" : "同步服务器")
       Text(statusLine)
       if syncer.newKindsHint {
         Text("现在也能同步设置、片段和收藏这些了：在下面勾上要同步的几类，勾的时候先问合不合在一起")
@@ -418,7 +459,9 @@ struct SyncSection: View {
       // 第一轮还没合完（或者合之前就停了）时不知道有没有
       return syncer.lastSync == nil
         ? String(localized: "同步一轮之后列在这里")
-        : syncer.server == nil
+        : syncer.iCloudEnabled
+          ? String(localized: "还没有——在另一台 Mac 的同步设置开启 iCloud 同步")
+          : syncer.server == nil
           ? String(localized: "还没有——在另一台电脑的 设置 › 通用 › 同步 里选同一个文件夹")
           : String(localized: "还没有——在另一台电脑的 设置 › 通用 › 同步 里连同一个服务器上的同一个文件夹")
     }
@@ -443,8 +486,7 @@ struct SyncSection: View {
   }
 
   /// iCloud 云盘在本机的位置（选文件夹的面板先指到这里）
-  static let iCloudDrive = FileManager.default.homeDirectoryForCurrentUser.appending(
-    path: "Library/Mobile Documents/com~apple~CloudDocs", directoryHint: .isDirectory)
+  static let iCloudDrive = NoteSyncDisk.iCloudDrive
 
   /// 服务器那一行：文件夹的名字（同文件夹那一行；整个网址和用户名悬停看），地址就是根的时候是主机名
   static func shown(server: URL) -> String {

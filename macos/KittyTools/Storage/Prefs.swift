@@ -161,6 +161,8 @@ enum Prefs {
   static let translateCopyTwice = "translateCopyTwice"
   /// 查单个词时在结果区最上面出系统词典的释义（D4）
   static let translateSystemDictionary = "translateSystemDictionary"
+  /// 系统翻译的模式：自动优先离线、仅离线、在线快捷指令；与设置一起导出和同步。
+  static let translateAppleMode = "translateAppleMode"
   /// 查单个词时大模型按词典格式回答：读音、词性释义、例句（D4）
   static let translateWordMode = "translateWordMode"
   /// 三块主面板拖出来的大小（2026-11-05 拍板 W1 W2）：宽度（pt）、启动器 / 剪贴板最多露几行（x.5）、翻译浮窗最高多高（pt）。
@@ -219,6 +221,8 @@ enum Prefs {
   static let scrollCaptureSpeed = "scrollCaptureSpeed"
   /// 框选时保持屏幕原色（2026-11-06 用户：截图时像蒙了一层粉色滤镜，取色不友好）：打开后不压暗、悬停的窗口只描边不染色、
   /// 放大镜的十字带只描边。默认关（照 Whisker 压暗 + 粉色高亮）；截图、截图翻译 / 识字、录屏的框选都管
+  /// 静态截图包含按热键时的鼠标指针，默认关闭。
+  static let screenshotShowsCursorLegacy = "screenshotShowsCursor"
   static let screenshotKeepsColors = "screenshotKeepsColors"
   /// 框选时显示操作提示（2026-11-17 拍板 A1–A2，默认开）：刚开始框选时屏幕上方那条 3 秒的提示（拖动框选 · 单击选中 · …）。
   /// 关掉只关这一条：操作被挡下时临时说的那一句（flashHint）照出。截图、截图翻译 / 识字、录屏的框选都管
@@ -441,9 +445,16 @@ enum Prefs {
   /// 钥匙串 NoteSyncer.passwordKey）。这时 notesSyncFolder 是数据目录里的镜像。同样是这台电脑自己的状态、**不注册默认值**
   nonisolated static let syncServer = "syncServer"
   nonisolated static let syncServerUser = "syncServerUser"
+  /// 用户选择的 iCloud 同步开关及本机账户标识，只留本机，不注册默认值。
+  nonisolated static let syncICloudEnabled = "syncICloudEnabled"
+  nonisolated static let syncICloudAccount = "syncICloudAccount"
   /// 这台电脑上不同步的几部分（全局同步 A3：设置页每类一个勾；"notes" 和 SyncRecords.Kind 的名字），同样是这台电脑自己的
   /// 状态、不注册默认值（没有 = 都同步）
   nonisolated static let syncSkipped = "syncSkipped"
+  /// 首次自动准备加密同步时的候选密钥编号，按库编号后缀存储；仅含编号，不注册默认值。
+  nonisolated static let syncSecretsCandidate = "syncSecretsCandidate"
+  /// 密钥写入中断的本机恢复记录，按同步库编号后缀存密文，不注册默认值。
+  nonisolated static let syncSecretsRecovery = "syncSecretsRecovery"
   /// 设置页「同步」那一节要不要说「现在也能同步别的几类」（从只同步便签的版本升上来时存下，勾上哪一类、看过那一节就删；NoteSyncer），
   /// 同样是这台电脑自己的状态、不注册默认值
   nonisolated static let syncNewKindsHint = "syncNewKindsHint"
@@ -550,6 +561,51 @@ enum Prefs {
   nonisolated static let clipboardSnippetExpand = "clipboardSnippetExpand"
   nonisolated static let clipboardSnippetExcluded = "clipboardSnippetExcluded"
 
+  /// 窗口管理，拖到屏幕边缘吸附。
+  nonisolated static let layoutSnapping = "layoutSnapping"
+  /// 窗口管理，拖离吸附区域时还原尺寸。
+  nonisolated static let layoutUnsnap = "layoutUnsnap"
+  /// 窗口管理，窗口之间的间距（点）。
+  nonisolated static let layoutGap = "layoutGap"
+  /// 窗口管理，屏幕边缘间距（点）。
+  nonisolated static let layoutEdgeGap = "layoutEdgeGap"
+  /// 窗口管理，放大缩小的尺寸步长（点）。
+  nonisolated static let layoutStep = "layoutStep"
+  /// 窗口管理，自定义宽度，0–1 为屏幕比例，其他为点。
+  nonisolated static let layoutWidth = "layoutWidth"
+  /// 窗口管理，自定义高度，0–1 为屏幕比例，其他为点。
+  nonisolated static let layoutHeight = "layoutHeight"
+  /// 窗口管理，接近最大化的比例。
+  nonisolated static let layoutAlmost = "layoutAlmost"
+  /// 窗口管理，层叠窗口的错位距离（点）。
+  nonisolated static let layoutCascade = "layoutCascade"
+  /// 窗口管理，待办窗口预留宽度（点）。
+  nonisolated static let layoutSidebar = "layoutSidebar"
+  /// 窗口管理，分区与条带按屏幕方向适配横竖排布。
+  nonisolated static let layoutPortrait = "layoutPortrait"
+  /// 窗口管理，跨屏时按可用区域比例映射位置和尺寸。
+  nonisolated static let layoutProportions = "layoutProportions"
+  /// 窗口管理，重复动作的七种策略，使用 WindowLayoutRepeat 的稳定存储名。
+  nonisolated static let layoutRepeat = "layoutRepeat"
+  /// 窗口管理，窗口管理停用的 App（bundle id 数组）。
+  nonisolated static let layoutIgnoredApps = "layoutIgnoredApps"
+  /// 窗口管理，八个边缘和角落的动作，按位置顺序用逗号分隔。
+  nonisolated static let layoutSnapAreas = "layoutSnapAreas"
+  /// 窗口管理，拖拽吸附所需修饰键，none / option / control / shift / command。
+  nonisolated static let layoutSnapModifier = "layoutSnapModifier"
+  /// 窗口管理，鼠标侧键的动作映射，JSON 数组。
+  nonisolated static let layoutMouseBindings = "layoutMouseBindings"
+  /// 窗口管理，新建窗口自动执行的动作，空字符串表示关闭。
+  nonisolated static let layoutNewWindowAction = "layoutNewWindowAction"
+  /// 窗口管理，双击标题栏执行的动作，空字符串表示关闭。
+  nonisolated static let layoutDoubleClick = "layoutDoubleClick"
+  /// 窗口管理，放大缩小时围绕窗口中心调整。
+  nonisolated static let layoutKeepCentered = "layoutKeepCentered"
+  /// 窗口管理，缩小和折半动作的最小宽度占屏幕比例。
+  nonisolated static let layoutMinimumWidth = "layoutMinimumWidth"
+  /// 窗口管理，缩小和折半动作的最小高度占屏幕比例。
+  nonisolated static let layoutMinimumHeight = "layoutMinimumHeight"
+
   /// 访达右键（第十一族，2026-11-08，FinderLink）：扩展把动作交过来时带的凭证（App 第一次启动时生成，FinderLink.ensureKey；
   /// 扩展从 App 的偏好里读）。这台电脑自己的、**不注册默认值**：不跟着导出 / 导入、同步走
   nonisolated static let finderMenuKey = "finderMenuKey"
@@ -611,7 +667,7 @@ enum Prefs {
   /// 不再两个窗一起出来）。这台电脑自己的状态，不注册默认值
   static let accessibilityRequested = "accessibilityRequested"
   static let screenRecordingRequested = "screenRecordingRequested"
-  /// 自动检查更新（启动后一次、之后每天一次）
+  /// 自动检查更新默认关闭，启用后启动检查一次、之后每天一次
   static let updateAutoCheck = "updateAutoCheck"
   /// 已经用刘海岛提示过的新版本号（后台检查每个版本只提示一次）
   static let updateNotifiedVersion = "updateNotifiedVersion"
@@ -786,6 +842,29 @@ enum Prefs {
       launchpadPinchSense: PinchRecognizer.Sensitivity.standard.rawValue,
       launchpadCorner: LaunchpadCornerOption.off.rawValue,
       dockPreviewDelay: 400,
+      layoutSnapping: true,
+      layoutUnsnap: true,
+      layoutGap: 0.0,
+      layoutEdgeGap: 0.0,
+      layoutStep: 30.0,
+      layoutWidth: 1680.0,
+      layoutHeight: 1050.0,
+      layoutAlmost: 0.9,
+      layoutCascade: 30.0,
+      layoutSidebar: 400.0,
+      layoutPortrait: true,
+      layoutProportions: true,
+      layoutRepeat: WindowLayoutRepeat.across.rawValue,
+      layoutIgnoredApps: [String](),
+      layoutSnapAreas:
+        "topLeft,maximize,topRight,leftHalf,rightHalf,bottomLeft,bottomHalf,bottomRight",
+      layoutSnapModifier: "none",
+      layoutMouseBindings: "[]",
+      layoutNewWindowAction: "",
+      layoutDoubleClick: "",
+      layoutKeepCentered: true,
+      layoutMinimumWidth: 0.25,
+      layoutMinimumHeight: 0.25,
       dockPreviewCmdTab: true,
       dockPreviewClickHide: false,
       dockPreviewClickStyle: DockClick.Style.hide.rawValue,
@@ -806,7 +885,7 @@ enum Prefs {
       finderOpenWithApps: finderOpenWithDefault,
       panelSqueezeEntrance: false,
       floatingPinned: false,
-      updateAutoCheck: true,
+      updateAutoCheck: false,
       updateInstallOnQuit: true,
       updateEarlyAccess: false,
       clipboardRetentionDays: 7,
@@ -835,6 +914,7 @@ enum Prefs {
       translateCopyToTranslate: false,
       translateCopyTwice: false,
       translateSystemDictionary: true,
+      translateAppleMode: AppleTranslation.Mode.automatic.rawValue,
       translateWordMode: true,
       translateWordRecording: true,
       translateWordAccent: "us",
@@ -1053,6 +1133,9 @@ enum Prefs {
   ) {
     // 只看用户自己存过的值（registerDefaults 给的默认不在持久域里）
     let domain = domainName.flatMap(defaults.persistentDomain(forName:)) ?? [:]
+    if domain[screenshotCursor] == nil, let previous = domain[screenshotShowsCursorLegacy] as? Bool {
+      defaults.set(previous, forKey: screenshotCursor)
+    }
     if domain[clipboardExcludedBundleIDs] == nil,
       let old = domain[clipboardExcludedAppsLegacy] as? [String]
     {

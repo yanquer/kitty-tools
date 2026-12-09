@@ -7,7 +7,7 @@
 // 认元素时是窗口里指针下最小的那一层，滚轮往上大一层、往下小一层，Tab 只认窗口，见 hoverStack）、单击选中悬停的那块，
 // 拖出或单击后进入调整：整条边和四角都能拖（悬停的边加粗、手柄放大）、拖动平移、方向键微调（⇧ 10 点）、
 // ⌘ / ⌥ + 方向键推 / 收那条边；尺寸胶囊点数字输入像素宽高、比例菜单锁比例；右键没有标注时回到待选，有标注时只提示；
-// 放大镜显示中心像素的色值（C 复制），按住 ⌘ 出整屏十字准线；S 长截图、T 钉图、O 识字；
+// 放大镜显示中心像素的色值（单按 ⇧ 切换 HEX / RGB，C 复制当前格式），按住 ⌘ 出整屏十字准线；S 长截图、T 钉图、O 识字；
 // 标注 1–0（矩形、椭圆、箭头、直线、画笔、荧光笔、文字、序号、打码（模糊 / 像素）、聚光灯，⇧ 画正方形 / 45° 线，再按一次收起；
 // 序号单击放、画笔一路累点），画完自动选中（工具保持）：粉色虚线框 + 手柄，拖手柄改大小（矩形类四角 + 边中点；⇧ 约束、⌥ 从中心）、拖箭头中间的手柄弯曲
 // （⇧ 对称、拖回弦上拉直、双击拉直）、拖本体移动（⇧ 锁轴）、⌥ 拖动复制、⌘D 复制、改颜色粗细、⌫ 删除、双击文字重新编辑，
@@ -65,6 +65,8 @@ final class SelectionView: NSView, NSTextViewDelegate {
   var untranslated: (image: CGImage, selection: CGRect)?
   /// 就地翻译到字号下限也放不下的段：挂在选区外的译文卡片（2026-11-08 拍板 B1–B4）；选区一变、✕、Esc 收起
   var translationCard: TranslationCard?
+  /// 仅真实截图会话建立自动扫码层，屏外测试不会自行运行 Vision。
+  var codes: SelectionCodes?
   /// 贴了译文的那张冻结帧、现在图上是不是换回了原文在看（卡片上的「看原文」，第二轮 E1；不重新请求）
   var translated: CGImage?
   var showingOriginal = false
@@ -124,8 +126,23 @@ final class SelectionView: NSView, NSTextViewDelegate {
 
   // 标注（截图模式）。截图自检直接设它们摆出各种状态
   var annotations: [Annotation] = [] { didSet { syncAnnotations() } }
+  var annotationClipboard = AnnotationClipboard.shared
   var tool: Annotation.Tool? { didSet { refresh() } }
-  var selectedAnnotation: UUID? { didSet { refresh() } }
+  var selectedAnnotation: UUID? {
+    didSet {
+      extraSelected = []
+      refresh()
+    }
+  }
+  var extraSelected: Set<UUID> = [] { didSet { refresh() } }
+  var marquee: CGRect? { didSet { annotationCanvas?.marquee = marquee } }
+  var selectedItems: [Annotation] {
+    Annotation.selected(in: annotations, primary: selectedAnnotation, extras: extraSelected)
+  }
+  var selectionMix: Annotation.SelectionStyle { Annotation.selectionStyle(selectedItems) }
+  var canEditCaption: Bool {
+    !isDraggingAnnotation && selectedItems.count == 1 && selected?.acceptsCaption == true
+  }
   /// 新标注用的颜色和粗细
   var style = Annotation.Style()
   /// 正在拖出来的标注
@@ -142,6 +159,7 @@ final class SelectionView: NSView, NSTextViewDelegate {
     let id: UUID?
     let origin: CGPoint
     var style: Annotation.Style
+    var isCaption = false
   }
 
   enum Drag {
@@ -160,9 +178,16 @@ final class SelectionView: NSView, NSTextViewDelegate {
     case resizeAnnotation(Annotation, Annotation.Handle, before: [Annotation], offset: CGVector)
     /// 按住工具栏的空白处（把手、按钮之间、两头、分隔线）拖：挪开工具栏（issue #65）；origin 是按下时栏的左下角
     case moveToolbar(start: CGPoint, origin: CGPoint)
+    case groupMove(
+      start: CGPoint, before: [Annotation], originals: [Annotation], ids: Set<UUID>,
+      copySource: Set<UUID>?)
+    case marquee(start: CGPoint, before: Set<UUID>)
   }
 
   var annotationCanvas: AnnotationCanvas?
+  var erasing = false
+  var eraseBefore: [Annotation]?
+  var erasePoint: CGPoint?
   /// 标注层下面的聚光灯压暗（偶奇填充：选区 + 洞，见 AnnotationCanvas）
   private let dimCanvas = Canvas()
   let spotlightDim = CAShapeLayer()
@@ -203,12 +228,21 @@ final class SelectionView: NSView, NSTextViewDelegate {
   var toolbarOrigin: CGPoint? { didSet { if toolbarOrigin != oldValue { refresh() } } }
   /// 按 H 藏起了工具栏、样式托盘和尺寸胶囊（issue #65）：这一次截图里一直藏着（重新框也是），再按一次回来
   var barsHidden = false { didSet { refresh() } }
+  let infoFormatHint = CATextLayer()
   /// 录屏的录制条（截图工具栏的位置）
   var recordBar: RecordBar?
   /// 开着的 HUD 菜单（同时最多一个）：Esc、点外面先收它
   var hudMenu: HUDMenu?
   /// 放大镜上次取样的像素和色值（像素没变就不重取）
-  var sampled: (x: Int, y: Int, hex: String)?
+  var sampled: (x: Int, y: Int, hex: String, rgb: String)?
+  /// 缓存还要跟取色格式比：指针不动或移回另一块屏时，也更新信息卡
+  var sampledUsesRGB = false
+
+  /// 放大镜显示和复制共用的当前色值；交互测试核对格式切换结果
+  var sampledColor: String? {
+    guard let sampled else { return nil }
+    return session.colorUsesRGB ? sampled.rgb : sampled.hex
+  }
   /// 上次画的悬停窗口：换到别的窗口 / 桌面时，洞和高亮框磁吸变形过去（S5）
   var shownHover: CGRect?
   /// 指针下这一点上的几层（认元素时，见 hoverStack）
@@ -275,7 +309,7 @@ final class SelectionView: NSView, NSTextViewDelegate {
   /// 放大镜取样边长（像素，奇数才有中心）、每个像素放大后的边长（点）、下方信息卡高度
   static let loupePixels = 15
   private static let loupeCell: CGFloat = 9
-  private static let infoHeight: CGFloat = 40
+  private static let infoHeight: CGFloat = 60
 
   init(
     image: CGImage, windows: [CGRect] = [], owners: [[pid_t]] = [],
@@ -480,14 +514,17 @@ final class SelectionView: NSView, NSTextViewDelegate {
   /// 按住 ⌘ 的十字准线画着没有（交互测试读它）
   var showsCrosshair: Bool { crossLight.path != nil }
   /// 放大镜下面贴不贴色值卡：截图时按设置（放大镜和色值）；吸管取色时一定贴。录屏、截图翻译 / 识字没有
-  var showsColorCard: Bool { annotates && (loupeStyle == .full || pickingColor) }
+  var showsColorCard: Bool { adjusts && (loupeStyle == .full || pickingColor) }
+  var magnifierFrame: CGRect { magnifier.frame }
 
-  /// 中心格按亮度描黑或白；截图时下贴一张 40 pt 的 HUD 信息卡（色块 + HEX + 坐标 +「C」键帽）。
+  /// 中心格按亮度描黑或白；截图、录屏时下贴一张 60 pt 的 HUD 信息卡（色块、色值、坐标、复制键和格式切换提示）。
   /// 截图翻译 / 识字只有放大镜本身、没有那张卡（2026-10-26 用户问「翻译识字时有必要出现吗」）：
   /// 这两种模式下用户要的是把文字框准，色值是噪音；而且那张卡上的「C」在这两种模式里本来就按不动
   /// （取色那一句在 keyDown 里被 `guard adjusts` 挡着）
   private func setUpMagnifier() {
     let side = CGFloat(Self.loupePixels) * Self.loupeCell
+    // 两种取色格式从一开始共用能容纳最长 RGB 的宽度，切换时只换文字，避免重新居中或触发翻边。
+    let width = adjusts ? max(side, 212) : side
     let cell = Self.loupeCell
     let middle = CGFloat(Self.loupePixels / 2) * cell
     let loupeFrame = CGRect(x: 0, y: 0, width: side, height: side)
@@ -539,20 +576,20 @@ final class SelectionView: NSView, NSTextViewDelegate {
     loupeCenter.strokeColor = NSColor.white.cgColor
     loupeCenter.lineWidth = 1
     for layer in [loupeBands, loupeGrid, loupeCenter] { loupe.addSublayer(layer) }
-    infoCard.frame = CGRect(x: 0, y: 0, width: side, height: Self.infoHeight)
+    infoCard.frame = CGRect(x: 0, y: 0, width: width, height: Self.infoHeight)
     Style.HUD.applySkin(to: infoCard, radius: Style.Radius.card)
     Style.HUD.applyShadow(
       to: infoCard,
       path: CGPath(
         roundedRect: infoCard.bounds, cornerWidth: Style.Radius.card,
         cornerHeight: Style.Radius.card, transform: nil))
-    infoSwatch.frame = CGRect(x: 10, y: 12, width: 16, height: 16)
+    infoSwatch.frame = CGRect(x: 10, y: Self.infoHeight - 28, width: 16, height: 16)
     infoSwatch.cornerRadius = 4
     infoSwatch.borderWidth = 0.5
     infoSwatch.borderColor = Style.HUD.swatchStroke.cgColor
-    infoText.frame = CGRect(x: 34, y: 5, width: side - 34 - 34, height: 30)
+    infoText.frame = CGRect(x: 34, y: Self.infoHeight - 35, width: width - 34 - 34, height: 30)
     infoText.isWrapped = false
-    infoKey.frame = CGRect(x: side - 30, y: 11, width: 20, height: 18)
+    infoKey.frame = CGRect(x: width - 30, y: Self.infoHeight - 29, width: 20, height: 18)
     infoKey.backgroundColor = Style.HUD.chipFill.cgColor
     infoKey.cornerRadius = 4
     infoKey.alignmentMode = .center
@@ -561,9 +598,16 @@ final class SelectionView: NSView, NSTextViewDelegate {
       attributes: [
         .font: Style.HUD.keyFont, .foregroundColor: Style.HUD.text, .baselineOffset: -2,
       ])
-    for layer in [infoSwatch, infoText, infoKey] { infoCard.addSublayer(layer) }
+    infoFormatHint.frame = CGRect(x: 10, y: 6, width: infoCard.frame.width - 20, height: 14)
+    infoFormatHint.string = NSAttributedString(
+      string: "⇧ 切换 HEX / RGB",
+      attributes: [
+        .font: NSFont.systemFont(ofSize: 11), .foregroundColor: Style.HUD.secondaryText,
+      ])
+    for layer in [infoSwatch, infoText, infoKey, infoFormatHint] { infoCard.addSublayer(layer) }
+    magnifier.bounds = CGRect(x: 0, y: 0, width: width, height: loupeFrame.maxY)
     magnifier.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-    for layer in annotates ? [loupeShadow, loupe, infoCard] : [loupeShadow, loupe] {
+    for layer in adjusts ? [loupeShadow, loupe, infoCard] : [loupeShadow, loupe] {
       magnifier.addSublayer(layer)
     }
     layOutMagnifier()
@@ -575,10 +619,12 @@ final class SelectionView: NSView, NSTextViewDelegate {
     let card = showsColorCard
     CATransaction.begin()
     CATransaction.setDisableActions(true)
+    let width = card ? infoCard.bounds.width : side
+    loupe.frame.origin.x = (width - side) / 2
     loupe.frame.origin.y = card ? Self.infoHeight + 6 : 0
     loupeShadow.frame = loupe.frame
     infoCard.isHidden = !card
-    magnifier.bounds = CGRect(x: 0, y: 0, width: side, height: loupe.frame.maxY)
+    magnifier.bounds = CGRect(x: 0, y: 0, width: width, height: loupe.frame.maxY)
     if card, let sampled { writeInfo(sampled) }  // 卡藏着时没写字
     CATransaction.commit()
   }
@@ -737,6 +783,15 @@ final class AnnotationCanvas: NSView {
   /// 冻结帧（马赛克从它取像素）；截图页里就地翻译之后换成贴了译文的那张
   var image: CGImage { didSet { needsDisplay = true } }
   private let dim: CAShapeLayer?
+  var group: [Annotation] = [] {
+    didSet { if group != oldValue { needsDisplay = true } }
+  }
+  var groupZoom: CGFloat = 1 {
+    didSet { if groupZoom != oldValue && !group.isEmpty { needsDisplay = true } }
+  }
+  var marquee: CGRect? {
+    didSet { if marquee != oldValue { needsDisplay = true } }
+  }
   var annotations: [Annotation] = [] {
     didSet {
       invalidate(from: oldValue)
@@ -807,9 +862,39 @@ final class AnnotationCanvas: NSView {
       annotations, in: context, image: image, viewSize: bounds.size, shadowScale: 1,
       dirty: dirtyRect, spotlightBounds: dim == nil ? bounds : (selection ?? .zero),
       dimsUnderlaysOnly: dim != nil)
+    if group.count > 1 { Self.drawGroup(group, zoom: groupZoom, in: context) }
+    if let marquee { Self.drawMarquee(marquee, in: context) }
     if let chrome, chromeBounds(chrome).intersects(dirtyRect) {
       Self.drawChrome(chrome.selected, zoom: chrome.zoom, in: context)
     }
+  }
+
+  /// 多选显示每个对象与整组边界，不绘制无法使用的单对象缩放手柄。
+  static func drawGroup(_ items: [Annotation], zoom: CGFloat, in context: CGContext) {
+    let thin = 1 / max(zoom, 0.01)
+    context.saveGState()
+    defer { context.restoreGState() }
+    context.setStrokeColor(Style.Shot.accent.cgColor)
+    context.setLineWidth(thin)
+    context.setLineDash(phase: 0, lengths: [4 * thin, 3 * thin])
+    var bounds = CGRect.null
+    for item in items {
+      bounds = bounds.union(item.bounds)
+      context.stroke(item.bounds.insetBy(dx: -3 * thin, dy: -3 * thin))
+    }
+    context.setLineDash(phase: 0, lengths: [])
+    context.stroke(bounds.insetBy(dx: -7 * thin, dy: -7 * thin))
+  }
+
+  /// 框选矩形使用现有强调色，整张图与截图两种画布同一表现。
+  static func drawMarquee(_ rect: CGRect, in context: CGContext) {
+    context.saveGState()
+    defer { context.restoreGState() }
+    context.setFillColor(Style.Shot.accent.withAlphaComponent(0.12).cgColor)
+    context.fill(rect)
+    context.setStrokeColor(Style.Shot.accent.cgColor)
+    context.setLineWidth(1)
+    context.stroke(rect)
   }
 
   private func chromeBounds(_ chrome: (selected: Annotation, zoom: CGFloat)) -> CGRect {

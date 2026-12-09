@@ -58,6 +58,8 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
       case .arrow: [String(localized: "单头"), String(localized: "双头")]  // 2026-11-12 拍板 O4
       case .text: [String(localized: "无底"), String(localized: "描边"), String(localized: "底色")]
       case .mosaic: [String(localized: "像素"), String(localized: "模糊")]
+      case .line: [String(localized: "直线"), String(localized: "尺寸（px）")]
+      case .counter: [String(localized: "数字"), String(localized: "字母")]
       default: []
       }
     }
@@ -78,6 +80,25 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
     /// 拖出来的；文字、序号是单击放置
     var isDragDrawn: Bool { self != .text && self != .counter }
+  }
+
+  /// 序号的两种格式沿用样式选项下标，旧序号的默认值 0 表示数字。
+  enum CounterFormat: Int, Sendable {
+    case digits = 0
+    case letters = 1
+
+    /// 按序位生成徽章和托盘共用的标签，字母在 Z 后继续到 AA。
+    func label(_ number: Int) -> String {
+      guard self == .letters else { return String(number) }
+      var remaining = max(number, 1)
+      var characters: [UInt8] = []
+      while remaining > 0 {
+        remaining -= 1
+        characters.append(UInt8(ascii: "A") + UInt8(remaining % 26))
+        remaining /= 26
+      }
+      return String(decoding: characters.reversed(), as: UTF8.self)
+    }
   }
 
   enum Shape: Equatable, Codable, Sendable {
@@ -204,6 +225,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     /// 序号实际的直径
     var counterDiameter: CGFloat { diameter ?? weight.counterDiameter }
 
+    /// 序号读取自己的格式选项，未知值仍按数字显示。
+    var counterFormat: CounterFormat { CounterFormat(rawValue: option) ?? .digits }
+
     /// 往大（step > 0）/ 往小换一档：文字换字号（不在档位上的旧字号先落到相邻的那档），别的工具换三档（到头不动）。
     /// A− / A+、⌘+ / ⌘−、滚轮都走这里（拍板 A2、O1）
     func stepped(_ step: Int, for tool: Tool) -> Style {
@@ -273,6 +297,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   var id = UUID()
   var shape: Shape
   var style = Style()
+  var textTransform: ImageTransform.Pose?
+  var caption: Caption?
+  var watermark: Watermark?
 
   var tool: Tool {
     switch shape {
@@ -293,6 +320,14 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
   /// 画出来占的范围（含线宽、箭头，不含阴影），用来画选中框、点中文字和马赛克
   var bounds: CGRect {
+    guard let caption = captionAnnotation else { return shapeBounds }
+    return shapeBounds.union(caption.bounds)
+  }
+
+  /// 不含关联文字的对象边界，供原有几何分支使用。
+  private var shapeBounds: CGRect {
+    if let watermark { return watermark.area.applying(textTransform?.affine ?? .identity) }
+    if let pose = textTransform { return untransformedText.bounds.applying(pose.affine) }
     let width = style.weight.lineWidth
     switch shape {
     case .rectangle(let rect), .ellipse(let rect):
@@ -302,6 +337,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
       let pad = max(Self.arrowWing(from: from, to: to, width: width, bend: bend), width)
       return Self.curveBox(from, to, bend).insetBy(dx: -pad, dy: -pad)
     case .line(let from, let to, let bend):
+      if isDimension { return Self.box(from, to).insetBy(dx: -6, dy: -6).union(dimensionBounds) }
       return Self.curveBox(from, to, bend).insetBy(dx: -width / 2, dy: -width / 2)
     case .highlighter(let from, let to):
       let half = style.weight.highlighterHeight / 2
@@ -390,6 +426,16 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 点中它没有：空心矩形 / 椭圆和聚光灯只认边线（里面点不中，免得挡住下面的标注、聚光灯里还要接着画），
   /// 线类认线（箭头连箭头），实心形状、文字、序号、马赛克认整块
   func contains(_ point: CGPoint, tolerance: CGFloat = 4) -> Bool {
+    if captionAnnotation?.contains(point, tolerance: tolerance) == true { return true }
+    if let pose = textTransform {
+      return untransformedText.contains(
+        point.applying(pose.affine.inverted()), tolerance: tolerance)
+    }
+    if isDimension, case .line(let from, let to, _) = shape {
+      return dimensionBounds.contains(point)
+        || Self.distance(from: point, toSegment: from, to) <= style.weight.lineWidth / 2 + tolerance
+    }
+    if watermark != nil { return watermarkContains(point) }
     let width = style.weight.lineWidth
     let filled = style.option == 1
     switch shape {
@@ -451,6 +497,22 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   }
 
   func offset(by delta: CGSize) -> Annotation {
+    if var pose = textTransform {
+      var next = self
+      pose.tx += delta.width
+      pose.ty += delta.height
+      next.textTransform = pose
+      return next
+    }
+    if let watermark {
+      var next = self
+      next.watermark?.area = watermark.area.offsetBy(dx: delta.width, dy: delta.height)
+      if case .text(let text, let origin) = shape {
+        next.shape = .text(
+          text, origin: CGPoint(x: origin.x + delta.width, y: origin.y + delta.height))
+      }
+      return next
+    }
     let shift = { (point: CGPoint) in
       CGPoint(x: point.x + delta.width, y: point.y + delta.height)
     }
@@ -467,10 +529,17 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     return moved
   }
 
-  /// 复制一份（新 id）：⌘D 往右下偏 12，⌥ 拖动传 .zero。序号的编号不变，要不要换由调用方决定
-  func duplicated(offset delta: CGSize = CGSize(width: 12, height: -12)) -> Annotation {
+  /// 复制一份（新 id）：⌘D 往右下偏 12，⌥ 拖动传 .zero。提供同画布标注时，序号接上所属格式的编号。
+  func duplicated(
+    offset delta: CGSize = CGSize(width: 12, height: -12),
+    numberingFrom annotations: [Annotation]? = nil
+  ) -> Annotation {
     var copy = offset(by: delta)
     copy.id = UUID()
+    if let annotations, case .counter(_, let center) = copy.shape {
+      let number = Self.nextCounter(in: annotations, format: style.counterFormat)
+      copy.shape = .counter(number, center: center)
+    }
     return copy
   }
 
@@ -481,6 +550,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
   /// 同 handles；zoom：屏幕上每点画多大（长图缩小着看时边中点按屏幕上的边长判断给不给，不然和角挤成一团）
   func handles(zoom: CGFloat) -> [(Handle, CGPoint)] {
+    if let pose = textTransform {
+      return untransformedText.handles(zoom: zoom).map { ($0.0, $0.1.applying(pose.affine)) }
+    }
     switch shape {
     case .rectangle(let rect), .ellipse(let rect), .mosaic(let rect), .spotlight(let rect):
       let minimum = Self.edgeHandleMinimum / max(zoom, 0.01)
@@ -505,7 +577,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
           ]
           : [])
     case .arrow(let from, let to, let bend), .line(let from, let to, let bend):
-      let roomy = hypot(to.x - from.x, to.y - from.y) >= 32
+      let roomy = !isDimension && hypot(to.x - from.x, to.y - from.y) >= 32
       return [(.start, from), (.end, to)]
         + (roomy ? [(.bend, Self.curveMidpoint(from: from, to: to, bend: bend))] : [])
     case .highlighter(let from, let to):
@@ -529,6 +601,13 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   func resized(_ handle: Handle, to point: CGPoint, constrained: Bool, fromCenter: Bool = false)
     -> Annotation
   {
+    if let pose = textTransform {
+      var resized = untransformedText.resized(
+        handle, to: point.applying(pose.affine.inverted()), constrained: constrained,
+        fromCenter: fromCenter)
+      resized.textTransform = pose
+      return resized
+    }
     var next = self
     switch (shape, handle) {
     case (.rectangle(let rect), _), (.ellipse(let rect), _), (.mosaic(let rect), _),
@@ -612,10 +691,13 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     return next
   }
 
-  /// 下一个序号：现有最大的 + 1
-  static func nextCounter(in annotations: [Annotation]) -> Int {
-    let numbers = annotations.compactMap { annotation -> Int? in
-      if case .counter(let number, _) = annotation.shape { number } else { nil }
+  /// 从同格式现有最大序位接着分配，空序列从 1 或 A 开始。
+  static func nextCounter(in annotations: [Annotation], format: CounterFormat = .digits) -> Int {
+    let numbers = annotations.lazy.compactMap { annotation -> Int? in
+      if case .counter(let number, _) = annotation.shape, annotation.style.counterFormat == format {
+        return number
+      }
+      return nil
     }
     return (numbers.max() ?? 0) + 1
   }
@@ -773,6 +855,22 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   }
 
   private func draw(in context: CGContext, image: CGImage, viewSize: CGSize, shadowScale: CGFloat) {
+    if let label = captionAnnotation {
+      var base = self
+      base.caption = nil
+      base.draw(in: context, image: image, viewSize: viewSize, shadowScale: shadowScale)
+      label.draw(in: context, image: image, viewSize: viewSize, shadowScale: shadowScale)
+      return
+    }
+    if let pose = textTransform {
+      context.saveGState()
+      context.concatenate(pose.affine)
+      untransformedText.draw(
+        in: context, image: image, viewSize: viewSize, shadowScale: shadowScale)
+      context.restoreGState()
+      return
+    }
+    if watermark != nil { return drawWatermark(in: context) }
     // 实心矩形 / 椭圆：先铺 0.28 的底（不带阴影，免得底下透出一片灰；铺满整块，不切条），再描带阴影的边
     if style.option == 1, let path = boxPath {
       context.setFillColor(style.paint.withAlphaComponent(0.28).cgColor)
@@ -817,6 +915,10 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 小的、没有骨架的直接画。矩形、椭圆原来也切，2026-10-13 起不切：屏幕上的标注层里每条都要模糊整个外框，
   /// 条越多越慢（见 strokeHalo）；箭头、直线在那里切不切差不多（1400 × 900 的斜线一步几毫秒到十毫秒）
   private func banded(in context: CGContext, _ body: () -> Void) {
+    if isDimension {
+      body()
+      return
+    }
     let clip = context.boundingBoxOfClipPath
     let overlap = drawBounds.intersection(clip)
     guard let (lines, reach) = skeleton, !overlap.isNull,
@@ -915,6 +1017,13 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   private func drawInk(
     in context: CGContext, image: CGImage, viewSize: CGSize, shadowScale: CGFloat, ink: CGPath?
   ) {
+    if isDimension {
+      drawDimension(
+        in: context, imageSize: CGSize(width: image.width, height: image.height), viewSize: viewSize
+      )
+      return
+    }
+
     let color = style.paint
     let width = style.weight.lineWidth
     context.saveGState()
@@ -1002,8 +1111,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
       context.setStrokeColor(NSColor.white.cgColor)
       context.setLineWidth(1.5)
       context.strokeEllipse(in: circle)
-      Self.drawNumber(
-        number, centeredAt: center, diameter: diameter, color: style.ink, in: context)
+      Self.drawCounterLabel(
+        style.counterFormat.label(number), centeredAt: center, diameter: diameter,
+        color: style.ink, in: context)
     case .mosaic(let rect):
       drawMosaic(rect, in: context, image: image, viewSize: viewSize)
     case .spotlight:
@@ -1071,16 +1181,15 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     return path
   }
 
-  /// 序号数字：SF Pro Rounded bold，按字形本身的外框居中（数字没有下伸部，按行框居中会偏上）；
-  /// 两位以上缩到圆的 0.78 宽以内
-  private static func drawNumber(
-    _ number: Int, centeredAt center: CGPoint, diameter: CGFloat, color: NSColor,
+  /// 序号用 SF Pro Rounded bold，按字形外框居中，多位标签缩到圆的 0.78 宽以内。
+  private static func drawCounterLabel(
+    _ label: String, centeredAt center: CGPoint, diameter: CGFloat, color: NSColor,
     in context: CGContext
   ) {
     func line(_ size: CGFloat) -> CTLine {
       CTLineCreateWithAttributedString(
         NSAttributedString(
-          string: String(number),
+          string: label,
           attributes: [
             .font: rounded(size: size, weight: .bold),
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,

@@ -294,6 +294,7 @@ extension AppDelegate {
         // 命令的快捷键跟着「命令和别名」的开关和别名、脚本命令总开关、⌘K「关掉这条命令」走（第 4 批评审：只在那一页的
         // onChange 里跟，别处改的不注销）；没变不动
         self.hotKeys.reloadCommandsIfChanged()
+        self.hotKeys.blocksChanged()
         // 提醒列表在偏好里：设置页改了、导入了、它自己删掉响过的一次性提醒，都从这里跟上（只比列表那一个键）
         if Feature.reminders.isOn { self.reminders.defaultsChanged() }
       }
@@ -458,6 +459,8 @@ extension AppDelegate {
       }
     }
 
+    if turnedOn.contains(.windowSwitcher) { windowSwitcher.start() }
+    if turnedOn.contains(.windowLayout) { windowLayout.start() }
     if turnedOn.contains(.dockPreview) {
       dockPreview.start()
       // 运行中打开时缺授权就带去授权（拍板 A3）：先要辅助功能（没有它用不了），有了再要屏幕录制（没有只列标题）；
@@ -546,6 +549,10 @@ extension AppDelegate {
     }
     if turnedOff.contains(.launchpad) { launchpad.turnOff() }
     if turnedOff.contains(.statusScreen) { statusPicker.panel?.hide() }
+    if turnedOff.contains(.windowSwitcher) { builtWindowSwitcher?.stop() }
+    if turnedOff.contains(.windowLayout) { builtWindowLayout?.stop() }
+    if turnedOff.contains(.presentation) { builtPresentation?.stop() }
+    if turnedOff.contains(.screenshot) { cancelImageImport(); recognitionPanel?.hide(); compositionPanel?.hide() }
     if turnedOff.contains(.dockPreview) { dockPreview.stop() }
     if turnedOff.contains(.bluetoothSnooze) { bluetoothSnooze.stop() }
     if turnedOff.contains(.appShortcuts) { appShortcuts.stop() }
@@ -610,9 +617,11 @@ extension AppDelegate {
           "同步来的快捷键撞上了", detail: "\(pair)用的是同一个组合，到 设置 › 快捷键 里改一个",
           tone: .warning, actions: [openHotKeySettings])
       }
+      let secrets = SecretSync(services: serviceStore)
+      syncer.secretSync = secrets
       syncer.sources = [
         clipboardStore, historyStore, WebSearchSync(), TranslateServiceSync(store: serviceStore),
-        launcherUsage, StatusPresetSync(), ReminderSync(), settings,
+        launcherUsage, StatusPresetSync(), ReminderSync(), settings, secrets,
       ]
       syncer.featureOn = { Self.syncFeatures[$0]?.contains(where: \.isOn) ?? true }
       noteSyncer = syncer
@@ -627,6 +636,7 @@ extension AppDelegate {
     SyncRecords.Kind.vocabulary.rawValue: [.translate],
     SyncRecords.Kind.engines.rawValue: [.launcher],
     SyncRecords.Kind.services.rawValue: [.translate],
+    SyncRecords.Kind.secrets.rawValue: [.translate],
     SyncRecords.Kind.launcher.rawValue: [.launcher],
     SyncRecords.Kind.statuses.rawValue: [.statusScreen],
     SyncRecords.Kind.reminders.rawValue: [.reminders],
@@ -734,6 +744,11 @@ extension AppDelegate {
   }
 
   func applicationWillTerminate(_ notification: Notification) {
+    cancelImageImport()
+    compositionPanel?.hide()
+    builtWindowSwitcher?.stop()
+    builtWindowLayout?.stop()
+    builtPresentation?.stop()
     guard isRunning else { return }
     ocrMarkerWatcher?.stop()
     ocrMarkerWatcher = nil

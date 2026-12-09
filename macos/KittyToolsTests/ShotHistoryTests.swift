@@ -11,12 +11,13 @@ import UniformTypeIdentifiers
 
 @MainActor
 struct ShotHistoryTests {
-  /// 临时目录里的一套库（用完删掉）
-  private func makeHistory() throws -> (history: ShotHistory, directory: URL) {
+  /// 临时历史保留真实图片读写，无需验证重启落库时可使用内存数据库。
+  private func makeHistory(inMemory: Bool = false) throws -> (history: ShotHistory, directory: URL)
+  {
     let root = FileManager.default.temporaryDirectory.appending(
       path: "kitty-shots-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    let db = try Database(path: inMemory ? ":memory:" : root.appending(path: "test.sqlite").path)
     let history = try ShotHistory(db: db, directory: root.appending(path: "shots"))
     let defaults = try #require(UserDefaults(suiteName: "shot-history-tests-\(UUID().uuidString)"))
     defaults.set(true, forKey: Prefs.shotHistory)
@@ -118,13 +119,272 @@ struct ShotHistoryTests {
     #expect(FileManager.default.fileExists(atPath: history.thumbnailURL(for: id).path))
     #expect(await history.image(for: id)?.width == 400)
     #expect(history.item(id)?.source == "Safari")
-    let drawn = [Annotation(shape: .rectangle(CGRect(x: 1, y: 2, width: 3, height: 4)))]
+    let drawn = [
+      Annotation(shape: .rectangle(CGRect(x: 1, y: 2, width: 3, height: 4))),
+      Annotation(shape: .counter(7, center: CGPoint(x: 45, y: 70))),
+      Annotation(shape: .counter(27, center: CGPoint(x: 100, y: 70)), style: .init(option: 1)),
+    ]
     try await update(history, id, drawn)
     #expect(history.items.first?.annotations == drawn)
     history.markSaved(id, to: URL(filePath: "/tmp/a.png"))
     history.markPinned(id)
     #expect(history.items.first?.savedPath == "/tmp/a.png")
     #expect(history.items.first?.pinnedAt != nil)
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    let reopened = try ShotHistory(db: db, directory: root.appending(path: "shots"))
+    #expect(reopened.item(id)?.annotations == drawn)
+  }
+
+  /// 缺少标签列的旧库能原地打开，标签保留到重启并随历史清理，外部文件仍归用户。
+  @Test func tagsMigrateReopenAndPruneWithTheirRecord() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    let shots = root.appending(path: "shots")
+    let original = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let originalData = try Data(contentsOf: history.url(for: original))
+    try db.execute("ALTER TABLE shots DROP COLUMN tags")
+    let migrated = try ShotHistory(db: db, directory: shots)
+    migrated.defaults = history.defaults
+    #expect(migrated.item(original)?.tags == [])
+    let file = root.appending(path: "recording.mp4")
+    try Data("fake-recording".utf8).write(to: file)
+    let recording = try #require(await migrated.record(file: file, poster: nil, kind: .video))
+    #expect(
+      try migrated.applyTags(
+        to: [original, recording], adding: [" 验收 ", "QA", "qa"], removing: []) == 2)
+    let reopened = try ShotHistory(db: db, directory: shots)
+    reopened.defaults = history.defaults
+    #expect(reopened.item(original)?.tags == ["验收", "QA"])
+    #expect(reopened.item(recording)?.tags == ["验收", "QA"])
+    #expect(try Data(contentsOf: reopened.url(for: original)) == originalData)
+    var old = try #require(reopened.item(recording))
+    old.createdAt = .now.addingTimeInterval(-2 * 86400)
+    try db.execute(
+      "UPDATE shots SET created_at = ? WHERE id = ?",
+      [old.createdAt.timeIntervalSinceReferenceDate, recording.uuidString])
+    reopened.seed(reopened.items.map { $0.id == recording ? old : $0 })
+    reopened.defaults.set(1, forKey: Prefs.shotHistoryDays)
+    reopened.prune()
+    #expect(reopened.item(recording) == nil && FileManager.default.fileExists(atPath: file.path))
+    let names = try db.query("SELECT tags FROM shots") { $0.text(0) }
+    #expect(names.count == 1 && names.first??.contains("验收") == true)
+  }
+
+  /// 跨 SQL 批次的完整事务在最后一项失败时一并回滚且不刷新内存；重试覆盖全部记录。
+  @Test func tagBatchRollsBackAcrossSQLiteChunks() throws {
+    let (fixture, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    let ids = (0..<257).map { _ in UUID() }
+    try db.transaction {
+      for id in ids {
+        try db.execute(
+          "INSERT INTO shots(id, kind, created_at, pixel_width, pixel_height, scale) VALUES (?, 'shot', ?, 10, 10, 1)",
+          [id.uuidString, Date.now.timeIntervalSinceReferenceDate])
+      }
+    }
+    let history = try ShotHistory(db: db, directory: root.appending(path: "shots"))
+    history.defaults = fixture.defaults
+    try db.execute("CREATE TEMP TABLE tag_attempts(n INTEGER)")
+    try db.execute(
+      """
+      CREATE TEMP TRIGGER reject_last_tag BEFORE UPDATE OF tags ON shots BEGIN
+        INSERT INTO tag_attempts VALUES (1);
+        SELECT CASE WHEN (SELECT COUNT(*) FROM tag_attempts) = 257 THEN RAISE(ABORT, 'shot tag rollback probe') END;
+      END
+      """)
+    let revision = history.revision
+    #expect(throws: Database.Failure.self) {
+      try history.applyTags(to: ids, adding: ["跨组"], removing: [])
+    }
+    #expect(history.revision == revision && history.items.allSatisfy { $0.tags.isEmpty })
+    #expect(try db.query("SELECT COUNT(*) FROM shots WHERE tags IS NOT NULL") { $0.int(0) } == [0])
+    try db.execute("DROP TRIGGER reject_last_tag")
+    #expect(try history.applyTags(to: ids, adding: ["跨组"], removing: []) == 257)
+    #expect(history.revision == revision + 1 && history.items.allSatisfy { $0.tags == ["跨组"] })
+  }
+
+  /// 从模型的多选、批量打标和精确筛选走到隔离导出目录，核对实际 PNG 和选区边界。
+  @Test func taggedSelectionFindsAndExportsOnlyMatchingItems() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let second = try #require(
+      await history.record(image(width: 420), scale: 2, kind: .scroll, source: "Terminal"))
+    let other = try #require(await history.record(image(width: 440), scale: 2, source: "Notes"))
+    try history.applyTags(to: [first], adding: ["只留第一张"], removing: [])
+    try history.applyTags(to: [other], adding: ["验收补充"], removing: [])
+    var exported: [ShotHistory.Item] = []
+    var actions = ShotActions()
+    actions.saveMany = { exported = $0 }
+    let model = ShotHistoryModel(history: history, actions: actions)
+    model.pick(first)
+    model.toggle(second)
+    let edit = ShotTagEdit(items: model.chosen)
+    #expect(edit.tags.first?.count == 1)
+    #expect(try model.applyTags(edit.targets, adding: ["验收"], removing: []) == 2)
+    #expect(history.item(first)?.tags == ["只留第一张", "验收"] && history.item(second)?.tags == ["验收"])
+    model.pickAll()
+    model.setTagFilter("验收")
+    #expect(model.picked == [first, second])
+    model.search = "Terminal"
+    #expect(model.shown.map(\.id) == [second])
+    model.search = "验收"
+    model.filter = .shot
+    #expect(model.shown.map(\.id) == [first])
+    model.filter = .all
+    model.saveSelection()
+    #expect(exported.map(\.id) == model.shown.map(\.id))
+    let folder = root.appending(path: "export")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    for item in exported {
+      let composed = try #require(await history.composed(item))
+      let data = try #require(await ScreenshotOutput.png(composed, scale: item.scale))
+      let url = folder.appending(path: item.id.uuidString + ".png")
+      try await ScreenshotOutput.write(data, to: url, options: .withoutOverwriting)
+      let source = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+      #expect(CGImageSourceCreateImageAtIndex(source, 0, nil)?.width == Int(item.pixelSize.width))
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    try model.applyTags([first], adding: [], removing: ["验收"])
+    #expect(model.picked == [second] && model.shown.map(\.id) == [second])
+  }
+
+  /// 超限和目标失效均拒绝整个编辑，同时保持现有标签和数据版本。
+  @Test func tagsValidateBeforeWriting() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try #require(await history.record(image(), scale: 2))
+    let second = try #require(await history.record(image(), scale: 2))
+    let names = (0..<ShotTags.maximumPerItem).map { "组\($0)" }
+    try history.applyTags(to: [first], adding: names, removing: [])
+    let revision = history.revision
+    #expect(throws: ShotTags.Failure.tooMany) {
+      try history.applyTags(to: [first, second], adding: ["额外"], removing: [])
+    }
+    #expect(throws: ShotTags.Failure.missingItems) {
+      try history.applyTags(to: [second, UUID()], adding: ["额外"], removing: [])
+    }
+    #expect(throws: ShotTags.Failure.invalidName) {
+      try history.applyTags(to: [second], adding: ["标签\0无效"], removing: [])
+    }
+    #expect(history.revision == revision && history.item(second)?.tags == [])
+    #expect(try history.applyTags(to: [first, second], adding: ["额外"], removing: [names[0]]) == 2)
+    #expect(history.item(first)?.tags == Array(names.dropFirst()) + ["额外"])
+    #expect(history.item(second)?.tags == ["额外"])
+  }
+
+  /// 原生窗口键路由打开预览，箭头只走当前标签下的静态图片，Esc 保留原选区。
+  @Test func quickPreviewKeysKeepGridSelectionAndFilteredScope() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let outside = try #require(await history.record(image(width: 640), scale: 2, source: "其它"))
+    let first = try #require(await history.record(image(width: 900), scale: 2, source: "Safari"))
+    let second = try #require(
+      await history.record(image(width: 1200), scale: 2, kind: .scroll, source: "终端"))
+    let video = try #require(
+      await history.record(file: root.appending(path: "sample.mp4"), poster: nil, kind: .video))
+    try history.applyTags(to: [first, second, video], adding: ["验收"], removing: [])
+    try history.applyTags(to: [outside], adding: ["其它"], removing: [])
+    let model = ShotHistoryModel(history: history)
+    model.setTagFilter("验收")
+    let candidates = model.shown.filter(\.supportsQuickPreview)
+    let start = try #require(candidates.first)
+    let next = try #require(candidates.last)
+    model.pick(start.id)
+    let window = NSWindow(
+      contentRect: CGRect(x: -20000, y: -20000, width: 720, height: 420),
+      styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    func send(_ code: Int, repeatKey: Bool = false) throws -> Bool {
+      let event = try #require(
+        NSEvent.keyEvent(
+          with: .keyDown, location: .zero,
+          modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+          characters: "", charactersIgnoringModifiers: "", isARepeat: repeatKey,
+          keyCode: UInt16(code)))
+      return ShotHistoryWindow.handlesKeyDown(event, in: window, model: model)
+    }
+    let editor = NSTextView(frame: CGRect(x: 0, y: 0, width: 100, height: 30))
+    window.contentView = editor
+    #expect(window.makeFirstResponder(editor))
+    #expect(try !send(kVK_Space) && !model.quickPreview.isOpen)
+    #expect(window.makeFirstResponder(nil))
+    model.showsDateFilter = true
+    #expect(try !send(kVK_Space) && !model.quickPreview.isOpen)
+    model.showsDateFilter = false
+    #expect(try send(kVK_Space))
+    #expect(model.quickPreview.count == 2 && model.quickPreview.item?.id == start.id)
+    #expect(try send(kVK_Space, repeatKey: true) && model.quickPreview.isOpen)
+    #expect(try send(kVK_RightArrow))
+    #expect(
+      model.quickPreview.item?.id == next.id && model.picked == [start.id]
+        && model.anchor == start.id)
+    try await waitUntil { model.quickPreview.image != nil }
+    #expect(model.quickPreview.image?.width == Int(next.pixelSize.width))
+    #expect(try send(kVK_RightArrow) && model.quickPreview.item?.id == next.id)
+    #expect(try send(kVK_Escape) && !model.quickPreview.isOpen && model.picked == [start.id])
+    #expect(!window.isKeyWindow)
+    model.pick(video)
+    #expect(try !send(kVK_Space))
+  }
+
+  /// 带标注的版本改变后旧图立即失效；重读后呈现成品，不以原图代替合成失败。
+  @Test func quickPreviewHonorsAnnotationVersionAndStrictFailure() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try #require(await history.record(image(width: 800, height: 600), scale: 2))
+    let model = ShotHistoryModel(history: history)
+    model.pick(id)
+    #expect(model.openQuickPreview())
+    try await waitUntil { model.quickPreview.image != nil }
+    let plain = try #require(model.quickPreview.image)
+    try await update(
+      history, id,
+      [
+        Annotation(
+          shape: .rectangle(CGRect(x: 20, y: 20, width: 360, height: 260)),
+          style: .init(color: .red, weight: .large))
+      ])
+    #expect(model.quickPreview.image == nil)
+    model.reconcileQuickPreview()
+    try await waitUntil { model.quickPreview.image != nil && history.edits[id] == nil }
+    let marked = try #require(model.quickPreview.image)
+    #expect(marked.width == plain.width && marked.height == plain.height)
+    #expect(Self.redness(of: marked) > Self.redness(of: plain) + 0.01)
+    var invalid = try #require(history.item(id))
+    invalid.scale = 0
+    history.seed([invalid])
+    model.quickPreview.retry()
+    try await waitUntil { model.quickPreview.error != nil }
+    #expect(model.quickPreview.image == nil && model.quickPreview.error?.contains("标注") == true)
+    model.setTagFilter("隐藏这条记录")
+    #expect(!model.quickPreview.isOpen)
+  }
+
+  /// 用可控的解码结果验证快速换图只读取最后一个待处理目标，关闭后不再回填。
+  @Test func quickPreviewCoalescesReadsAndDiscardsLatePictures() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    var ids: [UUID] = []
+    for _ in 0..<3 { ids.append(try #require(await history.record(image(), scale: 2))) }
+    let read = PreviewReadProbe(image: image())
+    defer { read.finish() }
+    let preview = ShotHistoryPreview(history: history, loadOriginal: read.load)
+    #expect(preview.open(ids[0], within: ids))
+    try await waitUntil { read.called.count == 1 }
+    try #require(read.called == [ids[0]])
+    preview.move(by: 1)
+    preview.move(by: 1)
+    #expect(preview.item?.id == ids[2] && preview.image == nil)
+    read.release()
+    try await waitUntil { read.called.count == 2 }
+    #expect(read.called == [ids[0], ids[2]] && preview.image == nil)
+    preview.close()
+    read.release()
+    await Task.yield()
+    #expect(!preview.isOpen && preview.image == nil && preview.error == nil)
   }
 
   /// 删一条连图一起删；清空之后目录里什么都不剩
@@ -215,6 +475,85 @@ struct ShotHistoryTests {
     #expect(shown(.all, "长截图") == 1)  // 种类名也搜得到
     #expect(shown(.recording, "safari") == 0)  // 筛选和搜索一起生效
     #expect(shown(.all, "  ") == 5)  // 只有空格不算搜
+  }
+
+  /// 日历范围包含最后一天，跨夏令时依然以本地午夜为界。
+  @Test func dateBoundsIncludeLastDayAcrossDaylightSaving() throws {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = try #require(TimeZone(identifier: "America/Los_Angeles"))
+    func date(_ day: Int, hour: Int = 0) throws -> Date {
+      try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: day, hour: hour)))
+    }
+    let now = try date(12, hour: 12)
+    typealias Filter = ShotHistoryModel.DateFilter
+    let week = try #require(Filter.lastSevenDays.bounds(now: now, calendar: calendar))
+    #expect(try week.lowerBound == date(6) && week.upperBound == date(13))
+    #expect(try !week.contains(date(5, hour: 23)) && week.contains(date(12, hour: 23)))
+    let today = try #require(Filter.today.bounds(now: now, calendar: calendar))
+    #expect(try today.lowerBound == date(12) && today.upperBound == date(13))
+    let custom = try Filter.custom(start: date(8, hour: 22), end: date(8))
+    let range = try #require(custom.bounds(now: now, calendar: calendar))
+    #expect(range.upperBound.timeIntervalSince(range.lowerBound) == 23 * 3600)
+    #expect(try range.contains(date(8, hour: 23)) && !range.contains(date(9)))
+    let reversed = try Filter.custom(start: date(9), end: date(8))
+    #expect(reversed.bounds(now: now, calendar: calendar) == nil)
+  }
+
+  /// 日期与其它筛选叠加后，批量保存、预览和跨午夜收尾使用真实的共同选区。
+  @Test func datesRestrictSelectionAndPreviewThroughMidnight() async throws {
+    let (history, root) = try makeHistory(inMemory: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let calendar = Calendar.current
+    let today = calendar.startOfDay(for: .now)
+    var now = today.addingTimeInterval(60)
+    let daySix = try #require(calendar.date(byAdding: .day, value: -6, to: today))
+    let daySeven = try #require(calendar.date(byAdding: .day, value: -7, to: today))
+    let recent = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let edge = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let old = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let other = try #require(await history.record(image(), scale: 2, source: "终端"))
+    let scroll = try #require(
+      await history.record(image(), scale: 2, kind: .scroll, source: "Safari"))
+    let noise = try #require(await history.record(image(), scale: 2, source: "Safari"))
+    let dates = [edge: daySix, old: daySeven]
+    history.seed(
+      history.items.map { item in
+        var next = item
+        next.createdAt = dates[item.id] ?? today
+        next.tags = item.id == noise ? ["个人"] : ["验收"]
+        return next
+      })
+    var saved: [UUID] = []
+    var actions = ShotActions()
+    actions.saveMany = { saved = $0.map(\.id) }
+    let model = ShotHistoryModel(history: history, actions: actions, now: { now })
+    model.search = "Safari"
+    model.filter = .shot
+    model.setTagFilter("验收")
+    #expect(model.shown.map(\.id) == [recent, edge, old])
+    model.pickAll()
+    model.anchor = old
+    #expect(model.setDateFilter(.lastSevenDays))
+    #expect(model.picked == [recent, edge] && model.anchor == recent)
+    model.saveSelection()
+    #expect(saved == [recent, edge])
+    #expect(!model.setDateFilter(.custom(start: today, end: daySix)))
+    #expect(model.dateFilter == .lastSevenDays)
+    model.pick(edge)
+    #expect(model.openQuickPreview() && model.quickPreview.count == 2)
+    #expect(model.quickPreview.item?.id == edge)
+    try await waitUntil { model.quickPreview.image != nil }
+    #expect(model.quickPreview.image?.width == 400)
+    let tomorrow = try #require(calendar.date(byAdding: .day, value: 1, to: today))
+    now = tomorrow.addingTimeInterval(1)
+    model.calendarChanged()
+    #expect(!model.quickPreview.isOpen && model.picked.isEmpty && model.anchor == nil)
+    #expect(model.shown.map(\.id) == [recent])
+    #expect(model.setDateFilter(.today) && model.shown.isEmpty)
+    #expect(model.setDateFilter(.all) && model.shown.map(\.id) == [recent, edge, old])
+    #expect(model.setDateFilter(.custom(start: daySeven, end: daySix)))
+    #expect(model.shown.map(\.id) == [edge, old])
+    #expect(history.item(other) != nil && history.item(scroll) != nil)
   }
 
   /// 按天分组：今天、昨天写成字，更早的写日期；每组内部新的在前
@@ -391,36 +730,30 @@ struct ShotHistoryTests {
       try Data(contentsOf: history.url(for: plain)) == Data(contentsOf: history.url(for: drawn)))
   }
 
-  /// 改完标注，**左边那片网格**里那张卡也跟着变（2026-10-26 用户手测：右边的预览变了、左边的列表没变）。
-  /// 上面两个测只管到磁盘和缓存——缓存失效了和 SwiftUI 重不重画是两回事，所以这里把整扇窗摆到屏幕外
-  /// 渲染出来、只比左边网格那一块的像素
-  @Test func gridRedrawsAfterUpdate() async throws {
+  /// 改完标注后，真实网格里的卡片要主动重新读取缩略图。
+  /// 屏外窗口的滚动区在部分系统上无法用 cacheDisplay 取像素，直接观察由卡片任务写入的缓存。
+  @Test func gridReloadsThumbnailAfterUpdate() async throws {
     let (history, root) = try makeHistory()
     defer { try? FileManager.default.removeItem(at: root) }
     let id = try #require(await history.record(image(width: 800, height: 600), scale: 2))
     ShotThumbnails.shared.clear()
     let model = ShotHistoryModel(history: history)
     var redrawn: UUID?
-    history.onThumbnailChanged = { changed in  // 同 AppDelegate 的接法
+    history.onThumbnailChanged = { changed in
       ShotThumbnails.shared.forget(changed)
       model.touch()
       redrawn = changed
     }
     let window = stage(ShotHistoryView(model: model))
     defer { window.orderOut(nil) }
-    let settle = { for _ in 0..<4 { RunLoop.main.run(until: .now.addingTimeInterval(0.05)) } }
-    settle()
-    let content = try #require(window.contentView)
-    // 左边网格那一块（卡片在左上角那一片；右边的预览不算）
-    let grid = CGRect(x: 0, y: content.bounds.height - 320, width: 400, height: 300)
-    func shot() throws -> Data {
-      content.layoutSubtreeIfNeeded()
-      let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: grid))
-      content.cacheDisplay(in: grid, to: bitmap)
-      return try #require(bitmap.representation(using: .png, properties: [:]))
+    #expect(window.screen == nil && model.selected == nil)
+    func thumbnailLoadedByGrid() async throws -> Data {
+      for _ in 0..<80 where ShotThumbnails.shared.cached(id) == nil {
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      return try #require(ShotThumbnails.shared.cached(id)?.tiffRepresentation)
     }
-    let before = try shot()
-    #expect(before.count > 2000, "网格那一块没画出东西，这个测就白跑了")
+    let before = try await thumbnailLoadedByGrid()
     try await update(
       history, id,
       [
@@ -432,8 +765,7 @@ struct ShotHistoryTests {
       try await Task.sleep(for: .milliseconds(25))
     }
     #expect(redrawn == id)
-    settle()
-    #expect(try shot() != before, "改完标注，左边那张卡没跟着变")
+    #expect(try await thumbnailLoadedByGrid() != before)
   }
 
   /// 拖到别的 App 里去：没存过盘的拖一份**现合成**的成品 PNG（带标注，落到别人手上那一刻才写盘），
@@ -1114,5 +1446,35 @@ struct ShotHistoryTests {
 private final class Offscreen: NSWindow {
   override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
     frameRect
+  }
+}
+
+/// 让测试明确决定某次解码何时返回，避免用等待时间猜测换图顺序。
+@MainActor private final class PreviewReadProbe {
+  let image: CGImage
+  private(set) var called: [UUID] = []
+  private var waiting: [CheckedContinuation<CGImage, Never>] = []
+  private var finished = false
+
+  init(image: CGImage) { self.image = image }
+
+  /// 记录已启动的读取，等测试释放，不访问真实历史文件。
+  func load(_ id: UUID) async -> CGImage {
+    called.append(id)
+    if finished { return image }
+    return await withCheckedContinuation { waiting.append($0) }
+  }
+
+  /// 完成最早的读取，让工作循环决定是否采用。
+  func release() {
+    guard !waiting.isEmpty else { return }
+    waiting.removeFirst().resume(returning: image)
+  }
+
+  /// 测试失败或退出也解除所有等待。
+  func finish() {
+    finished = true
+    for pending in waiting { pending.resume(returning: image) }
+    waiting.removeAll()
   }
 }

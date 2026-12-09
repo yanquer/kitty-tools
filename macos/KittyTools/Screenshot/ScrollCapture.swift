@@ -22,6 +22,9 @@ final class ScrollCapture {
   /// annotate：交给标注遮罩（AnnotateOverlay），别的三样直接出图
   enum Action { case copy, save, saveAs, annotate }
 
+  /// 采集暂停与自动滚动独立，恢复必须先接回最后的参照帧。
+  enum Sampling: Equatable { case capturing, paused, reconnecting, stopped }
+
   struct Result {
     let image: CGImage
     /// 像素 / 点
@@ -45,7 +48,7 @@ final class ScrollCapture {
     else { return nil }
     let capture = try await ScrollCapture(region: region, screen: screen)
     capture.hotKeys = hotKeys
-    return await withCheckedContinuation { capture.start(continuation: $0) }
+    return await capture.collect()
   }
 
   private static func area(_ rect: CGRect) -> CGFloat {
@@ -55,17 +58,31 @@ final class ScrollCapture {
   /// 选区（点，全局坐标，对齐到像素）
   private let region: CGRect
   private let scale: CGFloat
-  private let filter: SCContentFilter
-  private let configuration: SCStreamConfiguration
+  private let screen: NSScreen
+  private let grabImage: @MainActor @Sendable () async throws -> CGImage
   private var stitcher: ScrollStitcher
   private let border: NSPanel
   private let borderView: ScrollBorderView
   private let panel: ScrollCapturePanel
+  private(set) var pixelPreview: ScrollPixelPreviewPanel?
+  private var pixelPreviewFailed = false
+  private var outputFailed = false
+  private var trim = ScrollTrim()
+  private var inspectedEdge: ScrollTrim.Edge?
+  var outputRows: Range<Int> { trim.kept(in: stitcher.rows) }
   private var continuation: CheckedContinuation<Result?, Never>?
   private var loop: Task<Void, Never>?
   private var hotKeys: HotKeyCenter?
   /// 用户开始滚了没有（选区外的滚轮、拖动，或开了自动滚动）：之前画面的变化都不是滚动（restarts）
   private var hasScrolled = false
+  private let sessionID = UUID()
+  private typealias CaptureTask = Task<(image: CGImage, posted: CGFloat), any Error>
+  private var inFlight: CaptureTask?
+  private var pauseWaiter: CheckedContinuation<Void, Never>?
+  private var samplingGeneration = 0
+  private(set) var sampling: Sampling = .capturing
+  /// 当前可输出的画布高度，也用于面板读数。
+  var capturedHeight: Int { stitcher.outputHeight }
 
   // 自动滚动：跟着屏幕刷新每一帧发一小段像素滚轮，匀速滚（2026-11-05 用户：原来截一帧跳一大步，「一顿一顿」）；
   // 抓帧照旧一帧接一帧，按实测位移校准滚轮的倍率，对不上就退回、放慢，连着几帧不动就是到头了；
@@ -94,10 +111,14 @@ final class ScrollCapture {
   /// 连续几帧发了滚轮画面却没动（到头了）、连续几帧对不上
   private var stalls = 0
   private var lostStreak = 0
-  /// 截屏出错，抓帧循环已经停了（只剩拷贝、存储和取消）
-  private var captureStopped = false
-
-  private init(region: CGRect, screen: NSScreen) async throws {
+  /// 使用指定屏幕建立会话。屏外验证可用受控图像替代系统采集。
+  init(
+    region: CGRect, screen: NSScreen,
+    captureImage: (@MainActor @Sendable () async throws -> CGImage)? = nil
+  )
+    async throws
+  {
+    self.screen = screen
     scale = screen.backingScaleFactor
     // 对齐到像素，夹进这块屏；sourceRect：屏内坐标，点，原点在左上
     let (snapped, source) = RegionSelector.captureRect(region, in: screen.frame, scale: scale)
@@ -108,19 +129,12 @@ final class ScrollCapture {
     borderView = ScrollBorderView()
     border = Self.makeBorder(around: snapped, view: borderView)
     panel = ScrollCapturePanel(region: snapped, screen: screen)
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: false)
-    guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
-      throw CaptureError.noDisplay
+    if let captureImage {
+      grabImage = captureImage
+    } else {
+      grabImage = try await Self.imageCapture(screen: screen, source: source, scale: scale)
     }
-    filter = Self.filter(display: display, content: content)
-    configuration = SCStreamConfiguration()
-    configuration.sourceRect = source
-    configuration.width = Int((source.width * scale).rounded())
-    configuration.height = Int((source.height * scale).rounded())
-    configuration.showsCursor = false
-    let first = try await SCScreenshotManager.captureImage(
-      contentFilter: filter, configuration: configuration)
+    let first = try await grabImage()
     guard
       let stitcher = ScrollStitcher(
         first: first, scrollbarWidth: Int(16 * scale),
@@ -147,6 +161,29 @@ final class ScrollCapture {
       exceptingWindows: content.windows.filter { kept.contains($0.windowID) })
   }
 
+  /// 边框和 HUD 已创建后获取过滤器，后续重复采集使用相同的选区和配置。
+  private static func imageCapture(screen: NSScreen, source: CGRect, scale: CGFloat)
+    async throws -> @MainActor @Sendable () async throws -> CGImage
+  {
+    let content = try await SCShareableContent.excludingDesktopWindows(
+      false, onScreenWindowsOnly: false)
+    guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
+      throw CaptureError.noDisplay
+    }
+    // 滤掉本 App 的全部窗口（含之后才建的轻提示）；万一列表里还是没有本 App，退回按窗口排除此刻建好的边框和面板
+    // ponytail: 退回时之后才建的轻提示会进画面；真遇到了再连它们一起换过滤器
+    let filter = Self.filter(display: display, content: content)
+    let configuration = SCStreamConfiguration()
+    configuration.sourceRect = source
+    configuration.width = Int((source.width * scale).rounded())
+    configuration.height = Int((source.height * scale).rounded())
+    configuration.showsCursor = false
+    return {
+      try await SCScreenshotManager.captureImage(
+        contentFilter: filter, configuration: configuration)
+    }
+  }
+
   private enum CaptureError: LocalizedError {
     case noDisplay, tooSmall
 
@@ -158,27 +195,50 @@ final class ScrollCapture {
     }
   }
 
-  private func start(continuation: CheckedContinuation<Result?, Never>) {
+  /// 开始当前会话并等到输出或取消，屏外验证使用同一采集循环而不展示面板。
+  func collect(presentsPanel: Bool = true) async -> Result? {
+    await withCheckedContinuation { start(continuation: $0, presentsPanel: presentsPanel) }
+  }
+
+  /// HUD 和屏外验证共用会话命令入口。
+  func perform(_ action: ScrollCaptureHUD.Item) {
+    guard continuation != nil else { return }
+    if action != .escape { disarm() }
+    switch action {
+    case .toggleAuto: toggleAutoScroll()
+    case .toggleSampling: toggleSampling()
+    case .togglePixelPreview: togglePixelPreview()
+    case .trim(let edge, let row):
+      guard sampling == .paused else { return }
+      let previous = trim
+      trim.move(edge, to: row, in: stitcher.rows)
+      guard previous != trim || inspectedEdge != edge else { return }
+      inspectedEdge = edge
+      outputFailed = false
+      updateStatus()
+      pixelPreview?.showTrim(outputRows, focusing: edge)
+    case .restoreFullImage:
+      guard sampling == .paused else { return }
+      trim = ScrollTrim()
+      inspectedEdge = nil
+      outputFailed = false
+      updateStatus()
+      pixelPreview?.showTrim(outputRows)
+    case .speed(let speed): setSpeed(speed)
+    case .cancel: finish(nil)
+    case .escape:
+      if pixelPreview != nil { closePixelPreview() } else { escape() }
+    case .output(let output): finish(output)
+    case .saveMenu: break
+    }
+  }
+
+  private func start(continuation: CheckedContinuation<Result?, Never>, presentsPanel: Bool) {
     self.continuation = continuation
-    // 在预览上滚动 = 往回看长图前面的内容（HUD 改 browseFrom，这里重取那一段）
-    panel.hudView.onBrowse = { [unowned self] in
-      disarm()
-      previewIsStale = true
-      refreshPreview(force: false, interval: .milliseconds(30))
-      updateStatus()  // 重画时会把滚到最新那头的 browseFrom 清掉，状态行读的是清过的值
-    }
-    panel.hudView.onAction = { [unowned self] action in
-      if action != .escape { disarm() }  // 别的操作解除 Esc 的上膛
-      switch action {
-      case .toggleAuto: toggleAutoScroll()
-      case .speed(let speed): setSpeed(speed)
-      case .cancel: finish(nil)
-      case .escape: escape()
-      case .output(let output): finish(output)
-      case .saveMenu: break  // HUD 自己弹菜单，不会传上来
-      }
-    }
+    panel.hudView.onBrowse = { [weak self] in self?.browsePreview() }
+    panel.hudView.onAction = { [unowned self] in perform($0) }
     panel.hudView.speed = Prefs.ScrollSpeed.current()
+    if presentsPanel {
     border.orderFrontRegardless()
     panel.orderFrontRegardless()
     // 面板不当 key（键盘留在被截的 App，它不会失焦变样）：面板上的键挂成长截图期间的临时快捷键
@@ -192,6 +252,7 @@ final class ScrollCapture {
           [unowned self] in panel.hudView.press(key.item)
         }
       })
+    }
     updateStatus()
     // 第一帧先摆进预览（原来要等拼上第二段才有，开头预览是空的）；预览按自己的大小出图，先布局
     panel.layoutIfNeeded()
@@ -208,7 +269,6 @@ final class ScrollCapture {
         self.nap?.cancel()
       }
     }
-    // 任务持有会话，直到结束（finish 清掉 continuation）循环才退出
     loop = Task { await run() }
   }
 
@@ -221,40 +281,56 @@ final class ScrollCapture {
   /// （只和上次接上的那帧比）。实录 Chrome 的帧序列回放：原来慢一倍就对不上，现在慢五倍还一路接上
   private func run() async {
     /// 正在截的下一帧和它开截时 posted 是多少
-    var next: Task<(image: CGImage, posted: CGFloat), any Error>?
-    defer { next?.cancel() }
+    var next: (generation: Int, task: CaptureTask)?
+    defer {
+      inFlight?.cancel()
+      inFlight = nil
+    }
     while continuation != nil {
-      do {
-        let shot = try await (next ?? capture()).value
+      if let pending = next, pending.generation != samplingGeneration {
+        // 等系统调用退出后才发新请求，旧代次的结果或错误只丢弃。
+        _ = await pending.task.result
+        inFlight = nil
         next = nil
-        guard continuation != nil else { return }
+        continue
+      }
+      if sampling == .paused {
+        await withCheckedContinuation { pauseWaiter = $0 }
+        continue
+      }
+      let generation = samplingGeneration
+      do {
+        let shot = try await (next?.task ?? capture()).value
+        inFlight = nil
+        next = nil
+        guard acceptsFrame(generation) else { continue }
         // 手动滚、上一帧画面在动：先开截下一帧，再算这一帧
-        if !isAutoScrolling, quietFrames == 0 { next = capture() }
-        postedAtPreviousCapture = postedAtCapture
-        postedAtCapture = shot.posted
-        let frame = await ScrollStitcher.frame(shot.image, layout: stitcher.layout)
-        guard continuation != nil else { return }
-        var outcome = stitcher.add(frame, heading: isAutoScrolling ? Int(direction) : 0)
-        if Self.restarts(outcome, hasScrolled: hasScrolled, stitched: counts.moved > 0) {
-          stitcher.restart(from: frame)
-          outcome = .unchanged
-          counts.restarts += 1
-          previewIsStale = true
+        if sampling == .capturing, !isAutoScrolling, quietFrames == 0 {
+          next = (generation, capture())
         }
-        quietFrames = outcome == .unchanged ? quietFrames + 1 : 0
-        handle(outcome)
+        let frame = await ScrollStitcher.frame(shot.image, layout: stitcher.layout)
+        guard acceptsFrame(generation) else { continue }
+        accept(frame, posted: shot.posted)
       } catch {
-        guard continuation != nil else { return }
-        captureStopped = true
+        inFlight = nil
+        next = nil
+        guard acceptsFrame(generation) else { continue }
+        sampling = .stopped
         stopAutoScroll()
-        notice = Status(
-          text: String(localized: "截屏失败，已停止：\(error.localizedDescription)"), tone: .warning)
+        let reason = error as NSError
+        Log.capture.error(
+          "长截图采集失败 session=\(self.sessionID.uuidString, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code)"
+        )
+        notice = Status(text: "截屏失败，已停止：\(error.localizedDescription)", tone: .warning)
         updateStatus()
         return refreshPreview(force: true)
       }
       // 下一帧已经在截了（画面在动）就不睡
-      guard next == nil,
-        let interval = Self.interval(isAutoScrolling: isAutoScrolling, quietFrames: quietFrames)
+      let delay =
+        sampling == .reconnecting
+        ? .milliseconds(160)
+        : Self.interval(isAutoScrolling: isAutoScrolling, quietFrames: quietFrames)
+      guard next == nil, let interval = delay
       else { continue }
       // 静止时睡得久，滚轮一来就醒（不然停了一会儿再一甩，第一帧要等满 200 ms 才截、已经滚过头了）
       let nap = Task { _ = try? await Task.sleep(for: interval) }
@@ -264,15 +340,44 @@ final class ScrollCapture {
     }
   }
 
-  /// 开截一帧（记下开截时发了多少滚轮，自动滚动拿它和画面实际滚的比）
-  private func capture() -> Task<(image: CGImage, posted: CGFloat), any Error> {
-    let (posted, filter, configuration) = (self.posted, self.filter, self.configuration)
-    return Task {
-      (
-        try await SCScreenshotManager.captureImage(
-          contentFilter: filter, configuration: configuration), posted
-      )
+  /// 系统截图和后台算帧都可能在暂停或结束之后返回，只有当前代次可落图。
+  private func acceptsFrame(_ generation: Int) -> Bool {
+    continuation != nil && sampling != .paused && samplingGeneration == generation
+  }
+
+  /// 恢复阶段先用最后的参照帧确认接缝，失败时保留画布和参照。
+  private func accept(_ frame: ScrollStitcher.Frame?, posted: CGFloat) {
+    let reconnecting = sampling == .reconnecting
+    var outcome = stitcher.add(
+      frame, heading: isAutoScrolling ? Int(direction) : 0, requiresReference: reconnecting)
+    if !reconnecting, Self.restarts(outcome, hasScrolled: hasScrolled, stitched: counts.moved > 0) {
+      stitcher.restart(from: frame)
+      outcome = .unchanged
+      counts.restarts += 1
+      previewIsStale = true
     }
+    if reconnecting, outcome != .lost {
+      sampling = .capturing
+      isLost = false
+      Log.capture.notice("长截图已接回参照 session=\(self.sessionID.uuidString, privacy: .public)")
+    } else if reconnecting, !isLost {
+      Log.capture.notice("长截图等待重叠区域 session=\(self.sessionID.uuidString, privacy: .public)")
+    }
+    postedAtPreviousCapture = postedAtCapture
+    postedAtCapture = posted
+    quietFrames = outcome == .unchanged ? quietFrames + 1 : 0
+    handle(outcome)
+  }
+
+  /// 开截一帧（记下开截时发了多少滚轮，自动滚动拿它和画面实际滚的比）
+  private func capture() -> CaptureTask {
+    let (posted, grabImage) = (self.posted, self.grabImage)
+    let task = CaptureTask { @MainActor @Sendable in
+      try Task.checkCancellation()
+      return (try await grabImage(), posted)
+    }
+    inFlight = task
+    return task
   }
 
   /// 连着几帧画面没变
@@ -312,6 +417,7 @@ final class ScrollCapture {
   private var announced: String?
   private var previewIsStale = true
   private var lastPreview = ContinuousClock.now - .seconds(1)
+  private var browseTask: Task<Void, Never>?
 
   private func handle(_ outcome: ScrollStitcher.Outcome) {
     // 自上次接上以来、自上一帧以来各发了多少滚轮（自动滚动拿来校准、判断到头）
@@ -351,7 +457,7 @@ final class ScrollCapture {
     refreshPreview(force: false)
   }
 
-  /// 预览最多每 0.2 秒重画一次（要缩放一大块像素），滚轮浏览时 30 ms；没赶上的下一帧补上（抓帧循环一直在跑）。
+  /// 预览最多每 0.2 秒重画一次（要缩放一大块像素），浏览时缩短到 30 ms。
   /// 一开始就算没画过：start 里先摆上第一帧
   private func refreshPreview(force: Bool, interval: Duration = .milliseconds(200)) {
     guard previewIsStale, force || ContinuousClock.now - lastPreview > interval else {
@@ -360,6 +466,28 @@ final class ScrollCapture {
     previewIsStale = false
     lastPreview = .now
     panel.hudView.updatePreview(stitcher: stitcher, scale: panel.backingScaleFactor)
+    if inspectedEdge == nil {
+      pixelPreview?.follow(from: panel.hudView.browseFrom, growingUp: stitcher.isGrowingUp)
+    }
+  }
+
+  /// 快速拖动只绘制最新位置，捕获停止后也能绘制节流期间的最后一次请求。
+  private func browsePreview() {
+    inspectedEdge = nil
+    disarm()
+    previewIsStale = true
+    let interval = Duration.milliseconds(30)
+    refreshPreview(force: false, interval: interval)
+    updateStatus()
+    guard previewIsStale, browseTask == nil else { return }
+    let delay = max(.zero, interval - lastPreview.duration(to: .now))
+    browseTask = Task { [weak self] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard let self else { return }
+      browseTask = nil
+      refreshPreview(force: true)
+      updateStatus()
+    }
   }
 
   /// 状态行的一句话
@@ -374,10 +502,16 @@ final class ScrollCapture {
   /// 但对不上（没到最长，同边框变橙的条件）盖过平常色的提示：停在「已经滚到底了」后手动滚得太快，要看到橙字、听到播报。纯函数，配单测
   static func status(
     notice: Status?, isFull: Bool, isLost: Bool, isAutoScrolling: Bool, isBrowsing: Bool = false,
-    isArmed: Bool = false
+    isArmed: Bool = false, sampling: Sampling = .capturing
   ) -> Status {
     // Esc 上膛了（U3）：等着再按一次，盖过别的提示（危险色，同录制条放弃上膛）
-    if isArmed { return Status(text: String(localized: "再按一次 Esc 放弃这张长图"), tone: .danger) }
+    if isArmed { return Status(text: "再按一次 Esc 放弃这张长图", tone: .danger) }
+    if sampling == .paused { return Status(text: "采集已暂停，按 P 继续") }
+    if sampling == .reconnecting {
+      return isLost
+        ? Status(text: "尚未接上：滚回刚才的接缝", tone: .lost)
+        : Status(text: "正在寻找接缝…")
+    }
     if let notice, !(isLost && !isFull && notice.tone == .normal) { return notice }
     if isFull { return Status(text: String(localized: "已经最长了，按 ↩ 拷贝")) }
     if isLost { return Status(text: String(localized: "对不上了：往回滚一点，再慢慢滚"), tone: .lost) }
@@ -390,20 +524,109 @@ final class ScrollCapture {
   }
 
   private func updateStatus() {
-    let status = Self.status(
-      notice: notice, isFull: isFull, isLost: isLost, isAutoScrolling: isAutoScrolling,
-      isBrowsing: panel.hudView.browseFrom != nil, isArmed: escapeArm.isArmed(at: .now))
+    let status =
+      outputFailed
+      ? Status(text: "长图生成失败，可重试出图", tone: .warning)
+      : pixelPreviewFailed
+        ? Status(text: "部分实际像素预览未显示，采集仍暂停", tone: .warning)
+        : Self.status(
+          notice: notice, isFull: isFull, isLost: isLost, isAutoScrolling: isAutoScrolling,
+          isBrowsing: panel.hudView.browseFrom != nil, isArmed: escapeArm.isArmed(at: .now),
+          sampling: sampling)
+    panel.hudView.sampling = sampling
+    panel.hudView.trim = trim
+    let message =
+      outputRows != stitcher.rows && status.tone == .normal ? "已裁剪 · " + status.text : status.text
     panel.hudView.show(
-      status.text, tone: status.tone, width: stitcher.width, height: stitcher.outputHeight)
-    borderView.update(lost: isLost && !isFull, marching: isAutoScrolling)
-    if status.announces, status.text != announced {
+      message, tone: status.tone, width: stitcher.width, height: outputRows.count)
+    borderView.update(
+      lost: isLost && !isFull, marching: isAutoScrolling, paused: sampling == .paused)
+    if panel.isVisible, status.announces, message != announced {
       NSAccessibility.post(
         element: panel, notification: .announcementRequested,
         userInfo: [
-          .announcement: status.text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+          .announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue,
         ])
     }
-    announced = status.announces ? status.text : nil
+    announced = status.announces ? message : nil
+  }
+
+  /// 暂停冻结画布和参照。继续只启用手动采集来寻找接缝。
+  private func toggleSampling() {
+    switch sampling {
+    case .capturing, .reconnecting:
+      sampling = .paused
+      samplingGeneration &+= 1
+      isLost = false
+      notice = nil
+      inFlight?.cancel()
+      nap?.cancel()
+      stopAutoScroll()
+      refreshPreview(force: true)
+      Log.capture.notice(
+        "长截图暂停采集 session=\(self.sessionID.uuidString, privacy: .public) height=\(self.capturedHeight) generation=\(self.samplingGeneration)"
+      )
+    case .paused:
+      closePixelPreview()
+      inspectedEdge = nil
+      sampling = .reconnecting
+      wakePausedLoop()
+      Log.capture.notice("长截图开始寻找接缝 session=\(self.sessionID.uuidString, privacy: .public)")
+    case .stopped: return
+    }
+    updateStatus()
+  }
+
+  /// 实际像素窗口只在暂停时打开，从当前拼接画布按需获取切片。
+  private func togglePixelPreview() {
+    guard sampling == .paused else { return }
+    if pixelPreview != nil { return closePixelPreview() }
+    let display = panel.screen ?? screen
+    let preview = ScrollPixelPreviewPanel(
+      beside: panel.frame, in: display.visibleFrame, width: stitcher.width, rows: stitcher.rows,
+      scale: display.backingScaleFactor,
+      image: { [weak self] rows, columns in
+        guard let self, self.sampling == .paused else { return nil }
+        return self.stitcher.pixelSlice(rows: rows, columns: columns)
+      }, onRenderFailure: { [weak self] in self?.pixelPreviewRenderFailed() })
+    preview.onDismiss = { [weak self] in self?.closePixelPreview() }
+    pixelPreview = preview
+    if inspectedEdge == nil {
+      preview.follow(from: panel.hudView.browseFrom, growingUp: stitcher.isGrowingUp)
+    }
+    preview.showTrim(outputRows, focusing: inspectedEdge)
+    panel.hudView.showsPixelPreview = true
+    if panel.isVisible { preview.orderFrontRegardless() }
+    Log.capture.debug("长截图打开实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
+  }
+
+  /// 关闭只释放预览，继续采集和出图各自沿用原入口。
+  private func closePixelPreview() {
+    guard let preview = pixelPreview else { return }
+    pixelPreview = nil
+    preview.orderOut(nil)
+    panel.hudView.showsPixelPreview = false
+    if pixelPreviewFailed {
+      pixelPreviewFailed = false
+      updateStatus()
+    }
+    Log.capture.debug("长截图关闭实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
+  }
+
+  /// 切片创建失败时在 HUD 提示并保留画布，出图和继续仍可使用。
+  private func pixelPreviewRenderFailed() {
+    guard pixelPreview != nil, !pixelPreviewFailed else { return }
+    pixelPreviewFailed = true
+    Log.capture.error(
+      "长截图实际像素切片创建失败 session=\(self.sessionID.uuidString, privacy: .public) stage=slice")
+    updateStatus()
+  }
+
+  /// 继续或结束都释放同一个暂停等待，避免会话在后台滞留。
+  private func wakePausedLoop() {
+    let waiter = pauseWaiter
+    pauseWaiter = nil
+    waiter?.resume()
   }
 
   // MARK: Esc
@@ -445,7 +668,7 @@ final class ScrollCapture {
 
   private func toggleAutoScroll() {
     if isAutoScrolling { return stopAutoScroll() }
-    guard !captureStopped else { return NSSound.beep() }
+    guard sampling == .capturing else { return }
     guard Permissions.isAccessibilityTrusted else {
       Permissions.requestAccessibility()
       notice = Status(
@@ -529,7 +752,7 @@ final class ScrollCapture {
   /// 屏幕每刷新一帧（自动滚动时）：按速度发这一帧的那一小段。光标在面板附近（去点 ⏸、看预览）先不发（滚轮会落到
   /// 面板上），移出选区 = 想停下（也免得滚到别的窗口）
   private func tick(_ seconds: CFTimeInterval) {
-    guard isAutoScrolling else { return }
+    guard isAutoScrolling, !panel.hudView.isScrubbing else { return }
     let mouse = NSEvent.mouseLocation
     if NSMouseInRect(mouse, panel.frame.insetBy(dx: -16, dy: -16), false) { return }
     guard NSMouseInRect(mouse, region, false) else { return stopAutoScroll() }
@@ -546,6 +769,7 @@ final class ScrollCapture {
   private func autoScroll(
     after outcome: ScrollStitcher.Outcome, sent: CGFloat, sentThisFrame: CGFloat
   ) {
+    guard !panel.hudView.isScrubbing else { return }
     let mouse = NSEvent.mouseLocation
     if NSMouseInRect(mouse, panel.frame.insetBy(dx: -16, dy: -16), false) { return }
     guard NSMouseInRect(mouse, region, false) else { return stopAutoScroll() }
@@ -647,9 +871,35 @@ final class ScrollCapture {
 
   private func finish(_ action: Action?) {
     guard let continuation else { return }
+    let result: Result?
+    if let action {
+      let rows = outputRows
+      guard let image = stitcher.pixelSlice(rows: rows, columns: 0..<stitcher.width) else {
+        Log.capture.error(
+          "长截图输出失败 session=\(self.sessionID.uuidString, privacy: .public) stage=image first=\(rows.lowerBound) end=\(rows.upperBound)"
+        )
+        outputFailed = true
+        updateStatus()
+        return
+      }
+      if rows != stitcher.rows {
+        Log.capture.notice(
+          "长截图裁剪输出 session=\(self.sessionID.uuidString, privacy: .public) first=\(rows.lowerBound) end=\(rows.upperBound) height=\(image.height)"
+        )
+      }
+      result = Result(image: image, scale: scale, action: action)
+    } else {
+      result = nil
+    }
     self.continuation = nil
     hotKeys?.unregisterSessionKeys()  // 另存为的存储面板要 ↩ / Esc
+    closePixelPreview()
     loop?.cancel()
+    inFlight?.cancel()
+    nap?.cancel()
+    wakePausedLoop()
+    browseTask?.cancel()
+    browseTask = nil
     wheelMonitor.map(NSEvent.removeMonitor)
     wheelMonitor = nil
     isAutoScrolling = false
@@ -659,9 +909,6 @@ final class ScrollCapture {
     Log.scroll.notice(
       "结束：帧 \(self.stitcher.width)×\(self.stitcher.height)，接上 \(self.counts.moved)、没动 \(self.counts.unchanged)、对不上 \(self.counts.lost)、重取第一帧 \(self.counts.restarts)，长图 \(self.stitcher.outputHeight) 像素"
     )
-    let result = action.flatMap { action in
-      stitcher.makeImage().map { Result(image: $0, scale: scale, action: action) }
-    }
     continuation.resume(returning: result)
   }
 
@@ -737,13 +984,14 @@ final class ScrollBorderView: NSView {
     applyAmbient()
   }
 
-  func update(lost: Bool, marching: Bool) {
+  func update(lost: Bool, marching: Bool, paused: Bool = false) {
     if lost != self.lost {
       self.lost = lost
       applyColor()
     }
-    guard marching != self.marching else { return }
+    guard marching != self.marching || paused != isPaused else { return }
     self.marching = marching
+    isPaused = paused
     applyAmbient()
   }
 
@@ -751,7 +999,7 @@ final class ScrollBorderView: NSView {
   private func applyAmbient() {
     line.removeAnimation(forKey: "breathe")
     line.removeAnimation(forKey: "march")
-    let reduced = Style.reduceMotion || !animates
+    let reduced = Style.reduceMotion || !animates || isPaused
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     line.lineDashPattern = marching ? [8, 6] : isPaused ? [6, 4] : nil
@@ -839,7 +1087,8 @@ final class ScrollCapturePanel: NSPanel {
 /// macOS 26 起是液态玻璃（mac-whisker §2「26 分支」）
 final class ScrollCaptureHUD: NSView {
   enum Item: Equatable {
-    case toggleAuto, cancel
+    case toggleAuto, toggleSampling, togglePixelPreview, restoreFullImage, cancel
+    case trim(ScrollTrim.Edge, Int)
     /// 换了自动滚动的速度（按钮行上面那一行）
     case speed(Prefs.ScrollSpeed)
     /// 按了 Esc（✕ 是 cancel）：长图拼上过东西时第一下只上膛（第四轮体检 U3）
@@ -858,11 +1107,12 @@ final class ScrollCaptureHUD: NSView {
   private static let fade: CGFloat = 18
 
   var onAction: (Item) -> Void = { _ in }
-  /// 滚轮浏览 / 双击回到最新：会话重取预览那一段、更新状态行
+  /// 预览位置变化后由会话重取该段并更新状态行。
   var onBrowse: () -> Void = {}
   /// 预览正看着长图哪一段（起始行，ScrollStitcher 的绝对行号；nil = 跟着最近接的那头）。
   /// 会话只读它，截图自检直接设它摆出浏览态
   var browseFrom: Int?
+  var isScrubbing: Bool { scrubber.isDragging }
   var isAutoScrolling = false {
     didSet {
       let symbol = isAutoScrolling ? "pause.fill" : "play.fill"
@@ -870,6 +1120,33 @@ final class ScrollCaptureHUD: NSView {
       // 15：栏按钮的字号（barButton）；播放三角往右挪、暂停不挪（产品体检 V1）
       autoButton.imageShift = Style.opticalOffset(symbol, size: 15)
       autoButton.contentTintColor = isAutoScrolling ? Style.Shot.accent : Style.HUD.text
+    }
+  }
+  /// 采集按钮给出下一步动作，恢复接缝前留出手动滚动时间。
+  var sampling: ScrollCapture.Sampling = .capturing {
+    didSet {
+      guard sampling != oldValue else { return }
+      let paused = sampling == .paused
+      let title = paused ? "继续采集（P）" : "暂停采集（P）"
+      samplingButton.image = Self.symbol(paused ? "play.circle.fill" : "pause.circle")
+      samplingButton.contentTintColor = paused ? Style.Shot.accent : Style.HUD.text
+      samplingButton.toolTip = title
+      samplingButton.setAccessibilityLabel(title)
+      samplingButton.isEnabled = sampling != .stopped
+      autoButton.isEnabled = sampling == .capturing
+      pixelButton.isHidden = !paused
+      restoreButton.isHidden = !paused
+      updateTrimOverlay()
+      speedWidth?.constant = Self.width - 20 - (paused ? 80 : 40)
+    }
+  }
+  /// 显示实际像素时高亮入口，并提供关闭动作的提示。
+  var showsPixelPreview = false {
+    didSet {
+      let title = showsPixelPreview ? "关闭实际像素（I）" : "查看实际像素（I）"
+      pixelButton.toolTip = title
+      pixelButton.setAccessibilityLabel(title)
+      pixelButton.contentTintColor = showsPixelPreview ? Style.Shot.accent : Style.HUD.text
     }
   }
   /// 自动滚动时屏幕每刷新一帧调一次（参数是离上一帧的秒数，匀速发滚轮用）；设成 nil 停掉显示器回调
@@ -905,14 +1182,21 @@ final class ScrollCaptureHUD: NSView {
   private let status = NSTextField(wrappingLabelWithString: "")
   private let reading = HeightReading()
   private var autoButton = BarButton()
+  private var samplingButton = BarButton()
+  private var pixelButton = BarButton()
+  private var speedWidth: NSLayoutConstraint?
   private var buttons: [(item: Item, button: BarButton)] = []
   /// 开着的存储菜单（点别处、按键时收起；别叫 menu，NSView 自己有一个同名的右键菜单属性）
   private var openMenu: HUDMenu?
   /// 上次预览时长图的高度（像素）：算这次往前推了多少
   private var previewedHeight = 0
   private var lastTone = Tone.normal
-  /// 浏览时预览右边的位置指示条（在 HUD 自己的图层上：不进预览的渐隐蒙版，到头时不跟着淡掉）
-  private let scrubber = CALayer()
+  private let scrubber = ScrollPreviewScrubber()
+  private let trimOverlay = ScrollTrimOverlay(frame: .zero)
+  private let restoreButton = NSButton(title: "恢复全图", target: nil, action: nil)
+  var trim = ScrollTrim() {
+    didSet { if oldValue != trim { updateTrimOverlay() } }
+  }
   /// 上次画预览时：显示的是长图的哪一段、长图一共哪些行、预览里 1 点等于多少行、往哪头长
   private var shown = 0..<0
   private var total = 0..<0
@@ -993,6 +1277,16 @@ final class ScrollCaptureHUD: NSView {
     statusBox.addSubview(status)
     let readingView = NSHostingView(rootView: HeightReadingView(reading: reading))
     readingView.sizingOptions = [.intrinsicContentSize]
+    restoreButton.controlSize = .small
+    restoreButton.bezelStyle = .rounded
+    restoreButton.refusesFirstResponder = true
+    restoreButton.target = self
+    restoreButton.action = #selector(restoreFullImage)
+    let readingRow = NSStackView(views: [readingView, restoreButton])
+    readingRow.alignment = .centerY
+    readingRow.spacing = 8
+    restoreButton.isHidden = true
+    restoreButton.isEnabled = false
 
     // 截图家族同一套叫法（体检 B41）：拷贝 / 存储到「桌面」（访达里的名字，不写 Desktop）/ 另存为…。
     // 顺序同截图工具栏、录制条：▶ 标注 ｜ 存储 ▾ ｜ ✕ ✓（取消紧挨主圆钮）。
@@ -1049,7 +1343,7 @@ final class ScrollCaptureHUD: NSView {
       view.setContentHuggingPriority(.required, for: .vertical)
     }
 
-    // 自动滚动的速度：系统的分段控件（深色跟着材质走，读屏念「自动滚动速度」和选中的那段），和内容一样宽，贴在按钮行上面
+    // 采集开关和自动滚动速度使用同一行，保留底部操作行和面板宽度。
     speedControl.controlSize = .small
     speedControl.segmentDistribution = .fillEqually
     speedControl.refusesFirstResponder = true  // 同按钮：点了不抢第一响应者，Esc / ↩ / 空格照旧归 HUD
@@ -1057,13 +1351,29 @@ final class ScrollCaptureHUD: NSView {
     speedControl.toolTip = String(localized: "自动滚动的速度")
     speedControl.setAccessibilityLabel(String(localized: "自动滚动速度"))
     speedControl.setContentHuggingPriority(.required, for: .vertical)
+    samplingButton = barButton(
+      Self.symbol("pause.circle"), tip: "暂停采集（P）", action: #selector(samplingClicked(_:)),
+      size: CGSize(width: 32, height: 32))
+    samplingButton.contentTintColor = Style.HUD.text
+    pixelButton = barButton(
+      Self.symbol("magnifyingglass"), tip: "查看实际像素（I）", action: #selector(pixelClicked(_:)))
+    let speedRow = NSStackView(views: [speedControl, samplingButton, pixelButton])
+    speedRow.alignment = .centerY
+    speedRow.spacing = 8
+    speedRow.detachesHiddenViews = true
+    pixelButton.isHidden = true
+    speedRow.setContentHuggingPriority(.required, for: .vertical)
+    let speedWidth = speedControl.widthAnchor.constraint(equalToConstant: content - 40)
+    self.speedWidth = speedWidth
 
-    let stack = NSStackView(views: [preview, readingView, statusBox, speedControl, bar])
+    let stack = NSStackView(views: [
+      previewContainer(width: content), readingRow, statusBox, speedRow, bar,
+    ])
     stack.orientation = .vertical
     stack.alignment = .centerX
     stack.distribution = .fill  // 预览（抗拉伸优先级最低）吃掉剩下的高度
     stack.spacing = 6
-    stack.setCustomSpacing(2, after: readingView)
+    stack.setCustomSpacing(2, after: readingRow)
     stack.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
     stack.translatesAutoresizingMaskIntoConstraints = false
     surface.addSubview(stack)
@@ -1072,9 +1382,9 @@ final class ScrollCaptureHUD: NSView {
       stack.trailingAnchor.constraint(equalTo: surface.trailingAnchor),
       stack.topAnchor.constraint(equalTo: surface.topAnchor),
       stack.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
-      preview.widthAnchor.constraint(equalToConstant: content),
       statusBox.widthAnchor.constraint(equalToConstant: content),
-      speedControl.widthAnchor.constraint(equalToConstant: content),
+      speedRow.widthAnchor.constraint(equalToConstant: content),
+      speedWidth,
       statusBox.heightAnchor.constraint(equalToConstant: twoLines),
       status.leadingAnchor.constraint(equalTo: statusBox.leadingAnchor),
       status.trailingAnchor.constraint(equalTo: statusBox.trailingAnchor),
@@ -1084,16 +1394,47 @@ final class ScrollCaptureHUD: NSView {
     if #unavailable(macOS 26) { surface.layer?.addSublayer(rim) }
     speedControl.target = self
     speedControl.action = #selector(speedChanged(_:))
-    scrubber.backgroundColor = Style.HUD.secondaryText.cgColor
-    scrubber.cornerRadius = 1.5
-    scrubber.opacity = 0
-    layer?.addSublayer(scrubber)
+    scrubber.onStart = { [weak self] in
+      guard let self, let openMenu else { return true }
+      openMenu.dismiss()
+      return false
+    }
+    trimOverlay.canStart = scrubber.onStart
+    trimOverlay.onMove = { [weak self] edge, row in self?.onAction(.trim(edge, row)) }
+    scrubber.onSeek = { [weak self] row in self?.seek(row) }
+    scrubber.onLatest = { [weak self] in self?.setBrowseFrom(nil) }
+  }
+
+  /// 位置条在同一个预览格内独立于渐隐蒙版，继承预览可伸缩的布局优先级。
+  private func previewContainer(width: CGFloat) -> NSView {
+    let frame = NSView()
+    frame.setContentCompressionResistancePriority(.init(1), for: .vertical)
+    frame.setContentHuggingPriority(.init(1), for: .vertical)
+    for child in [preview, trimOverlay, scrubber] as [NSView] {
+      child.translatesAutoresizingMaskIntoConstraints = false
+      frame.addSubview(child)
+    }
+    NSLayoutConstraint.activate([
+      frame.widthAnchor.constraint(equalToConstant: width),
+      preview.leadingAnchor.constraint(equalTo: frame.leadingAnchor),
+      preview.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
+      preview.topAnchor.constraint(equalTo: frame.topAnchor),
+      preview.bottomAnchor.constraint(equalTo: frame.bottomAnchor),
+      trimOverlay.leadingAnchor.constraint(equalTo: preview.leadingAnchor),
+      trimOverlay.trailingAnchor.constraint(equalTo: preview.trailingAnchor),
+      trimOverlay.topAnchor.constraint(equalTo: preview.topAnchor),
+      trimOverlay.bottomAnchor.constraint(equalTo: preview.bottomAnchor),
+      scrubber.trailingAnchor.constraint(equalTo: frame.trailingAnchor),
+      scrubber.widthAnchor.constraint(equalToConstant: 18),
+      scrubber.topAnchor.constraint(equalTo: frame.topAnchor),
+      scrubber.bottomAnchor.constraint(equalTo: frame.bottomAnchor),
+    ])
+    return frame
   }
 
   override func layout() {
     super.layout()
     layoutFade()
-    layoutScrubber()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     rim.frame = bounds.insetBy(dx: 0.5, dy: 0.5)
@@ -1111,24 +1452,10 @@ final class ScrollCaptureHUD: NSView {
     CATransaction.commit()
   }
 
-  /// 位置指示条：浏览时画在预览右边，跟随时不画
-  private func layoutScrubber() {
-    let frame =
-      browseFrom == nil
-      ? nil
-      : Self.scrubberFrame(
-        in: preview.convert(preview.bounds, to: self), shown: shown, total: total)
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    scrubber.opacity = frame == nil ? 0 : 1
-    if let frame { scrubber.frame = frame }
-    CATransaction.commit()
-  }
-
   /// 位置指示条画在哪：预览框 box 右边 3 pt 处的一条（宽 3、上下各留 2），高度按看得见的那段占长图多少
   /// （最矮 20），从上往下走。nil = 不画（长图整张都在预览里）。纯函数，配单测
   static func scrubberFrame(in box: CGRect, shown: Range<Int>, total: Range<Int>) -> CGRect? {
-    guard shown.count > 0, total.count > shown.count else { return nil }
+    guard shown.count > 0, total.count > shown.count, box.height > 4 else { return nil }
     let track = max(box.height - 4, 0)
     let height = min(max(track * CGFloat(shown.count) / CGFloat(total.count), 20), track)
     // 长图从上往下、视图原点在左下：看的是最前面时条贴预览顶边
@@ -1149,9 +1476,19 @@ final class ScrollCaptureHUD: NSView {
     // 真滚轮按行给，一格算 16 点
     let points =
       event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 16
-    let next = Self.browse(
-      from: browseFrom, by: points, shown: shown, total: total, rowsPerPoint: rowsPerPoint,
-      growingUp: growingUp)
+    setBrowseFrom(
+      Self.browse(
+        from: browseFrom, by: points, shown: shown, total: total, rowsPerPoint: rowsPerPoint,
+        growingUp: growingUp))
+  }
+
+  /// 鼠标、旁白和方向键都用同一个绝对行号入口。
+  private func seek(_ row: Int) {
+    setBrowseFrom(Self.browseStart(row, shown: shown, total: total, growingUp: growingUp))
+  }
+
+  /// 同一位置无需重绘，回到生长端则恢复自动跟随。
+  private func setBrowseFrom(_ next: Int?) {
     guard next != browseFrom else { return }
     browseFrom = next
     onBrowse()
@@ -1163,10 +1500,19 @@ final class ScrollCaptureHUD: NSView {
     from: Int?, by points: CGFloat, shown: Range<Int>, total: Range<Int>, rowsPerPoint: CGFloat,
     growingUp: Bool
   ) -> Int? {
+    let moved = CGFloat(from ?? shown.lowerBound) - points * rowsPerPoint
+    return browseStart(Int(moved.rounded()), shown: shown, total: total, growingUp: growingUp)
+  }
+
+  /// 两种生长方向分别判断最近拼接端，全部可见时不进入浏览态。
+  private static func browseStart(
+    _ target: Int, shown: Range<Int>, total: Range<Int>, growingUp: Bool
+  )
+    -> Int?
+  {
     let limit = total.upperBound - shown.count
     guard limit > total.lowerBound else { return nil }
-    let moved = CGFloat(from ?? shown.lowerBound) - points * rowsPerPoint
-    let row = min(max(Int(moved.rounded()), total.lowerBound), limit)
+    let row = min(max(target, total.lowerBound), limit)
     // 最新的内容接在哪头就以哪头为「跟随」
     return (growingUp ? row <= total.lowerBound : row >= limit) ? nil : row
   }
@@ -1178,8 +1524,7 @@ final class ScrollCaptureHUD: NSView {
     guard event.clickCount == 2, browseFrom != nil,
       preview.convert(preview.bounds, to: self).contains(point)
     else { return super.mouseDown(with: event) }
-    browseFrom = nil
-    onBrowse()
+    setBrowseFrom(nil)
   }
 
   required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -1226,11 +1571,12 @@ final class ScrollCaptureHUD: NSView {
     rowsPerPoint = CGFloat(stitcher.width) / box.width
     growingUp = stitcher.isGrowingUp
     layoutFade()
-    layoutScrubber()
+    scrubber.update(shown: shown, total: total)
     preview.imageAlignment = growingUp ? .alignBottom : .alignTop
     preview.image = NSImage(
       cgImage: image,
       size: CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale))
+    updateTrimOverlay()
     // 第一帧不算新拼上的一段：不滑、不闪
     let grown = previewedHeight == 0 ? 0 : stitcher.outputHeight - previewedHeight
     previewedHeight = stitcher.outputHeight
@@ -1264,6 +1610,21 @@ final class ScrollCaptureHUD: NSView {
     seam.add(flash, forKey: "flash")
   }
 
+  /// 让裁剪遮罩与实际缩略图使用同一个行区间和对齐方向。
+  private func updateTrimOverlay() {
+    let kept = trim.kept(in: total)
+    restoreButton.isEnabled = kept != total
+    trimOverlay.update(
+      shown: shown, total: total, kept: kept, height: preview.image?.size.height ?? 0,
+      alignBottom: growingUp, paused: sampling == .paused)
+  }
+
+  /// 恢复整张已拼图像，暂停和浏览位置保持。
+  @objc private func restoreFullImage() {
+    openMenu?.dismiss()
+    onAction(.restoreFullImage)
+  }
+
   @objc private func stepFrame(_ link: CADisplayLink) {
     let seconds = lastFrameTime.map { link.timestamp - $0 } ?? link.duration
     lastFrameTime = link.timestamp
@@ -1276,6 +1637,18 @@ final class ScrollCaptureHUD: NSView {
     openMenu?.dismiss()
     speed = all[sender.selectedSegment]
     onAction(.speed(speed))
+  }
+
+  /// 点击采集按钮先收起存储菜单，再切换采集状态。
+  @objc private func samplingClicked(_ sender: NSButton) {
+    openMenu?.dismiss()
+    onAction(.toggleSampling)
+  }
+
+  /// 实际像素按钮和 I 键共用同一会话命令。
+  @objc private func pixelClicked(_ sender: NSButton) {
+    openMenu?.dismiss()
+    onAction(.togglePixelPreview)
   }
 
   @objc private func clicked(_ sender: NSButton) {
@@ -1320,7 +1693,9 @@ final class ScrollCaptureHUD: NSView {
   /// 长截图期间临时挂的键（HotKeyCenter.registerSessionKeys，面板不当 key、收不到按键，issue #57）：组合、合成按键时打出的字、
   /// 交给 press 的动作。a / c / s 是当前键盘布局下打出 a（不按修饰键）、c 和 s（按 ⌘ 那一层）的键位
   /// （HotKey.keyCode(typing:command:)：面板里的字母按打出来的字认，E2）。纯函数，配单测
-  static func sessionKeys(a: Int, c: Int, s: Int) -> [(
+  static func sessionKeys(
+    a: Int, c: Int, s: Int, p: Int = kVK_ANSI_P, v: Int = kVK_ANSI_V
+  ) -> [(
     hotKey: HotKey, characters: String, item: Item
   )] {
     let command = UInt32(cmdKey)
@@ -1330,6 +1705,8 @@ final class ScrollCaptureHUD: NSView {
       (HotKey(keyCode: UInt32(kVK_ANSI_KeypadEnter), modifiers: 0), "\u{3}", .output(.copy)),
       (HotKey(keyCode: UInt32(kVK_Space), modifiers: 0), " ", .toggleAuto),
       (HotKey(keyCode: UInt32(a), modifiers: 0), "a", .output(.annotate)),
+      (HotKey(keyCode: UInt32(p), modifiers: 0), "p", .toggleSampling),
+      (HotKey(keyCode: UInt32(v), modifiers: 0), "v", .togglePixelPreview),
       (HotKey(keyCode: UInt32(c), modifiers: command), "c", .output(.copy)),
       (HotKey(keyCode: UInt32(s), modifiers: command), "s", .output(.save)),
       (HotKey(keyCode: UInt32(s), modifiers: command | UInt32(shiftKey)), "s", .output(.saveAs)),
@@ -1339,7 +1716,7 @@ final class ScrollCaptureHUD: NSView {
   /// 按了面板上的某个键（长截图期间临时挂的快捷键交进来）：先收起开着的存储菜单。空格按住不放不反复开关自动滚动
   func press(_ item: Item) {
     openMenu?.dismiss()
-    if item == .toggleAuto {
+    if item == .toggleAuto || item == .toggleSampling || item == .togglePixelPreview {
       let now = ContinuousClock.now
       // ponytail: 0.3 秒内的第二下当成按住不放（Carbon 热键按住时会不会重复没实测）；真要连点两下开关，隔开一点
       guard now - lastToggle > .milliseconds(300) else { return }
@@ -1370,6 +1747,133 @@ final class ScrollCaptureHUD: NSView {
       return true
     }
   }
+}
+
+/// 长图预览右侧的定位滑块，鼠标只操作已拼接内容，不拖动窗口。
+final class ScrollPreviewScrubber: NSView {
+  var onStart: () -> Bool = { true }
+  var onSeek: (Int) -> Void = { _ in }
+  var onLatest: () -> Void = {}
+  private let track = CALayer()
+  private let thumb = CALayer()
+  private var total = 0..<0
+  private var visibleRows = 0
+  private var row = 0
+  private var grabOffset: CGFloat?
+  var isDragging: Bool { grabOffset != nil }
+
+  /// 几何用图层绘制，命中宽度独立于细线，并对旁白提供可调整的百分比。
+  init() {
+    super.init(frame: .zero)
+    wantsLayer = true
+    track.cornerRadius = 1.5
+    thumb.cornerRadius = 1.5
+    layer?.addSublayer(track)
+    layer?.addSublayer(thumb)
+    isHidden = true
+    toolTip = "拖动或点按定位，双击回到最新"
+    setAccessibilityElement(true)
+    setAccessibilityRole(.slider)
+    setAccessibilityLabel("长截图预览位置")
+    setAccessibilityMinValue(0)
+    setAccessibilityMaxValue(100)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+  override var mouseDownCanMoveWindow: Bool { false }
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  /// 更新范围和已绘制的位置，整图放得下时滑块让位给预览本身。
+  func update(shown: Range<Int>, total: Range<Int>) {
+    self.total = total
+    visibleRows = shown.count
+    row = shown.lowerBound
+    isHidden = visibleRows == 0 || total.count <= visibleRows
+    if isHidden { grabOffset = nil }
+    placeThumb()
+  }
+
+  override func layout() {
+    super.layout()
+    placeThumb()
+  }
+
+  /// 滑块高度沿用可见行比例，拖动中只更改位置和强调色。
+  private func placeThumb() {
+    let frame = ScrollCaptureHUD.scrubberFrame(
+      in: bounds, shown: row..<(row + visibleRows), total: total)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    track.isHidden = frame == nil
+    thumb.isHidden = frame == nil
+    if let frame {
+      track.frame = CGRect(
+        x: frame.minX, y: bounds.minY + 2, width: frame.width, height: bounds.height - 4)
+      track.backgroundColor = Style.HUD.solidFill.withAlphaComponent(0.8).cgColor
+      thumb.frame = frame
+      thumb.backgroundColor = (isDragging ? Style.Shot.accent : Style.HUD.secondaryText).cgColor
+    }
+    CATransaction.commit()
+  }
+
+  /// 轨道可直接跳转，抓住滑块时保留按下点相对滑块中心的距离。
+  override func mouseDown(with event: NSEvent) {
+    guard !isHidden, !thumb.isHidden, onStart() else { return }
+    if event.clickCount == 2 { return onLatest() }
+    let y = convert(event.locationInWindow, from: nil).y
+    grabOffset = (thumb.frame.minY...thumb.frame.maxY).contains(y) ? thumb.frame.midY - y : 0
+    seek(at: y)
+    placeThumb()
+  }
+
+  /// 在窗口外仍用最后一个实际坐标，目标行夹在已捕获的首尾之间。
+  override func mouseDragged(with event: NSEvent) {
+    seek(at: convert(event.locationInWindow, from: nil).y)
+  }
+
+  /// 采用松手位置后结束拖动，后续预览不再占用自动滚动的暂停状态。
+  override func mouseUp(with event: NSEvent) {
+    guard isDragging else { return }
+    seek(at: convert(event.locationInWindow, from: nil).y)
+    grabOffset = nil
+    placeThumb()
+  }
+
+  /// 从指针的位置反算预览首行，最小滑块高度与绘制共用。
+  private func seek(at y: CGFloat) {
+    guard let grabOffset else { return }
+    let travel = track.bounds.height - thumb.bounds.height
+    guard travel > 0 else { return }
+    _ = seek(to: (track.frame.maxY - thumb.bounds.height / 2 - y - grabOffset) / travel)
+  }
+
+  /// 百分比从长图的顶端向下增加，与拼接生长方向无关。
+  private var progress: CGFloat {
+    CGFloat(row - total.lowerBound) / CGFloat(max(1, total.count - visibleRows))
+  }
+
+  /// 更新滑块和模型，两帧之间的连续按键也按最新位置累计。
+  private func seek(to progress: CGFloat) -> Bool {
+    guard !isHidden, progress.isFinite, total.count > visibleRows else { return false }
+    let offset = Int((min(max(progress, 0), 1) * CGFloat(total.count - visibleRows)).rounded())
+    let target = total.lowerBound + offset
+    guard row != target else { return true }
+    row = target
+    placeThumb()
+    onSeek(target)
+    return true
+  }
+
+  /// 键盘和旁白按全长的十分之一移动，可从正常跟随状态开始浏览。
+  @discardableResult func adjust(by delta: CGFloat) -> Bool {
+    guard seek(to: progress + delta) else { return false }
+    NSAccessibility.post(element: self, notification: .valueChanged)
+    return true
+  }
+
+  override func accessibilityValue() -> Any? { Int((progress * 100).rounded()) }
+  override func accessibilityPerformIncrement() -> Bool { adjust(by: 0.1) }
+  override func accessibilityPerformDecrement() -> Bool { adjust(by: -0.1) }
 }
 
 /// 长图的高度读数（SwiftUI：数字滚动变化）

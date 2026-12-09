@@ -18,7 +18,7 @@ extension AppDelegate {
           "录屏", { await RegionSelector.record($0, lastRegion: lastRegion) })
       else { return nil }
       switch outcome {
-      case .color(let hex): copyColor(hex)
+      case .color(let value): copyColor(value)
       case .record(let region): beginRecording(region)
       case .capture, .scroll: break
       }

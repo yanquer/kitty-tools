@@ -568,4 +568,10 @@ extension AppDelegate {
 
   /// 访达右键「拷贝图中文字」一次最多认几张（一张 0.2–0.5 s，再多就让人分几次）
   private static let maxImageFiles = 50
+
+  func showRecognition(_ image: CGImage) {
+    guard Feature.screenshot.isOn else { return }
+    if recognitionPanel == nil { recognitionPanel = RecognitionPanel() }
+    recognitionPanel?.show(image)
+  }
 }

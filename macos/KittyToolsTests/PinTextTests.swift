@@ -53,7 +53,7 @@ struct PinTextTests {
   }
 
   private func menuTitles(_ view: NSView) throws -> [String] {
-    try menu(view).items.filter { !$0.isSeparatorItem }.map(\.title)
+    try menu(view).items.filter { !$0.isSeparatorItem && !$0.isHidden }.map(\.title)
   }
 
   /// 用户在 Dev 版里自己关过「钉图上的字可以直接选」（持久域盖过注册的默认值）时不跑
@@ -80,7 +80,7 @@ struct PinTextTests {
     #expect(try !menuTitles(view).contains("全选文字"))
 
     await panel.prepareText()
-    #expect(try menuTitles(view).first == "全选文字")
+    #expect(try menuTitles(view).contains("全选文字"))
     #expect(panel.selectedText == nil)
     key(view, kVK_ANSI_C, "c", flags: .command)  // 没选中：⌘C 是拷贝整张图，不拷字
     #expect(copied.isEmpty)
@@ -88,25 +88,23 @@ struct PinTextTests {
     key(view, kVK_ANSI_A, "a", flags: .command)
     let selected = try #require(panel.selectedText)
     #expect(selected.contains("Copy this line"))
-    // 选中了字：⌘C 那项是拷贝字，整张图那项改叫「拷贝图像」；翻译、查询的标题带着选中的字的开头（12 个字 + …）
-    let excerpt = String(selected.split(whereSeparator: \.isNewline).joined(separator: " ").prefix(12)) + "…"
-    let translates = Feature.translate.isOn  // 跟本机的功能开关、启动器的搜索引擎
-    let engine = Feature.launcher.isOn ? WebSearch.primary() : nil
+    let translates = Feature.translate.isOn
+    let searches = Feature.launcher.isOn && WebSearch.primary() != nil
     let titles = try menuTitles(view)
-    #expect(
-      Array(titles.prefix(while: { $0 != "拷贝图像" }))
-        == ["拷贝"] + (translates ? ["翻译「\(excerpt)」"] : [])
-        + (engine.map { ["用 \($0.displayName) 搜索"] } ?? []) + ["全选文字"])  // 两行：没有查询
+    #expect(titles.first == "复制所选文字" && titles.contains("拷贝图像"))
+    #expect(titles.contains("翻译所选文字") == translates)
+    #expect(titles.contains("搜索所选文字") == searches)
+    #expect(!titles.contains("查询所选文字"))
     key(view, kVK_ANSI_C, "c", flags: .command)
     #expect(copied == [selected])
     // 翻译、搜索交给 textOutput（查询弹系统词典的小窗，这里不点）
     for item in try menu(view).items
-    where item.title.hasPrefix("翻译「") || item.title.hasPrefix("用 ") {
+    where !item.isHidden && ["翻译所选文字", "搜索所选文字"].contains(item.title) {
       NSApp.sendAction(try #require(item.action), to: item.target, from: item)
     }
     #expect(
       others.map(\.0)
-        == (translates ? [PinBoard.TextAction.translate] : []) + (engine == nil ? [] : [.search]))
+        == (translates ? [PinBoard.TextAction.translate] : []) + (searches ? [.search] : []))
     #expect(others.allSatisfy { $0.1 == selected })
     // 查询只给一行、40 个字以内
     #expect(PinBoard.looksUp("apple") && PinBoard.looksUp(String(repeating: "字", count: 40)))

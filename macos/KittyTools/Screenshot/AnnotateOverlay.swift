@@ -13,6 +13,7 @@
 
 import AppKit
 import Carbon.HIToolbox
+import OSLog
 
 @MainActor final class AnnotateOverlay: NSObject {
   /// 出图：动作、合成好的图、像素 / 点、画了哪些标注（AppDelegate 接到截图那条路上，顺手把标注回写进历史）
@@ -23,7 +24,8 @@ import Carbon.HIToolbox
   static let zoomStep: CGFloat = 1.25
   private static var saveMenuLabel: String { String(localized: "存储选项") }
 
-  private let image: CGImage
+  private var image: CGImage { canvas.image }
+  var baseImage: CGImage { canvas.croppedOriginal()?.image ?? canvas.image }
   /// 像素 / 点
   private let scale: CGFloat
   /// 单测直接摆状态、发按键用
@@ -46,12 +48,16 @@ import Carbon.HIToolbox
   /// 画布（单测直接改标注）
   let canvas: ScrollCanvas
   private let bar: EditorToolbar
+  private let appliesToPin: Bool
+  private let strictOutput: Bool
   private let styleBar = StyleBar()
   /// 开着的 HUD 菜单（存储右边 ▾ 的、托盘上字号的；同时最多一个）：Esc、点外面先收它（同截图遮罩、长截图面板）
   private(set) var menu: HUDMenu?
   private let output: Output
   /// 关掉了（AppDelegate 放掉这个会话）
   var onClose: () -> Void = {}
+  /// 所属会话提供可见错误提示，不以读屏播报替代实际失败状态。
+  var onProblem: (String) -> Void = { Island.announce("\($0)") }
 
   var isVisible: Bool { panel.isVisible }
 
@@ -59,14 +65,17 @@ import Carbon.HIToolbox
   /// 坐标是这张图的点坐标）。done：给了工具栏就多一颗「完成」（合成好的图、画了哪些标注；从截图历史改标注时，U7）
   init(
     image: CGImage, scale: CGFloat, annotations: [Annotation] = [], screen: NSScreen? = nil,
-    done: ((CGImage, [Annotation]) -> Void)? = nil, output: @escaping Output
+    done: ((CGImage, [Annotation]) -> Void)? = nil,
+    appliesToPin: Bool = false, strictOutput: Bool = false,
+    output: @escaping Output
   ) {
-    self.image = image
     self.scale = scale
     self.output = output
     opened = annotations
     self.done = done
-    bar = EditorToolbar(mode: .longShot, done: done != nil)
+    bar = EditorToolbar(mode: appliesToPin ? .pinShot : .longShot, done: done != nil)
+    self.appliesToPin = appliesToPin
+    self.strictOutput = strictOutput
     canvas = ScrollCanvas(image: image, scale: scale)
     let target =
       screen ?? NSScreen.underMouse ?? NSScreen.screens[0]
@@ -107,6 +116,9 @@ import Carbon.HIToolbox
     styleBar.onOption = { [unowned self] option in restyle { $0.option = option } }
     styleBar.onFontStep = { [unowned self] step in restyle { $0 = $0.stepped(step, for: .text) } }
     styleBar.onFontMenu = { [unowned self] button in toggleFontMenu(from: button) }
+    styleBar.onWatermarkMenu = { [unowned self] button, angle in
+      toggleWatermarkMenu(from: button, angle: angle)
+    }
     styleBar.onAutoRedact = { [unowned self] in
       menu?.dismiss()
       canvas.autoRedact()
@@ -119,6 +131,8 @@ import Carbon.HIToolbox
       escapeArm = .init()  // 画布上有了变化（画、选、换工具、撤销）：Esc 的上膛解除
       syncBars()
     }
+    canvas.onProblem = { [weak self] in self?.onProblem($0) }
+    canvas.onImageChange = { [weak self] in self?.imageChanged() }
 
     let content = AnnotateOverlayView()
     content.frame = CGRect(origin: .zero, size: target.frame.size)
@@ -214,6 +228,7 @@ import Carbon.HIToolbox
   }
 
   func close() {
+    canvas.cancelTransform()
     NotificationCenter.default.removeObserver(self)
     panel.orderOut(nil)
     onClose()
@@ -259,13 +274,16 @@ import Carbon.HIToolbox
   /// 工具栏浮在内容底部居中（离底 16，同截图工具栏离选区 10 的那条边）
   /// 工具栏和样式托盘跟着画布的状态走：托盘在工具栏上方 6 pt、x 对着当前工具那颗钮（夹在窗口里 10 pt）
   private func syncBars() {
+    bar.setEraserSelected(canvas.erasing)
     bar.update(
       tool: canvas.tool, canUndo: canvas.canUndo, canRedo: canvas.canRedo,
-      cropping: canvas.isCropping)
+      cropping: canvas.isCropping, canCaption: canvas.canEditCaption)
     guard let owner = canvas.styleOwner, let content = panel.contentView else {
       return styleBar.setShown(false)
     }
-    styleBar.update(tool: owner, style: canvas.shownStyle, number: canvas.selectedCounterNumber)
+    styleBar.update(
+      tool: owner, style: canvas.shownStyle, number: canvas.selectedCounterNumber,
+      selection: canvas.selectionMix, watermark: canvas.shownWatermark)
     let button = bar.toolButtonFrame(owner).offsetBy(dx: bar.frame.minX, dy: bar.frame.minY)
     let size = styleBar.preferredSize
     let x = max(
@@ -283,6 +301,7 @@ import Carbon.HIToolbox
   /// 都放不下贴在图里底部。纯函数那一半在 SelectionView.toolbarPlacement，这里直接用它
   private func placeBar() {
     guard let content = panel.contentView else { return }
+    bar.fit(to: content.bounds.width - 20)
     // 不跟「工具栏位置」走（2026-11-05 拍板 Q7）：图摆在屏幕正中、不是拖出来的，没有松手的那一点可贴
     bar.frame.origin =
       SelectionView.toolbarPlacement(size: bar.frame.size, selection: box, in: content.bounds)
@@ -295,7 +314,7 @@ import Carbon.HIToolbox
   private func composed() -> CGImage { canvas.composed() }
 
   private func clicked(_ item: EditorToolbar.Item) {
-    if item != .saveMenu { menu?.dismiss() }
+    if item != .saveMenu && item != .annotationClipboard { menu?.dismiss() }
     switch item {
     case .output(let action): emit(action)
     case .cancel: dismiss()
@@ -304,11 +323,54 @@ import Carbon.HIToolbox
       canvas.finishCropping(apply: true)
       canvas.choose(tool)
     case .crop: canvas.toggleCropping()
+    case .erase: canvas.chooseEraser()
+    case .caption: canvas.editCaption()
+    case .watermark: canvas.addWatermark()
+    case .transform: toggleTransformMenu()
+    case .annotationClipboard: toggleAnnotationClipboardMenu()
     case .undo: canvas.undo()
     case .redo: canvas.redo()
     case .done: finish()
     case .scroll, .record: break  // 长图的工具栏里没有这两颗
     }
+  }
+
+  /// 底图改变后重排显示区域，继续使用同一画布与撤销历史。
+  private func imageChanged() {
+    guard let screen = panel.screen ?? NSScreen.main else { return }
+    box = Self.imageBox(pointSize: pointSize, in: screen.visibleFrame, origin: screen.frame.origin)
+    scrollView.frame = box
+    zoomToFit()
+    scrollToTop()
+    placeBar()
+    placeOutline()
+    syncBars()
+  }
+
+  /// 变换是显式菜单动作，后台工作期间不能重复提交或输出旧方向的图片。
+  private func toggleTransformMenu() {
+    guard !canvas.isTransforming, let button = bar.button(for: .transform) else { return }
+    let next = HUDMenu(
+      ImageTransform.Action.allCases.map { action in
+        .init(title: action.title) { [weak self] in self?.canvas.transform(action) }
+      }, label: "旋转与镜像")
+    present(next, anchor: button.convert(button.bounds, to: panel.contentView))
+  }
+
+  /// 历史、长截图、外部图和钉图使用同一个标注命令菜单。
+  private func toggleAnnotationClipboardMenu() {
+    if let menu {
+      let same = menu.accessibilityLabel() == HUDMenu.annotationClipboardLabel
+      menu.dismiss()
+      if same { return }
+    }
+    guard let button = bar.button(for: .annotationClipboard) else { return }
+    let next = HUDMenu.annotationClipboard(
+      canCopy: canvas.canUseAnnotationClipboard
+        && AnnotationClipboard.canCopy(canvas.selectedItems),
+      canPaste: canvas.canUseAnnotationClipboard && canvas.annotationClipboard.hasContent
+    ) { [weak self] action in self?.canvas.useAnnotationClipboard(action) }
+    present(next, anchor: button.convert(button.bounds, to: panel.contentView))
   }
 
   /// 存储右边的 ▾：HUD 菜单「存储到「桌面」⌘S / 另存为… ⇧⌘S」，锚在存储钮下方（同截图工具栏、长截图面板的那一份，
@@ -351,6 +413,23 @@ import Carbon.HIToolbox
       }, anchor: button.convert(button.bounds, to: content))
   }
 
+  /// 水印参数用同一 HUD 菜单，修改只影响当前标注。
+  private func toggleWatermarkMenu(from button: NSView, angle: Bool) {
+    let label = angle ? "水印角度" : "水印透明度"
+    if let menu {
+      let same = menu.accessibilityLabel() == label
+      menu.dismiss()
+      if same { return }
+    }
+    guard let value = canvas.shownWatermark, let content = panel.contentView else { return }
+    present(
+      .watermarkValues(current: value, angle: angle) { [weak self] picked in
+        self?.canvas.restyleWatermark {
+          if angle { $0.angle = picked } else { $0.opacity = picked }
+        }
+      }, anchor: button.convert(button.bounds, to: content))
+  }
+
   private func restyle(_ change: (inout Annotation.Style) -> Void) {
     menu?.dismiss()
     canvas.restyle(change)
@@ -388,6 +467,8 @@ import Carbon.HIToolbox
 
   /// 拷贝 / 存储 / 另存为完就收起遮罩（这一次到此结束）；识字只是把文字拿走，遮罩留着
   private func emit(_ action: RegionSelector.Action) {
+    guard !canvas.isTransforming else { return onProblem("正在变换图片，请稍后再输出") }
+    guard !canvas.hasPendingGesture else { return onProblem("请先松开鼠标结束当前操作") }
     // 一键打码还在识字：等它落下再出图，不然号码跟着图出去了
     if canvas.redacting {
       NSSound.beep()
@@ -396,7 +477,18 @@ import Carbon.HIToolbox
     escapeArm = .init()
     // 裁剪框开着时点了出图：先收下这个框
     canvas.finishCropping(apply: true)
-    output(action, composed(), scale, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
+    let image: CGImage
+    if appliesToPin || strictOutput || canvas.replacesOriginal {
+      guard let composed = canvas.composedStrictly() else {
+        Log.capture.error("图片标注未输出：图像合成失败")
+        onProblem("标注合成失败，原图保持原样，请重试")
+        return
+      }
+      image = composed
+    } else {
+      image = composed()
+    }
+    output(action, image, scale, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
     if action != .recognize { close() }
   }
 
@@ -406,17 +498,20 @@ import Carbon.HIToolbox
       NSSound.beep()
       return Island.announce("正在打码，稍等再出图")
     }
+    guard !canvas.isTransforming, !canvas.hasPendingGesture else { return }
     canvas.finishCropping(apply: true)
-    done?(composed(), canvas.croppedOriginal()?.annotations ?? canvas.annotations)
+    guard let image = canvas.composedStrictly() else {
+      return onProblem("标注合成失败，原图保持原样，请重试")
+    }
+    done?(image, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
     close()
   }
 
-  /// 回写历史用的原图（X17）：裁过是裁好的那张（标注已平移到它的坐标里），没裁就是打开时那张
-  var historyOriginal: CGImage { canvas.croppedOriginal()?.image ?? image }
-  var isCropped: Bool { canvas.isCropped }
+  /// 裁剪和旋转以后，历史要和标注一起更新底图。
+  var replacesOriginal: Bool { canvas.replacesOriginal }
 
   /// 打开以后改过没有（U7）：标注和打开时不一样、正在输入文字、拉过裁剪框。打开一条带旧标注的、一笔没改，Esc 一下就关
-  var isChanged: Bool { canvas.annotations != opened || canvas.isTyping || canvas.crop != nil }
+  var isChanged: Bool { canvas.annotations != opened || canvas.isTyping || canvas.crop != nil || canvas.replacesOriginal }
 
   /// 取消：改过的要按两下（遮罩里不弹系统框，同录屏的放弃；第一下提示音 + 播报）
   private func dismiss() {
@@ -431,15 +526,23 @@ import Carbon.HIToolbox
     if panel.firstResponder is EditorField { return typing(event, flags: flags) }
     // 识字、拷贝、存储、另存为照截图时的快捷键（ShotKeys，能改）；工具、撤销归画布（ScrollCanvas）
     let outputs: [ShotKey: RegionSelector.Action] = [
-      .recognize: .recognize, .copy: .copy, .save: .save, .saveAs: .saveAs,
+      .recognize: .recognize, .inspect: .inspect, .copy: .copy, .save: .save, .saveAs: .saveAs,
     ]
     if let action = ShotKey.matching(event).flatMap({ outputs[$0] }) {
       emit(action)
       return true
     }
+    if let action = AnnotationClipboard.Action.matching(event) {
+      if !event.isARepeat {
+        menu?.dismiss()
+        escapeArm = .init()
+        canvas.useAnnotationClipboard(action)
+      }
+      return true
+    }
     switch (event.typedKeyCode, flags) {
     case (kVK_Escape, []): dismiss()
-    case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): emit(.copy)
+    case (kVK_Return, []), (kVK_ANSI_KeypadEnter, []): emit(appliesToPin ? .pin : .copy)
     case (kVK_ANSI_0, .command): zoomToFit()
     case (kVK_ANSI_1, .command): setMagnification(1)
     case (kVK_ANSI_Equal, .command), (kVK_ANSI_Equal, [.command, .shift]),

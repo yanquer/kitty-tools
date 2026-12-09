@@ -15,7 +15,21 @@ extension SelectionView {
   /// 标注层显示的：已有的（正在编辑的那条文字由输入框显示）+ 正在拖出来的
   func syncAnnotations() {
     let editing = editor?.id
-    var shown = annotations.filter { $0.id != editing }
+    var shown = annotations.compactMap { value -> Annotation? in
+      guard value.id == editing else { return value }
+      if let editor, value.watermark != nil, case .text(_, let origin) = value.shape {
+        var preview = value
+        preview.shape = .text(editor.field.string, origin: origin)
+        preview.style = editor.style
+        return preview
+      }
+      if editor?.isCaption == true {
+        var base = value
+        base.caption = nil
+        return base
+      }
+      return nil
+    }
     if let draft { shown.append(draft) }
     annotationCanvas?.annotations = shown
     refresh()
@@ -30,7 +44,7 @@ extension SelectionView {
   func annotationHandle(at point: CGPoint) -> (
     annotation: Annotation, handle: Annotation.Handle, point: CGPoint
   )? {
-    guard editor == nil, let selected else { return nil }
+    guard selectedItems.count <= 1, editor == nil, let selected else { return nil }
     let distance = { (grip: (Annotation.Handle, CGPoint)) in
       hypot(grip.1.x - point.x, grip.1.y - point.y)
     }
@@ -44,30 +58,23 @@ extension SelectionView {
     annotations[index] = annotation
   }
 
-  /// 复制一份（新 id，序号换成下一个号），调用方放到最上面
-  func duplicate(_ original: Annotation, offset: CGSize) -> Annotation {
-    var copy = original.duplicated(offset: offset)
-    if case .counter(_, let center) = copy.shape {
-      copy.shape = .counter(Annotation.nextCounter(in: annotations), center: center)
-    }
-    return copy
-  }
-
   /// 正拖着标注（画、挪、改大小）：撤销 / 重做 / 删除 / 复制 / 方向键挪标注都不响应。松手时要按按下前的样子记一步撤销，
   /// 中途改了标注列表，撤销栈和松手时的那一步就对不上了
   var isDraggingAnnotation: Bool {
+    if eraseBefore != nil { return true }
     switch drag {
-    case .annotate?, .moveAnnotation?, .resizeAnnotation?: true
-    default: false
+    case .annotate?, .moveAnnotation?, .resizeAnnotation?, .groupMove?, .marquee?: return true
+    default: return false
     }
   }
 
   /// ⌘D：选中的标注复制一份，往右下偏 12（原点左下，y 是 −12），选中副本
   func duplicateSelected() {
-    guard !isDraggingAnnotation, let selected else { return }
-    let copy = duplicate(selected, offset: CGSize(width: 12, height: -12))
-    commit(annotations + [copy])
-    selectedAnnotation = copy.id
+    guard !isDraggingAnnotation, !selectedItems.isEmpty else { return }
+    let copies = Annotation.duplicateGroup(
+      selectedItems, offset: CGSize(width: 12, height: -12), existing: annotations)
+    commit(annotations + copies)
+    selectAnnotations(Set(copies.map(\.id)))
   }
 
   /// 一次拖动（挪、改大小、⌥ 复制、放序号）松手时记一步撤销；没变不记
@@ -80,6 +87,8 @@ extension SelectionView {
 
   /// 再按一次同一个工具就收起（回到拖动平移选区）；选上时读这个工具上次的样式
   func choose(_ next: Annotation.Tool) {
+    finishEraseStroke()
+    erasing = false
     endEditing()
     pickingColor = false  // 换工具就不取色了
     let chosen = tool == next ? nil : next
@@ -128,14 +137,20 @@ extension SelectionView {
       self.editor = editor
       apply(editor.style, to: editor.field)
       layoutEditor()
-      remember(editor.style, for: .text)
-    } else if let id = selectedAnnotation,
-      let index = annotations.firstIndex(where: { $0.id == id })
-    {
-      var next = annotations
-      change(&next[index].style)
+      if annotations.contains(where: { $0.id == editor.id && $0.watermark != nil }) {
+        syncAnnotations()
+      }
+      if !editor.isCaption,
+        !annotations.contains(where: { $0.id == editor.id && $0.watermark != nil })
+      {
+        remember(editor.style, for: .text)
+      }
+    } else if !selectedItems.isEmpty {
+      let ids = Set(selectedItems.map(\.id))
+      let next = Annotation.restyled(
+        annotations, ids: ids, colorOnly: selectionMix.mixedTools, change: change)
       commit(next)
-      remember(next[index].style, for: next[index].tool)
+      if let selected, selected.watermark == nil { remember(selected.style, for: selected.tool) }
     } else if let tool {
       var changed = style
       change(&changed)
@@ -151,8 +166,120 @@ extension SelectionView {
   }
 
   func deleteSelected() {
-    guard !isDraggingAnnotation, let id = selectedAnnotation else { return }
+    guard !isDraggingAnnotation else { return }
+    let ids = Set(selectedItems.map(\.id))
+    guard !ids.isEmpty else { return }
+    selectAnnotations([])
+    commit(annotations.filter { !ids.contains($0.id) })
+  }
+
+  func toggleWatermarkMenu(from button: NSView, angle: Bool) {
+    guard let value = selected?.watermark else { return }
+    let label = angle ? "水印角度" : "水印透明度"
+    if closesMenu(label) { return }
+    present(
+      .watermarkValues(current: value, angle: angle) { [weak self] picked in
+        self?.restyleWatermark { if angle { $0.angle = picked } else { $0.opacity = picked } }
+      }, anchor: button.convert(button.bounds, to: self))
+  }
+
+  /// 标注剪贴板只在截图编辑且手势结束后操作。
+  var canUseAnnotationClipboard: Bool {
+    annotates && isAdjusting && drag == nil && eraseBefore == nil && editor == nil
+      && !sizeField.isEditing && !pickingColor && !translating
+  }
+
+  func toggleAnnotationClipboardMenu() {
+    if closesMenu(HUDMenu.annotationClipboardLabel) { return }
+    guard let button = toolbar?.button(for: .annotationClipboard) else { return }
+    let menu = HUDMenu.annotationClipboard(
+      canCopy: canUseAnnotationClipboard && AnnotationClipboard.canCopy(selectedItems),
+      canPaste: canUseAnnotationClipboard && annotationClipboard.hasContent
+    ) { [weak self] action in self?.useAnnotationClipboard(action) }
+    present(menu, anchor: button.convert(button.bounds, to: self))
+  }
+
+  func useAnnotationClipboard(_ action: AnnotationClipboard.Action) {
+    guard canUseAnnotationClipboard, let selection else { return }
+    let message: String
+    switch action {
+    case .copy:
+      let count = annotationClipboard.copy(selectedItems)
+      message = count == 0 ? "请先选择可复制的标注" : "已复制 \(count) 条标注"
+    case .paste:
+      let copies = annotationClipboard.paste(in: selection, existing: annotations)
+      if !copies.isEmpty {
+        commit(annotations + copies)
+        selectAnnotations(Set(copies.map(\.id)))
+      }
+      message = copies.isEmpty ? "请先复制标注" : "已粘贴 \(copies.count) 条标注"
+    }
+    flashHint([message])
+    announce(message)
+  }
+
+  func finishEraseStroke() {
+    guard let before = eraseBefore else { return }
+    eraseBefore = nil
+    erasePoint = nil
+    recordUndo(from: before)
+  }
+
+  func chooseEraser() {
+    finishEraseStroke()
+    endEditing()
+    pickingColor = false
+    tool = nil
     selectedAnnotation = nil
-    commit(annotations.filter { $0.id != id })
+    erasing.toggle()
+    clickSelected = nil
+    toolbar?.setEraserSelected(erasing)
+    refreshCursor()
+    announce(erasing ? "对象橡皮擦，拖过删除整条标注" : "已收起对象橡皮擦")
+  }
+
+  func erase(to point: CGPoint) {
+    let from = erasePoint ?? point
+    annotations.removeAll { $0.intersectsEraser(from: from, to: point) }
+    erasePoint = point
+  }
+
+  func selectAnnotations(_ ids: Set<UUID>, preferred: UUID? = nil) {
+    let live = annotations.filter { ids.contains($0.id) }
+    selectedAnnotation =
+      preferred.flatMap { id in live.contains { $0.id == id } ? id : nil } ?? live.first?.id
+    extraSelected = Set(live.map(\.id)).subtracting(selectedAnnotation.map { [$0] } ?? [])
+  }
+
+  func toggleSelection(_ id: UUID) {
+    var ids = Set(selectedItems.map(\.id))
+    if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
+    selectAnnotations(ids, preferred: selectedAnnotation)
+    announce("已选择 \(ids.count) 条标注")
+  }
+
+  func addWatermark() {
+    guard isAdjusting, !isDraggingAnnotation, let selection else { return }
+    endEditing()
+    let value = Annotation.watermark(in: selection)
+    commit(annotations + [value])
+    selectedAnnotation = value.id
+    beginEditing(at: CGPoint(x: selection.minX + 16, y: selection.maxY - 16), existing: value)
+  }
+
+  func restyleWatermark(_ change: (inout Annotation.Watermark) -> Void) {
+    guard !isDraggingAnnotation else { return }
+    endEditing()
+    guard selectedItems.count == 1, let selected, var value = selected.watermark else { return }
+    change(&value)
+    var next = selected
+    next.watermark = value
+    commit(annotations.map { $0.id == next.id ? next : $0 })
+    refresh()
+  }
+
+  func editCaption() {
+    guard canEditCaption, let selected else { return }
+    beginEditing(at: selected.captionOrigin, captionHost: selected)
   }
 }

@@ -5,9 +5,30 @@
 // NSGenericException，测试宿主直接退出）。钉图摆在屏外、从不 makeKey，不读写偏好。
 
 import AppKit
+import Carbon.HIToolbox
 import Testing
 
 @testable import KittyTools
+
+/// 构造交给钉图本地响应方法的滚动事件，不发到系统事件队列。
+@MainActor func pinScrollEvent(
+  _ delta: Int32, precise: Bool = false, command: Bool = false,
+  phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase? = nil
+) throws -> NSEvent {
+  let event = try #require(
+    CGEvent(
+      scrollWheelEvent2Source: nil, units: precise ? .pixel : .line, wheelCount: 1,
+      wheel1: delta, wheel2: 0, wheel3: 0))
+  event.flags = command ? .maskCommand : []
+  if precise { event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+  if let phase {
+    event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
+  }
+  if let momentum {
+    event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
+  }
+  return try #require(NSEvent(cgEvent: event))
+}
 
 /// 假装在 1x 屏上
 private final class OneXWindow: NSWindow {
@@ -23,6 +44,28 @@ struct PinLayoutTests {
       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
     return context.makeImage()!
   }()
+
+  /// ⌘ 在手势中途松开仍保持同一用途，惯性和普通触控板滚动均不缩放。
+  @Test func commandTrackpadKeepsGesturePurpose() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let view = try #require(pin.contentView)
+    pin.opacity = 0.5
+    let begin = try pinScrollEvent(8, precise: true, command: true, phase: .began)
+    #expect(begin.hasPreciseScrollingDeltas && begin.phase == .began)
+    view.scrollWheel(with: begin)
+    #expect(pin.opacityPercent == 55)
+    view.scrollWheel(with: try pinScrollEvent(8, precise: true, phase: .changed))
+    #expect(pin.opacityPercent == 60)
+    view.scrollWheel(with: try pinScrollEvent(0, precise: true, phase: .ended))
+    view.scrollWheel(with: try pinScrollEvent(40, precise: true, momentum: .begin))
+    view.scrollWheel(with: try pinScrollEvent(0, precise: true, momentum: .end))
+    view.scrollWheel(with: try pinScrollEvent(10, precise: true, phase: .began))
+    #expect(pin.opacityPercent == 60 && pin.frame == frame)
+    view.scrollWheel(with: try pinScrollEvent(1))
+    #expect(pin.frame.width > frame.width && pin.opacityPercent == 60 && !pin.isKeyWindow)
+  }
 
   // 回弹、滚轮缩放、原始大小都不卡在布局里，圆钮一直贴右上角、百分比居中（1x 上差不过半个点）
   @Test func pinLaysOutOnOneXScreens() throws {
@@ -43,7 +86,8 @@ struct PinLayoutTests {
     window.orderFrontRegardless()
     defer { window.orderOut(nil) }
     let hud = try #require(view.subviews.first { $0 is HUDBar })
-    let controls = try #require(view.subviews.first { !($0 is HUDBar) })
+    let controls = try #require(
+      view.subviews.first { !($0 is HUDBar) && !($0 is PinTextSelection) })
 
     /// 转一下 run loop：崩溃是显示周期（NSDisplayCycleFlush → 窗口 layoutIfNeeded）里抛的，光 layoutSubtreeIfNeeded 走不到
     func settle() {

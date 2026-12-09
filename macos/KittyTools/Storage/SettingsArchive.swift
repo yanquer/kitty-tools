@@ -18,7 +18,7 @@
 // - vocabulary：生词本（收藏的翻译）；
 // - notes：便签（没删的，含归档；每条带编号、标题、正文、颜色、建于、改于、修订号、归档、固定、顺序）；这三类是明文；
 // - secrets：翻译服务的密钥，默认不带；要带就用密码加密（PBKDF2-HMAC-SHA256 → AES-256-GCM），文件里没有明文密钥。
-//   密钥平时只在钥匙串里（mac-native §2），这是它唯一出钥匙串的地方：用户自己勾选、自己设密码。密钥和各服务往哪发请求
+//   密钥平时只在钥匙串里（mac-native §2），导出时由用户自己勾选、自己设密码；自动同步另走 SecretSync。密钥和各服务往哪发请求
 //   （routing）绑在一起校验：文件里某个服务的地址被人改过，密钥就解不开，不会带着密钥连到改过的地址。
 //
 // 导入：文件可能是别人给的、手改过的，read 把不认识、类型不对、超出范围的项都丢掉，后面的 apply 只见查过的。
@@ -173,7 +173,7 @@ struct SettingsArchive: Codable, Equatable {
   }
 
   /// 一个偏好键存的是哪种值（取自它的默认值）
-  nonisolated enum Kind {
+  nonisolated enum Kind: Equatable {
     case bool, int, double, string, strings
     /// 长一点的文字（启动器「命令」表的别名和关掉的：脚本的编号是路径，几十条就过了 string 的 4096 字）：上限 64 KB
     case text
@@ -181,6 +181,10 @@ struct SettingsArchive: Codable, Equatable {
     case statuses
     /// 提醒列表：同上，文件里是一组提醒
     case reminders
+    /// 窗口布局参数在导入和同步落盘前按实际执行范围校验。
+    case layoutNumber(ClosedRange<Double>)
+    case layoutChoice(Set<String>)
+    case layoutSnap, layoutMouse, layoutAction
 
     init?(defaultValue: Any) {
       switch defaultValue {
@@ -198,8 +202,9 @@ struct SettingsArchive: Codable, Equatable {
       switch self {
       case .bool: (stored as? Bool).map(Value.bool)
       case .int: (stored as? Int).map(Value.int)
-      case .double: (stored as? Double).map(Value.double)
-      case .string, .text: (stored as? String).map(Value.string)
+      case .double, .layoutNumber: (stored as? Double).map(Value.double)
+      case .string, .text, .layoutChoice, .layoutSnap, .layoutMouse, .layoutAction:
+        (stored as? String).map(Value.string)
       case .strings: (stored as? [String]).map(Value.strings)
       case .statuses: (stored as? Data).map { .statuses(StatusPreset.decode($0)) }
       case .reminders: (stored as? Data).map { .reminders(Reminder.decode($0)) }
@@ -215,6 +220,17 @@ struct SettingsArchive: Codable, Equatable {
       case (.int, .int(let number)) where (0...1_000_000).contains(number): number
       case (.double, .double(let number)) where number.isFinite: number
       case (.double, .int(let number)): Double(number)
+      case (.layoutNumber(let range), .double(let number))
+      where number.isFinite && range.contains(number): number
+      case (.layoutNumber(let range), .int(let number)) where range.contains(Double(number)):
+        Double(number)
+      case (.layoutChoice(let choices), .string(let text)) where choices.contains(text): text
+      case (.layoutSnap, .string(let text)) where WindowLayoutSnap.valid(text): text
+      case (.layoutMouse, .string(let text)) where WindowLayoutMouseBinding.decode(text) != nil:
+        text
+      case (.layoutAction, .string(let text))
+      where text.isEmpty || WindowLayoutAction(rawValue: text).map(WindowLayoutSnap.canSnap) == true:
+        text
       case (.string, .string(let text)) where text.count <= 4096: text
       case (.text, .string(let text)) where text.count <= 65_536: text
       case (.strings, .strings(let list))
@@ -318,6 +334,15 @@ struct SettingsArchive: Codable, Equatable {
     kinds[Prefs.launcherCommandHotKeys] = .text
     // 触控板手势绑的命令编号是脚本的路径，九行长一点就过了 string 的 4096 字
     kinds[Prefs.trackpadGestureBindings] = .text
+    for (key, range) in WindowLayoutOptions.ranges { kinds[key] = .layoutNumber(range) }
+    kinds[Prefs.layoutRepeat] = .layoutChoice(Set(WindowLayoutRepeat.allCases.map(\.rawValue)))
+    kinds[Prefs.layoutSnapModifier] = .layoutChoice([
+      "none", "option", "control", "shift", "command",
+    ])
+    kinds[Prefs.layoutSnapAreas] = .layoutSnap
+    kinds[Prefs.layoutMouseBindings] = .layoutMouse
+    kinds[Prefs.layoutNewWindowAction] = .layoutAction
+    kinds[Prefs.layoutDoubleClick] = .layoutAction
     // 启动台的布局是用户的数据，不按字符串的 4096 字上限走，也不「文件里没有就删本机的」：单独收（capture / sanitized /
     // apply 里那三处），和状态屏的状态列表一个待遇
     kinds[Prefs.launchpadLayout] = nil
@@ -509,7 +534,12 @@ struct SettingsArchive: Codable, Equatable {
   /// 和密钥一起校验的内容（不加密、只防改）：每个服务往哪发请求——id、种类、协议、地址、走不走 DeepLX，
   /// 每项写成「字节数:内容」连起来（分得清边界，写法不随系统版本变）
   private var routing: Data {
-    let fields = (translateServices ?? []).flatMap { service in
+    Self.routing(of: translateServices ?? [])
+  }
+
+  /// 导出和加密同步共用服务请求去向的认证字节，保持已有导出文件兼容。
+  nonisolated static func routing(of services: [TranslateService]) -> Data {
+    let fields = services.flatMap { service in
       [
         service.id, service.kind.rawValue, service.aiProtocol?.rawValue ?? "",
         service.baseURL ?? "", service.usesDeepLX == true ? "1" : "0",
@@ -589,6 +619,11 @@ struct SettingsArchive: Codable, Equatable {
         guard let kind = Self.kinds[key], kind.plist(value) != nil else { continue }
         kept[key] = value
       }
+      if kept[Prefs.screenshotCursor] == nil,
+        case .bool(let includesCursor)? = values[Prefs.screenshotShowsCursorLegacy]
+      {
+        kept[Prefs.screenshotCursor] = .bool(includesCursor)
+      }
       // 布局单独校验（上限 1 MB，能解出来才收；文件里没有这个键时这里也不放，apply 据此不动本机的）
       if let text = Self.layoutText(values[Prefs.launchpadLayout]) {
         kept[Prefs.launchpadLayout] = .string(text)
@@ -603,6 +638,11 @@ struct SettingsArchive: Codable, Equatable {
         kept[Prefs.screenshotCornerRadius] = .double(
           min(max(radius, range.lowerBound), range.upperBound))
       }
+      if case .string(let raw)? = kept[Prefs.translateAppleMode],
+        AppleTranslation.Mode(rawValue: raw) == nil
+      {
+        kept[Prefs.translateAppleMode] = .string(AppleTranslation.Mode.offline.rawValue)
+      }
       if case .statuses(let list)? = kept[Prefs.statusScreenPresets] {
         kept[Prefs.statusScreenPresets] = .statuses(StatusPreset.sanitized(list))
       }
@@ -613,11 +653,15 @@ struct SettingsArchive: Codable, Equatable {
     }
     clean.hotkeys = hotkeys.map { entries in
       var kept: [String: HotKey?] = [:]
-      var taken: Set<HotKey> = []
+      var taken: [HotKey: HotKeyAction] = [:]
       for action in HotKeyAction.allCases {
         guard let entry = entries[action.rawValue] else { continue }
         if let hotKey = entry {
-          guard hotKey.isUsable, taken.insert(hotKey).inserted else { continue }
+          guard hotKey.isUsable else { continue }
+          if let other = taken[hotKey], !action.sharesLayoutKey(with: other, hotKey: hotKey) {
+            continue
+          }
+          taken[hotKey] = action
         }
         kept.updateValue(entry, forKey: action.rawValue)
       }
@@ -955,6 +999,11 @@ struct SettingsArchive: Codable, Equatable {
     }
     if sendsAfter, !sendsNow {
       losses.append(String(localized: "会打开录着时让大模型跟着改（录到的话一句句发给大模型）"))
+    }
+    if AppleTranslation.mode(in: defaults) == .offline,
+      incoming(Prefs.translateAppleMode) as? String != AppleTranslation.Mode.offline.rawValue
+    {
+      losses.append("系统翻译会允许在线处理，原文可能交由苹果服务器处理")
     }
     // 动画表情包（EmojiPack）：从关变开 = 挑到有动画版的表情时会联网下载
     let emoji = Prefs.emojiPackDownloads

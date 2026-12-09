@@ -69,11 +69,18 @@ struct ProviderSigningTests {
     #expect(body == "q=a%26b%3Dc%2Bd%20%E4%B8%AD")
   }
 
-  /// 服务列表只放加进来的（体检 B21）：从没存过时只有智谱（启用）；存过的原样用、删掉的内置服务不补回来，
+  /// 默认列表全部启用；存过的原样用、删掉的内置服务不再加入（体检 B21），
   /// 「+」里列出没加的内置服务；删内置服务不碰钥匙串（加回来密钥还在）
   @Test func storeKeepsOnlyAddedServices() {
-    #expect(TranslateServiceStore.defaults.map(\.id) == ["zhipu"])
-    #expect(TranslateServiceStore.defaults.map(\.isEnabled) == [true])
+    let expected =
+      AppleTranslation.isAvailable ? ["zhipu", "apple", "volcengine"] : ["zhipu", "volcengine"]
+    let defaults = TranslateServiceStore(services: TranslateServiceStore.defaults)
+    #expect(defaults.services.map(\.id) == expected)
+    #expect(defaults.enabled.map(\.id) == expected)
+    #expect(defaults.services.first?.model == TranslateService.zhipuModels[0])
+    #expect(defaults.missingBuiltins.contains(.tencent))
+    let empty = TranslateServiceStore(services: [])
+    #expect(empty.services.isEmpty)
     let ai = TranslateService.newAI()
     let store = TranslateServiceStore(services: [.builtin(.baidu), ai])
     #expect(store.services.map(\.id) == ["baidu", ai.id])  // 不再自动补齐 8 个内置

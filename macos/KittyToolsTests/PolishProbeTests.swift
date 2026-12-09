@@ -1209,7 +1209,7 @@ struct PolishProbeTests {
       case .reminders: AnyView(EmptyView())
       case .dockPreview: AnyView(DockPreviewTab())
       case .finderMenu: AnyView(FinderMenuTab(extensionEnabled: false))
-      case .keepAwake: AnyView(EmptyView())
+      case .keepAwake, .windowSwitcher, .windowLayout, .presentation: AnyView(EmptyView())
       case .bluetoothSnooze: AnyView(BluetoothSnoozeTab(requestAccess: {}, authorized: false))
       case .smoothScroll: AnyView(SmoothScrollTab(smoothScroll: SmoothScroll(observes: false)))
       case .appShortcuts: AnyView(AppShortcutsTab(trusted: false))
