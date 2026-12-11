@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "系统应用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Apps"
+          }
+        }
+      }
+    },
     "Google 更新程序" : {
       "localizations" : {
         "en" : {

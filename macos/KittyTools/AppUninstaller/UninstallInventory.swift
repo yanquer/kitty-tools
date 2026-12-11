@@ -6,6 +6,7 @@ import OSLog
 nonisolated struct UninstallInventory: Sendable {
   let apps: [AppUninstaller.App]
   let appGroups: [AppGroup]
+  let systemAppGroups: [AppGroup]
   let background: [BackgroundItem]
   let unreadable: [URL]
 
@@ -25,7 +26,14 @@ nonisolated struct UninstallInventory: Sendable {
     self.apps = apps
     self.background = background
     self.unreadable = unreadable
-    appGroups = Dictionary(grouping: apps) { app in
+    let byLocation = Dictionary(grouping: apps, by: \.isSystemApplication)
+    appGroups = Self.groupedApps(byLocation[false, default: []])
+    systemAppGroups = Self.groupedApps(byLocation[true, default: []], prefix: "system:")
+  }
+
+  /// 按同类应用的 Bundle ID 归组，保留每个物理副本和它自己的路径。
+  private static func groupedApps(_ apps: [AppUninstaller.App], prefix: String = "") -> [AppGroup] {
+    Dictionary(grouping: apps) { app in
       app.bundleKey.map { "bundle:" + $0 } ?? "path:" + app.id
     }.compactMap { key, members in
       let ordered = members.sorted { first, second in
@@ -34,7 +42,7 @@ nonisolated struct UninstallInventory: Sendable {
         return Self.listOrder(first, second)
       }
       guard let primary = ordered.first else { return nil }
-      return AppGroup(id: key, primary: primary, copies: Array(ordered.dropFirst()))
+      return AppGroup(id: prefix + key, primary: primary, copies: Array(ordered.dropFirst()))
     }.sorted { Self.listOrder($0.primary, $1.primary) }
   }
 
@@ -132,8 +140,9 @@ nonisolated struct UninstallInventory: Sendable {
         $0.label.localizedStandardCompare($1.label) == .orderedAscending
       },
       unreadable: unreadable)
+    let totalGroups = inventory.appGroups.count + inventory.systemAppGroups.count
     Log.uninstall.notice(
-      "inventory groups=\(inventory.appGroups.count) copies=\(apps.count - inventory.appGroups.count) apps=\(apps.count) background=\(associated.count) namedServices=\(namedServices) unlinked=\(unmatched) unreadable=\(unreadable.count) unlinkedSample=\(samples, privacy: .private(mask: .hash))"
+      "inventory groups=\(totalGroups) systemGroups=\(inventory.systemAppGroups.count) copies=\(apps.count - totalGroups) apps=\(apps.count) background=\(associated.count) namedServices=\(namedServices) unlinked=\(unmatched) unreadable=\(unreadable.count) unlinkedSample=\(samples, privacy: .private(mask: .hash))"
     )
     return inventory
   }
