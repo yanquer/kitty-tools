@@ -23,6 +23,8 @@ import Observation
   }
 
   let media: URL
+  /// 当前文档打开时的媒体版本，防止排队或后台保存跨越同路径替换。
+  let mediaRevision: String?
   var id: URL { media }
   var state: State = .loading
   /// 转好的（或转到一半已经出来的段）
@@ -83,8 +85,9 @@ import Observation
   @ObservationIgnored private var observer: Any?
   @ObservationIgnored private var end: (any NSObjectProtocol)?
 
-  init(media: URL) {
+  init(media: URL, mediaRevision: String? = nil) {
     self.media = media
+    self.mediaRevision = mediaRevision
   }
 
   var title: String { media.deletingPathExtension().lastPathComponent }
@@ -142,7 +145,7 @@ import Observation
   // MARK: - 播放
 
   func playOrPause() {
-    let player = ensurePlayer()
+    guard let player = ensurePlayer() else { return }
     if isPlaying {
       player.pause()
     } else {
@@ -160,7 +163,7 @@ import Observation
 
   /// 点一段前面的时间：从那里开始放
   func play(from seconds: Double) {
-    let player = ensurePlayer()
+    guard let player = ensurePlayer() else { return }
     player.seek(
       to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero,
       toleranceAfter: .zero)
@@ -174,7 +177,13 @@ import Observation
     isPlaying = false
   }
 
-  private func ensurePlayer() -> AVPlayer {
+  private func ensurePlayer() -> AVPlayer? {
+    if let mediaRevision,
+      TranscriptFiles.RecordingFileIdentity.readNow(media)?.associationKey != mediaRevision
+    {
+      stopPlaying()
+      return nil
+    }
     if let player { return player }
     let player = AVPlayer(url: media)
     observer = player.addPeriodicTimeObserver(

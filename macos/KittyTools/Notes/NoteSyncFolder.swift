@@ -68,10 +68,14 @@ nonisolated enum NoteSyncFolder {
   }
 
   struct DeviceInfo: Codable, Equatable, Sendable {
+    /// 设备记录单独标版本，旧写入端按原来的比较规则会写回 1。库和数据格式仍为 1。
+    static let publicationFormat = 2
     var format = NoteSyncFolder.format
     var name: String
     /// 写出去的是第几轮（只增不减，同时记在库里；文件夹里的比库里的大 = 库被退回去了，NoteSyncer）
     var epoch: Int?
+    /// 设备目录切换时的发布编号。旧客户端会忽略这个字段。
+    var publication: UUID?
   }
 
   /// erased.json：编号 → 被删那一版的钟和状态时刻（整数毫秒）
@@ -245,6 +249,7 @@ nonisolated enum NoteSyncFolder {
     var name: String?
     /// device.json 里记的「写出去的是第几轮」（见 DeviceInfo.epoch）
     var epoch: Int?
+    var publication: UUID?
     /// 读出来的便签
     var notes: [String: Note] = [:]
     /// 读出来的便签的内容哈希（文件头里写的、读的时候核对过的；手搭的文件夹可以不给，合的时候现算）
