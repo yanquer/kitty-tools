@@ -154,11 +154,12 @@ struct AppUninstallerTests {
       registered: { $0 == "org.example.external" }, applicationRoots: [fixture.root.path])
     let groups = Dictionary(uniqueKeysWithValues: scan.groups.map { ($0.id, $0) })
     #expect(scan.unreadable.isEmpty)
-    #expect(Set(groups.keys) == [old, old + ".addon", "org.example.removed"])
+    #expect(Set(groups.keys) == [old, "org.example.removed"])
     #expect(
-      Set(groups[old]?.data.map(\.id) ?? []) == Set([preferences.path, cookies.path, cache.path]))
+      Set(groups[old]?.data.map(\.id) ?? [])
+        == Set([preferences.path, cookies.path, cache.path, alias.path]))
     #expect(groups[old]?.background.map(\.id) == [helper.path])
-    #expect(groups[old + ".addon"]?.data.first?.canRemove == false)
+    #expect(groups[old]?.data.first { $0.id == alias.path }?.canRemove == false)
     #expect(groups["org.example.removed"]?.background.map(\.id) == [missing.path])
     #expect(!scan.groups.flatMap(\.background).contains { $0.id == unrelated.path })
     let allActive = await UninstallResidues.scan(
@@ -200,6 +201,101 @@ struct AppUninstallerTests {
     #expect(result.moved.map(\.id) == [preferences.path] && result.failed.isEmpty)
     #expect(FileManager.default.fileExists(atPath: cookies.path))
     #expect(FileManager.default.fileExists(atPath: helper.path))
+  }
+
+  /// Downie、Docker 和已登记的 Logitech 驱动样例不会被当成可清理残留。
+  @Test func residueScanProtectsEmbeddedAppsRegisteredDriversAndNonAppData() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let downie = try fixture.app("Downie 4", bundleID: "com.charliemonroe.Downie-4")
+    let embedded = "com.charliemonroe.Downie-4-Downie-Extension"
+    try fixture.component(in: downie, at: "Contents/PlugIns/Downie Extension.appex", id: embedded)
+    let docker = try fixture.app("Docker", bundleID: "com.docker.docker")
+    _ = try fixture.directory("Containers/\(embedded)")
+    _ = try fixture.directory("Application Support/com.docker.install")
+    _ = try fixture.file("Preferences/com.logi.ghub.plist")
+    _ = try fixture.file("Preferences/launchpad.system-gesture.test.synthetic.0.plist")
+    _ = try fixture.file("Preferences/org.cups.PrintingPrefs.plist")
+    let tool = try fixture.directory("Application Support/ai.bloop.vibe-kanban")
+    _ = try fixture.file("Preferences/cn.better365.iRightMousePro.plist")
+    let ext = try fixture.directory("Application Scripts/cn.better365.iRightMousePro.Extension")
+    _ = try fixture.file("Preferences/cn.better365.Cleaner.plist")
+    let extensions = AppDataOwnership.registeredExtensions(
+      in: """
+        --- com.apple.system_extension.driver_extension
+        * * QED4VVPZWA com.logi.ghub.audiooverride (1.1.12/1.1.12) Logitech Blue Voice Extension [activated enabled]
+        * * QED4VVPZWA com.logi.ghub.hidfilter (1.1.12/1.1.12) Logitech G HUB HID Driver Extension [activated enabled]
+        """)
+    #expect(Set(extensions) == ["com.logi.ghub.audiooverride", "com.logi.ghub.hidfilter"])
+    let inventory = UninstallInventory(apps: [downie, docker], background: [], unreadable: [])
+    let scan = await UninstallResidues.scan(
+      inventory, runningIDs: [], userLibrary: fixture.library, registered: { _ in false },
+      systemExtensionIDs: extensions)
+    #expect(Set(scan.groups.map(\.id)) == ["cn.better365.iRightMousePro", "cn.better365.Cleaner"])
+    #expect(
+      scan.groups.first { $0.id == "cn.better365.iRightMousePro" }?.data.map(\.id).contains(
+        ext.path) == true)
+    #expect(scan.auxiliary.map(\.id) == ["ai.bloop.vibe-kanban"])
+    #expect(scan.auxiliary.first?.data.first?.id == tool.path)
+    #expect(scan.auxiliary.first?.data.first?.canRemove == false)
+  }
+
+  /// 旧清单即使曾把工具缓存标为可删，确认时也必须回绝。
+  @Test func removalRechecksAuxiliaryDataAndComponents() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let cacheID = "org.swift.swiftpm"
+    let cache = try fixture.directory("Caches/\(cacheID)")
+    let identity = try #require(AppUninstaller.Identity(cache))
+    let stale = UninstallResidues.Group(
+      id: cacheID, data: [.init(url: cache, kind: .cache, identity: identity)])
+    let blocked = await UninstallResidues.remove(
+      stale, selected: [cache.path], runningIDs: [], installedIDs: { [] },
+      registered: { _ in false }, recycle: { _ in Issue.record("不应移动工具数据") })
+    #expect(blocked.failed.map(\.id) == [cache.path] && blocked.moved.isEmpty)
+
+    let childID = "org.example.orchard.Extension"
+    let child = try fixture.directory("Application Scripts/\(childID)")
+    let childIdentity = try #require(AppUninstaller.Identity(child))
+    let group = UninstallResidues.Group(
+      id: "org.example.orchard",
+      data: [.init(url: child, kind: .support, identity: childIdentity)])
+    let protected = await UninstallResidues.remove(
+      group, selected: [child.path], runningIDs: [], installedIDs: { [childID] },
+      registered: { _ in false }, recycle: { _ in Issue.record("不应移动已安装组件的数据") })
+    #expect(protected.failed.map(\.id) == [child.path] && protected.moved.isEmpty)
+  }
+
+  /// 按核实的服务别名识别柠檬，并认出 open 指向已缺失的 Synology App。
+  @Test func backgroundIdentifiesLemonAndMissingOpenTarget() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let lemon = try fixture.app("Tencent Lemon", bundleID: "com.tencent.Lemon")
+    let daemon = try fixture.plist(
+      "LaunchDaemons/com.tencent.Lemon.plist",
+      [
+        "Label": "com.tencent.LemonDaemon",
+        "Program": "/Library/Application Support/Lemon/LemonDaemon",
+      ])
+    let missing = fixture.root.appending(path: "Synology Drive Client.app").path
+    let synology = try fixture.plist(
+      "LaunchAgents/com.synology.SynologyDrive.plist",
+      [
+        "Label": "com.synology.SynologyDrive", "ProgramArguments": ["/usr/bin/open", missing],
+      ])
+    let empty = try fixture.plist("LaunchAgents/com.google.keystone.agent.plist", [:])
+    let dirs = ["LaunchAgents", "LaunchDaemons"].map { fixture.library.appending(path: $0) }
+    let inventory = UninstallInventory.scanBackground(apps: [lemon], locations: dirs)
+    #expect(inventory.background.first { $0.id == daemon.path }?.appIDs == [lemon.id])
+    #expect(inventory.background.first { $0.id == synology.path }?.openedApp == missing)
+    #expect(inventory.background.first { $0.id == empty.path }?.emptyConfiguration == true)
+    let scan = await UninstallResidues.scan(
+      inventory, runningIDs: [], userLibrary: fixture.library, registered: { _ in false },
+      applicationRoots: [fixture.root.path])
+    #expect(
+      scan.groups.first { $0.id == "com.synology.synologydrive" }?.background.map(\.id) == [
+        synology.path
+      ])
   }
 
   /// 对照本机启动配置，RustDesk 的 shell 目标和 Docker 的 socket 别名归到正确的 App。
@@ -507,6 +603,15 @@ struct AppUninstallerTests {
         ],
         at: contents.appending(path: "Info.plist"))
       return AppUninstaller.App(item: AppCatalog.item(path: url.path), ownBundleID: nil)
+    }
+
+    /// 创建应用内嵌组件，保留组件自己的 Bundle ID。
+    func component(in app: AppUninstaller.App, at path: String, id: String) throws {
+      let contents = app.url.appending(path: path).appending(path: "Contents")
+      try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+      try writePlist(
+        ["CFBundleIdentifier": id, "CFBundlePackageType": "XPC!"],
+        at: contents.appending(path: "Info.plist"))
     }
 
     /// 创建模拟的 Library 容器或脚本目录。
