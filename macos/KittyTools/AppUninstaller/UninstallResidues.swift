@@ -27,6 +27,7 @@ nonisolated enum UninstallResidues {
     var groups: [String: Group] = [:]
     var unreadable: [URL] = []
     var skippedNames = 0
+    var sharedEntries = 0
     let locations = Dictionary(grouping: AppUninstaller.userLocations, by: \.directory)
     for (subfolder, rules) in locations {
       let directory = userLibrary.appending(path: subfolder).standardizedFileURL
@@ -59,6 +60,10 @@ nonisolated enum UninstallResidues {
           continue
         }
         let id = String(name.dropLast(rule.suffix.count))
+        if SharedAppData.isSharedIdentifier(id) {
+          sharedEntries += 1
+          continue
+        }
         let fileType = status.st_mode & S_IFMT
         let expected = rule.suffix.isEmpty || rule.suffix == ".savedState" ? S_IFDIR : S_IFREG
         guard isCandidate(id), fileType == expected || fileType == S_IFLNK else {
@@ -74,14 +79,15 @@ nonisolated enum UninstallResidues {
     }
     let unlinked = inventory.background.filter { $0.appIDs.isEmpty }
     for item in unlinked where referencesMissingApp(item, roots: applicationRoots) {
-      let label = item.label
+      let label = item.knownService?.bundleID ?? item.label
       let key = label.lowercased()
       if isCandidate(label), prefixes(key).allSatisfy({ groups[$0] == nil }) {
         groups[key] = Group(id: label)
       }
     }
     for item in unlinked {
-      if let owner = prefixes(item.label.lowercased()).first(where: { groups[$0] != nil }) {
+      let label = item.knownService?.bundleID ?? item.label
+      if let owner = prefixes(label.lowercased()).first(where: { groups[$0] != nil }) {
         groups[owner]?.background.append(item.file)
       }
     }
@@ -104,7 +110,7 @@ nonisolated enum UninstallResidues {
     }
     let samples = kept.map(\.id).sorted().prefix(3).joined(separator: ",")
     Log.uninstall.notice(
-      "residue candidates=\(groups.count) active=\(groups.count - kept.count) shown=\(kept.count) skippedNamesOrTypes=\(skippedNames) unreadable=\(unreadable.count) shownSample=\(samples, privacy: .private(mask: .hash))"
+      "residue candidates=\(groups.count) active=\(groups.count - kept.count) shown=\(kept.count) sharedEntries=\(sharedEntries) skippedNamesOrTypes=\(skippedNames) unreadable=\(unreadable.count) shownSample=\(samples, privacy: .private(mask: .hash))"
     )
     return Scan(
       groups: kept.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending },
@@ -124,6 +130,12 @@ nonisolated enum UninstallResidues {
     let files = group.data.filter { $0.canRemove && selected.contains($0.id) }
     let operation = UUID()
     Log.uninstall.notice("residue trash start id=\(operation) selected=\(files.count)")
+    if SharedAppData.isSharedIdentifier(group.id) {
+      Log.uninstall.notice("residue trash blocked id=\(operation) reason=sharedIdentifier")
+      let detail = String(localized: "共享数据仅供查看。")
+      let requested = group.data.filter { selected.contains($0.id) }
+      return .init(moved: [], failed: requested.map { .init(file: $0, detail: detail) })
+    }
     if overlapsInstalled(group.id, ids: installedIDs() + runningIDs)
       || prefixes(group.id).contains(where: registered)
     {
@@ -150,9 +162,7 @@ nonisolated enum UninstallResidues {
   private static func isCandidate(_ id: String) -> Bool {
     guard id.utf8.count <= 255, prefixes(id).count > 0, AppUninstaller.App.bundleIDIsValid(id)
     else { return false }
-    let key = id.lowercased()
-    return !key.hasPrefix("com.apple.") && !key.hasPrefix("group.")
-      && !key.hasPrefix("systemgroup.")
+    return !id.lowercased().hasPrefix("com.apple.") && !SharedAppData.isSharedIdentifier(id)
   }
 
   /// 从完整 ID 沿着点分隔符向上查父 ID，直到三个段为止。
@@ -185,7 +195,7 @@ nonisolated enum UninstallResidues {
   private static func referencesMissingApp(
     _ item: UninstallInventory.BackgroundItem, roots: [String]
   ) -> Bool {
-    guard let executable = item.executable, executable.hasPrefix("/"),
+    guard let executable = item.targetExecutable, executable.hasPrefix("/"),
       let package = executable.range(of: ".app/", options: .caseInsensitive)
     else { return false }
     let path = String(executable[..<package.upperBound].dropLast())
