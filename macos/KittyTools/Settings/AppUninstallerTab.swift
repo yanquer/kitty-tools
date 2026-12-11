@@ -21,6 +21,7 @@ struct AppUninstallerTab: View {
   @State private var query = ""
   @State private var expandedCopies: [String: Bool] = [:]
   @State private var systemAppsExpanded: Bool?
+  @State private var auxiliaryExpanded: Bool?
   @State private var scanning = false
   @State private var preparing = false
   @State private var preview: AppUninstallSheet.Target?
@@ -87,6 +88,7 @@ struct AppUninstallerTab: View {
     .onChange(of: query) {
       expandedCopies.removeAll()
       systemAppsExpanded = nil
+      auxiliaryExpanded = nil
     }
     .onChange(of: scope) { _, mode in
       if mode == .residues, residues == nil { Task { await reload() } }
@@ -215,53 +217,84 @@ struct AppUninstallerTab: View {
     }
   }
 
-  /// 按标识符和位置搜索疑似残留，打开原有的逐项检查表单。
+  /// 疑似残留与只供核对的工具及组件数据分开显示。
   private func residueList(_ scan: UninstallResidues.Scan) -> some View {
-    let visible = scan.groups.filter { group in
-      matches([group.id] + group.data.map(\.id) + group.background.map(\.id))
-    }
-    return Section {
-      Text("这些文件未匹配到已安装的 App。请先核对来源，再选择要移到废纸篓的文件。")
-        .foregroundStyle(.secondary)
-      if !scan.unreadable.isEmpty {
-        Text("部分残留扫描目录无法读取。").foregroundStyle(Style.danger)
-        ForEach(scan.unreadable, id: \.path) { UninstallPath(url: $0) }
-      }
-      if visible.isEmpty {
-        if scan.groups.isEmpty {
-          if scan.unreadable.isEmpty {
-            Text("未发现疑似残留。")
-          } else {
-            Text("在可读取的目录中未发现疑似残留。")
-          }
-        } else {
-          Text("没有符合搜索条件的残留。")
+    let visible = scan.groups.filter(matchesResidue)
+    let auxiliary = scan.auxiliary.filter(matchesResidue)
+    return Group {
+      Section {
+        if !visible.isEmpty || auxiliary.isEmpty {
+          Text("这些文件未匹配到已安装的 App。请先核对来源，再选择要移到废纸篓的文件。")
+            .foregroundStyle(.secondary)
         }
-      }
-      ForEach(visible) { group in
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: group.id).lineLimit(1).truncationMode(.middle)
-            Text("\(group.data.count + group.background.count) 项")
-              .foregroundStyle(.secondary).font(.caption)
+        if !scan.unreadable.isEmpty {
+          Text("部分残留扫描目录无法读取。").foregroundStyle(Style.danger)
+          ForEach(scan.unreadable, id: \.path) { UninstallPath(url: $0) }
+        }
+        if visible.isEmpty && auxiliary.isEmpty {
+          if scan.groups.isEmpty {
+            if scan.unreadable.isEmpty {
+              Text("未发现疑似残留。")
+            } else {
+              Text("在可读取的目录中未发现疑似残留。")
+            }
+          } else {
+            Text("没有符合搜索条件的残留。")
           }
-          Spacer(minLength: 8)
-          Button("查看清单…") { preview = .residue(group) }
-            .disabled(scanning)
-            .accessibilityLabel(Text("查看「\(group.id)」的清单"))
+        }
+        ForEach(visible) { group in residueRow(group) }
+      }
+      if !auxiliary.isEmpty {
+        Section {
+          DisclosureGroup(
+            isExpanded: Binding(
+              get: { auxiliaryExpanded ?? !searchKey.isEmpty },
+              set: { auxiliaryExpanded = $0 })
+          ) {
+            VStack(alignment: .leading, spacing: 12) {
+              ForEach(auxiliary) { group in residueRow(group) }
+            }
+            .padding(.top, 7)
+          } label: {
+            Text("工具与组件数据")
+          }
         }
       }
     }
   }
 
-  /// 未匹配到已安装 App 的启动项可能仍在使用，保留原名、路径和访达入口。
+  /// 搜索组名与原始文件名，合并后的子组件仍可单独找到。
+  private func matchesResidue(_ group: UninstallResidues.Group) -> Bool {
+    matches([group.id] + group.data.map(\.id) + group.background.map(\.id))
+  }
+
+  /// 每组显示独立清单，辅助数据沿用只读行和访达定位。
+  private func residueRow(_ group: UninstallResidues.Group) -> some View {
+    HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: group.id).lineLimit(1).truncationMode(.middle)
+        Text("\(group.data.count + group.background.count) 项")
+          .foregroundStyle(.secondary).font(.caption)
+      }
+      Spacer(minLength: 8)
+      if group.isAuxiliary { Text("仅查看").font(.caption).foregroundStyle(.secondary) }
+      Button("查看清单…") { preview = .residue(group) }
+        .disabled(scanning)
+        .accessibilityLabel(Text("查看「\(group.id)」的清单"))
+    }
+  }
+
+  /// 同一个服务标签的 plist 和辅助程序显示为一组，两处路径都可在访达定位。
   private func background(_ inventory: UninstallInventory) -> some View {
     let unknown = inventory.background.filter { $0.appIDs.isEmpty }
     let visible = unknown.filter {
       matches([
-        $0.knownService?.name ?? "", $0.label, $0.id, $0.executable ?? "", $0.shellTarget ?? "",
+        $0.knownService?.name ?? "", $0.label, $0.id, $0.executable ?? "",
+        $0.targetExecutable ?? "",
       ])
     }
+    let services = Dictionary(grouping: visible) { $0.label.lowercased() }
+    let labels = services.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     return Section {
       Text("尚未关联到已安装 App 的服务，包括独立工具和共用更新程序。")
         .foregroundStyle(.secondary)
@@ -272,27 +305,39 @@ struct AppUninstallerTab: View {
       if visible.isEmpty {
         if unknown.isEmpty { Text("未发现未关联的后台项目。") } else { Text("没有符合搜索条件的后台项目。") }
       }
-      ForEach(visible) { item in
-        HStack(spacing: 8) {
-          VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: item.knownService?.name ?? item.label).lineLimit(1)
-            if item.knownService != nil {
-              Text(verbatim: item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+      ForEach(labels, id: \.self) { key in
+        if let items = services[key], let first = items.first {
+          VStack(alignment: .leading, spacing: 6) {
+            Text(verbatim: first.knownService?.name ?? first.label).lineLimit(1)
+            if first.knownService != nil {
+              Text(verbatim: first.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            UninstallPath(url: item.file.url)
-            if let executable = item.targetExecutable {
-              Text(verbatim: executable)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .help(executable)
-            }
+            ForEach(items) { item in backgroundLocation(item) }
           }
-          Spacer(minLength: 8)
-          UninstallRevealButton(url: item.file.url)
         }
       }
+    }
+  }
+
+  /// 保留程序路径的核对入口，空的占位配置也标明状态。
+  private func backgroundLocation(_ item: UninstallInventory.BackgroundItem) -> some View {
+    HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) {
+        UninstallPath(url: item.file.url)
+        if item.emptyConfiguration {
+          Text("空配置").font(.caption).foregroundStyle(.secondary)
+        }
+        if let executable = item.targetExecutable {
+          Text(verbatim: executable)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(executable)
+        }
+      }
+      Spacer(minLength: 8)
+      UninstallRevealButton(url: item.file.url)
     }
   }
 
@@ -318,7 +363,9 @@ struct AppUninstallerTab: View {
     if scope == .residues {
       let runningIDs = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
         .compactMap(\.bundleIdentifier)
-      let latestResidues = await UninstallResidues.scan(latest, runningIDs: runningIDs)
+      let systemExtensions = await AppDataOwnership.systemExtensionIDs()
+      let latestResidues = await UninstallResidues.scan(
+        latest, runningIDs: runningIDs, systemExtensionIDs: systemExtensions)
       if !Task.isCancelled { residues = latestResidues }
     } else {
       residues = nil
@@ -458,7 +505,11 @@ struct AppUninstallSheet: View {
         }
       case .residue(let group):
         VStack(alignment: .leading, spacing: 3) {
-          Text("疑似残留").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+          if group.isAuxiliary {
+            Text("工具与组件数据").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+          } else {
+            Text("疑似残留").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+          }
           Text(verbatim: group.id)
             .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
         }
