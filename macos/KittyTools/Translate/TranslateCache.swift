@@ -13,6 +13,8 @@ nonisolated struct TranslateCache {
   struct Key: Hashable, Sendable {
     let service: TranslateService
     let request: TranslateRequest
+    var appleMode: AppleTranslation.Mode? = nil
+    var automaticRoute: AppleTranslation.Mode? = nil
   }
 
   static let lifetime: Duration = .seconds(5 * 60)

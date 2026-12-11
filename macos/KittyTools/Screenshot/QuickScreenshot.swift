@@ -15,7 +15,7 @@ nonisolated enum QuickScreenshot {
       }
     }
     var saves: Bool { [.lastSave, .windowSave, .screenSave].contains(self) }
-    var title: String {
+    var titleResource: LocalizedStringResource {
       switch self {
       case .lastCopy: "复制上次区域"
       case .lastSave: "存储上次区域"
@@ -35,6 +35,14 @@ nonisolated enum QuickScreenshot {
     let sourceName: String?
     let lastRegion: CGRect?
     let includesCursor: Bool
+    var hidesDesktopIcons = false
+    var cornerRadius: CGFloat = 0
+
+    /// 区域和整屏沿用普通截图圆角。独立前台窗口保留系统提供的形状。
+    func pixelCornerRadius(width: Int, pointWidth: CGFloat) -> CGFloat {
+      guard action.area != .window, pointWidth > 0 else { return 0 }
+      return cornerRadius * CGFloat(width) / pointWidth
+    }
   }
 
   struct Failure: LocalizedError {

@@ -13,6 +13,25 @@ import Synchronization
 import UniformTypeIdentifiers
 
 enum ScreenshotOutput {
+  /// 出图动作开始时保存的剪贴板代数，以及已经交给系统的文件承诺。
+  typealias PreparedCopy = (ticket: CopyToken, offer: FileOffer?)
+
+  /// 延迟复制的资格由截图序号和系统剪贴板代数共同决定。
+  struct CopyToken {
+    let sequence: Int
+    let changeCount: Int
+
+    init(sequence: Int, pasteboard: NSPasteboard) {
+      self.sequence = sequence
+      changeCount = pasteboard.changeCount
+    }
+
+    /// 其他 App 写过剪贴板时也阻止旧操作补写。
+    func isCurrent(sequence: Int, pasteboard: NSPasteboard) -> Bool {
+      self.sequence == sequence && changeCount == pasteboard.changeCount
+    }
+  }
+
   /// 截图拷贝进剪贴板的是什么：图像，或者拖出目录里的这个 PNG 文件（设置 › 截图「截图拷贝为」）
   enum Copied {
     case image
@@ -180,6 +199,13 @@ enum ScreenshotOutput {
   /// 剩余空间）。升级路径：开录前 / 开面板前 await 一个 @concurrent 的 directory(saved:)，开录本来就是异步的
   static var saveDirectory: URL {
     directory(saved: UserDefaults.standard.string(forKey: Prefs.screenshotSaveDirectory))
+  }
+
+  /// 恢复尊重明确选择的目录。暂不可访问时保留原录制，等待目录回归。
+  static func recoveryDirectory(in defaults: UserDefaults = .standard) -> URL {
+    let saved = defaults.string(forKey: Prefs.screenshotSaveDirectory)
+    if let saved, !saved.isEmpty { return URL(filePath: saved, directoryHint: .isDirectory) }
+    return directory(saved: nil)
   }
 
   /// 快速保存那一项的叫法（截图家族同一个，体检 B41；截图历史窗口也是，第四轮体检 U13）：存储到「桌面」——访达里的名字，

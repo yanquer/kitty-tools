@@ -186,30 +186,31 @@ struct KeyboardChecksTests {
     let mine = HotKeyAction.stored(HotKey(keyCode: kVK_ANSI_K, modifiers: cmdKey | optionKey))
     defaults.set(mine, forKey: HotKeyAction.screenshot.prefsKey)
     let swallows = { (key: HotKey) in
-      [kVK_ANSI_C, kVK_ANSI_A, kVK_ANSI_O].contains(Int(key.keyCode))
+      key.modifiers == UInt32(optionKey)
+        && [kVK_ANSI_Q, kVK_ANSI_A, kVK_ANSI_D].contains(Int(key.keyCode))
     }
     HotKeyAction.seedNewInstall(defaults, domainName: suite, swallows: swallows)
     let stored = defaults.persistentDomain(forName: suite) ?? [:]
     #expect(Set(stored.keys) == [HotKeyAction.screenshot.prefsKey, Prefs.hotkeysWithheld])
     let withheld = HotKeyAction.withheld(in: defaults)
-    #expect(withheld == [.clipboard, .recognizeText])
+    #expect(withheld == [.selectionTranslate, .recognizeText])
     func resolve(_ action: HotKeyAction) -> HotKey? {
       action.resolve(withheld: withheld) { defaults.data(forKey: $0.prefsKey) }
     }
-    #expect(resolve(.clipboard) == nil)
+    #expect(resolve(.selectionTranslate) == nil)
     #expect(resolve(.launcher) == HotKeyAction.launcher.defaultHotKey)
     // 自己设的 / 同步来的盖过它；删掉那一项（导入的文件里没有、同步里改回默认）后照旧空着
     let optionV = HotKey(keyCode: kVK_ANSI_V, modifiers: optionKey)
-    defaults.set(HotKeyAction.stored(optionV), forKey: HotKeyAction.clipboard.prefsKey)
-    #expect(resolve(.clipboard) == optionV)
-    defaults.removeObject(forKey: HotKeyAction.clipboard.prefsKey)
-    #expect(resolve(.clipboard) == nil)
+    defaults.set(HotKeyAction.stored(optionV), forKey: HotKeyAction.selectionTranslate.prefsKey)
+    #expect(resolve(.selectionTranslate) == optionV)
+    defaults.removeObject(forKey: HotKeyAction.selectionTranslate.prefsKey)
+    #expect(resolve(.selectionTranslate) == nil)
     // 跟着这台 Mac：不注册默认值，导出、同步都不带
     #expect(Prefs.defaults[Prefs.hotkeysWithheld] == nil)
     #expect(SettingsArchive.kinds[Prefs.hotkeysWithheld] == nil)
     // 再来一次不变（列表已经有了）
     HotKeyAction.seedNewInstall(defaults, domainName: suite, swallows: { _ in true })
-    #expect(HotKeyAction.withheld(in: defaults) == [.clipboard, .recognizeText])
+    #expect(HotKeyAction.withheld(in: defaults) == [.selectionTranslate, .recognizeText])
 
     let upgraded = "kitty-test-\(UUID().uuidString)"
     let old = try #require(UserDefaults(suiteName: upgraded))
@@ -217,6 +218,27 @@ struct KeyboardChecksTests {
     old.set("0.10.0", forKey: Prefs.lastSeenVersion)
     HotKeyAction.seedNewInstall(old, domainName: upgraded, swallows: { _ in true })
     #expect(old.persistentDomain(forName: upgraded)?.keys.sorted() == [Prefs.lastSeenVersion])
+  }
+
+  /// 升级后保留能输入 ą 的 ⌥A，允许截图使用 ⌥Q，保留自定键。
+  @Test func migratesWithheldActionsToRebasedDefaultKeys() throws {
+    let name = "kitty-withheld-migration-\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set([HotKeyAction.screenshot.rawValue, HotKeyAction.noteCapture.rawValue],
+      forKey: Prefs.hotkeysWithheld)
+    let custom = HotKey(keyCode: kVK_ANSI_V, modifiers: optionKey)
+    defaults.set(HotKeyAction.stored(custom), forKey: HotKeyAction.inputTranslate.prefsKey)
+    HotKeyAction.migrateWithheldDefaults(defaults) { $0.keyCode == kVK_ANSI_A }
+    let blocked = HotKeyAction.withheld(in: defaults)
+    #expect(blocked == [.selectionTranslate, .noteCapture])
+    #expect(HotKeyAction.screenshot.resolve(withheld: blocked) { defaults.data(forKey: $0.prefsKey) }
+      == HotKeyAction.screenshot.defaultHotKey)
+    #expect(HotKeyAction.inputTranslate.resolve(withheld: blocked) { defaults.data(forKey: $0.prefsKey) }
+      == custom)
+    HotKeyAction.migrateWithheldDefaults(defaults) { _ in true }
+    #expect(HotKeyAction.withheld(in: defaults) == blocked)
+    #expect(SettingsArchive.kinds[Prefs.hotkeysWithheldMacOSBaseline] == nil)
   }
 
   /// 截图时不让录的固定键（A6）：录制时按这台的布局把物理键换成打出来的字再比（法语键盘上 ⌘= 在美式 / 的位置）；导入、同步的

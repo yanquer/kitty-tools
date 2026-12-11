@@ -543,7 +543,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .imageEditClipboard: "标注剪贴板图片"
     case .imageCompose: "拼图与 PDF"
     case .presentation: "演示画布"
-    case .quickScreenshot(let action): LocalizedStringResource(stringLiteral: action.title)
+    case .quickScreenshot(let action): action.titleResource
     case .reminderNew: "新建提醒"
     case .keepAwake: "保持唤醒"
     case .transcribe: "转文字…"
@@ -553,21 +553,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .appWindowSwitch: "切换当前 App 的窗口"
     case .appWindowSwitchPrevious: "反向切换当前 App 的窗口"
     case .windowLayoutPicker: "窗口管理"
-    case .windowLayout(let action): LocalizedStringResource(stringLiteral: action.displayTitle)
-    case .menuBarTidy: "显示收起的图标"
-    case .menuBarTidyAll: "显示全部菜单栏图标"
-    case .menuBarTidyPanel: "打开收起的图标"
-    case .menuBarTidyProfile: "切换菜单栏配置档"
-    case .menuBarTidyPresent: "菜单栏演示模式"
-    case .pasteNext: "粘贴下一条"
-    }
-  }
-
-  /// 快捷键页这一行名字下面的灰字（只有要多说一句的才有）：「粘贴下一条」只在排着粘贴队列时有用，有辅助功能时按 ⌘V 就会自动换
-  var rowNote: LocalizedStringResource? {
-    switch self {
-    case .pasteNext: "剪贴板 ⌘K「排成队列」后按它粘下一条；授权了辅助功能，直接按 ⌘V 就会自动换下一条"
-    default: nil
+    case .windowLayout(let action): action.displayTitleResource
     }
   }
 
@@ -713,6 +699,25 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   static func withheld(in defaults: UserDefaults = .standard) -> Set<HotKeyAction> {
     Set(
       (defaults.stringArray(forKey: Prefs.hotkeysWithheld) ?? []).compactMap(Self.init(rawValue:)))
+  }
+
+  /// 上游默认键改位后，按当前键位重算受影响动作。自定快捷键及未改位动作的保护独立保留。
+  static func migrateWithheldDefaults(
+    _ defaults: UserDefaults = .standard,
+    swallows: (HotKey) -> Bool = { $0.swallowedLetter != nil }
+  ) {
+    guard !defaults.bool(forKey: Prefs.hotkeysWithheldMacOSBaseline) else { return }
+    let changed: Set<HotKeyAction> = [
+      .clipboard, .selectionTranslate, .inputTranslate, .screenshot, .recognizeText,
+      .pinClipboard, .shotHistory,
+    ]
+    let previous = withheld(in: defaults)
+    let blocked = changed.filter { $0.defaultHotKey.map(swallows) == true }
+    let next = previous.subtracting(changed).union(blocked)
+    if next != previous {
+      defaults.set(next.map(\.rawValue).sorted(), forKey: Prefs.hotkeysWithheld)
+    }
+    defaults.set(true, forKey: Prefs.hotkeysWithheldMacOSBaseline)
   }
 
   /// 快捷键页这一行的橙字（E9）：新装时替这台 Mac 空着、现在也还空着的，说为什么空着；换了布局、现在不吞字母了的给一句通用的
@@ -1793,6 +1798,7 @@ extension UserDefaults {
     unregisterSessionKeys()
     installHandlerIfNeeded()
     sessionKeys = keys
+    let escape = Self.sessionEscapeIndex(keys)
     for (index, key) in keys.enumerated() {
       // 不带修饰键的 Esc 放进临时 Esc 那一摞（第七轮体检 E14）：单独注册会和录音待录条挂着的撞（同一组合注册不上），
       // Esc 关的就成了录音条。进了摞，长截图在上面先收；本 App 自己的面板拿着键盘时照样交给它（escapePressed）
@@ -1889,6 +1895,11 @@ extension UserDefaults {
     NSApp.sendEvent(escape)
   }
 
+  /// 长截图保留原来的钉图窗口，框选恢复 key 后钉图也不接管采集按键。
+  static func forwardsSessionKey(to window: NSWindow) -> Bool {
+    window is NSPanel && !(window is PinPanel)
+  }
+
   /// 长截图临时挂的键按下：本 App 自己的面板拿着键盘（长截图时又开了剪贴板、启动器……）时合成同样一下交给它，
   /// 不然交给长截图（同 escapePressed）
   private func sessionPressed(_ index: Int) {
@@ -1897,7 +1908,7 @@ extension UserDefaults {
     var flags: NSEvent.ModifierFlags = []
     if key.hotKey.modifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
     if key.hotKey.modifiers & UInt32(shiftKey) != 0 { flags.insert(.shift) }
-    guard let window = NSApp.keyWindow, window is NSPanel,
+    guard let window = NSApp.keyWindow, Self.forwardsSessionKey(to: window),
       let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: flags,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

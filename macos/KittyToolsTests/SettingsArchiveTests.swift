@@ -23,6 +23,8 @@ struct SettingsArchiveTests {
     var online = archive
     online.preferences?[Prefs.translateAppleMode] = .string("online")
     #expect(online.privacyLosses(comparedTo: defaults).contains { $0.contains("苹果服务器") })
+    online.preferences?.removeValue(forKey: Prefs.translateAppleMode)
+    #expect(online.privacyLosses(comparedTo: defaults).contains { $0.contains("苹果服务器") })
     online.preferences?[Prefs.translateAppleMode] = .string("invalid")
     #expect(
       try SettingsArchive.read(online.encoded()).preferences?[Prefs.translateAppleMode]

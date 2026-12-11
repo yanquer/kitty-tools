@@ -103,6 +103,18 @@ import AppKit
     }
   }
 
+  /// 云盘发布整份设备目录时，原子替换原目录或落到尚未占用的路径。
+  nonisolated static func publishDirectory(_ from: URL, at to: URL, replacing: Bool) throws {
+    let error: Int32 = from.withUnsafeFileSystemRepresentation { source in
+      to.withUnsafeFileSystemRepresentation { destination in
+        guard let source, let destination else { return EINVAL }
+        let flag = replacing ? RENAME_SWAP : RENAME_EXCL
+        return renamex_np(source, destination, UInt32(flag)) == 0 ? 0 : errno
+      }
+    }
+    if error != 0 { throw NSError(domain: NSPOSIXErrorDomain, code: Int(error)) }
+  }
+
   // MARK: 临时名
 
   /// 记临时名的偏好（Prefs.finderTemporaries，这台电脑自己的、不注册默认值；App 启动时接上，单测里是 nil、不写偏好）

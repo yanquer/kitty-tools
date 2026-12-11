@@ -43,6 +43,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   var liveCaptions: LiveCaptions?
   /// 边录边转的收尾（等识别定稿、写 .md，零点几秒到一秒多）：退出前等它（replyQuit）
   var liveFinishing: Task<Void, Never>?
+  /// 等待录制分段的历史登记，正常退出时先让它落库。
+  var recordingHistoryFinishing: Task<Void, Never>?
+  /// 将本次运行中因卷离线而留下的 GIF 源加入挂载恢复。
+  var deferGIFRecovery: ((URL) -> Void)?
+  var retryRecordingRecovery: (() -> Void)?
   /// 退出时在等录屏 / 录音收尾（applicationShouldTerminate 返回了 .terminateLater）
   var quitsAfterRecording = false
   /// 退出时在等装后台下好的新版本（replyQuit）：装完、到点两条路只回一次话
@@ -522,19 +527,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 钉图不变、不飞卡片：拷贝、存好了都用刘海说（体检 C9：⌘S 快速保存，同截图；识字 / 翻译同截图工具栏，D17）
 
     board.output = { [unowned self] action, image, scale in
+      let clipboard = prepareImageClipboard(for: action, image: image, scale: scale)
       Task {
         switch action {
         case .copy:
-          guard let copied = await copyImage(image, scale: scale) else { return }
+          guard let copied = await copyImage(image, scale: scale, prepared: clipboard) else { return }
           island.show(
             "已复制钉图", detail: copied.detail.map { "\($0)" as LocalizedStringResource },
             leading: Island.thumbnail(of: image))
         case .save:
-          guard let saved = await saveImage(image, scale: scale, asking: false) else { return }
+          guard
+            let saved = await saveImage(
+              image, scale: scale, asking: false, fallbackTicket: clipboard?.ticket)
+          else { return }
           island.show(
             "\(FlyCard.Badge.saved(saved.url).title)", detail: "\(saved.url.lastPathComponent)",
             leading: Island.thumbnail(of: image), actions: .file(saved.url))
-        case .saveAs: await saveImageAs(image, scale: scale)
+        case .saveAs: await saveImageAs(image, scale: scale, fallbackTicket: clipboard?.ticket)
         case .recognize: await copyRecognizedText(in: image)
         case .inspect: showRecognition(image)
         case .translate: await translateInPanel(image)
@@ -543,7 +552,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
     // 钉图上选中的字（2026-11-17）：拷贝同识字（记进剪贴板历史）；翻译同钉图的翻译（开翻译浮窗）；搜索同启动器的 ⌃↩
-    board.textOutput = { [unowned self] action, text in
+    board.textOutput = { [unowned self, unowned board] action, text in
       switch action {
       case .copy:
         Paster.write(string: text, record: true)
@@ -554,7 +563,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         presentTranslate()
       case .search:
         let query = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        guard Feature.launcher.isOn, let engine = WebSearch.primary(),
+        guard let engine = board.searchEngine(),
           let url = URL(string: WebSearch.url(engine, query))
         else { return }
         // 交给系统在后台打开（同启动器：同步的 open 要等浏览器启动完才返回），打不开时岛说一声
@@ -1417,11 +1426,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   lazy var shotActions: ShotActions = {
     var actions = ShotActions()
     actions.copy = { [unowned self] item in
+      let ticket = nextCopy()
       Task {
         // 录制的那几条拷的是文件（同常驻缩略图的视频卡，C8-a：点了才进剪贴板历史）
         if let path = item.filePath {
           let url = URL(filePath: path)
           guard ShotHistory.fileExists(item) else { return missingShotFile() }
+          guard ticket.isCurrent(sequence: copies, pasteboard: .general) else { return }
           Paster.write(files: [url])
           if recordsClipboard { clipboardStore.recordFiles([url]) }
           let poster = await shotHistory.thumbnail(for: item.id)
@@ -1435,24 +1446,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 没画标注：存着的原图就是成品，PNG 原样放进剪贴板（不解码再编一遍，大图岛上的提示早三四百毫秒，2026-12-11）；
         // 岛上的小图用历史的缩略图
         if item.annotations.isEmpty, let png = await shotHistory.originalPNG(for: item.id) {
-          let copied = await copyPNG(png, name: name)
+          guard let copied = await copyPNG(png, name: name, ticket: ticket) else { return }
           let small = await shotHistory.thumbnail(for: item.id)
           island.show(
             "已复制截图", detail: copied.detail.map { "\($0)" as LocalizedStringResource },
             leading: small.map { Island.thumbnail(of: $0) } ?? .tone)
           return
         }
-        guard let image = await shotHistory.composed(item) else { return missingShot() }
-        guard let copied = await copyImage(image, scale: item.scale, name: name) else { return }
+        guard let copied = await copyImage(image, scale: item.scale, name: name, ticket: ticket) else { return }
         island.show(
           "已复制截图", detail: copied.detail.map { "\($0)" as LocalizedStringResource },
           leading: Island.thumbnail(of: image))
       }
     }
     actions.save = { [unowned self] item in
+      let ticket = shotClipboardSnapshot()
       Task {
         guard let image = await shotHistory.composed(item) else { return missingShot() }
-        guard let saved = await saveImage(image, scale: item.scale, asking: false) else { return }
+        guard let saved = await saveImage(image, scale: item.scale, asking: false, fallbackTicket: ticket) else { return }
         shotHistory.markSaved(item.id, to: saved.url)
         island.show(
           "\(FlyCard.Badge.saved(saved.url).title)", detail: "\(saved.url.lastPathComponent)",
@@ -1462,12 +1473,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // 多选（2026-10-27）：拷贝写成几个文件放进剪贴板——剪贴板只装得下一张图，装文件才能一次给好几张
     // （和拖出去的是同一份：存过的 / 录制的就是那个文件，别的现合成一份成品 PNG）
     actions.copyMany = { [unowned self] items in
+      let ticket = nextCopy()
       Task {
         var urls: [URL] = []
         for item in items {
           if let url = await shotHistory.dragFile(for: item) { urls.append(url) }
         }
         guard !urls.isEmpty else { return missingShot() }
+        guard ticket.isCurrent(sequence: copies, pasteboard: .general) else { return }
         Paster.write(files: urls)
         if recordsClipboard { clipboardStore.recordFiles(urls) }
         island.show(
@@ -1476,11 +1489,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     // 多选存储：一条条存到快速保存目录，最后只说一句（一张张弹提示会刷屏）
     actions.saveMany = { [unowned self] items in
+      let ticket = shotClipboardSnapshot()
       Task {
         var saved: [URL] = []
         for item in items {
           guard let image = await shotHistory.composed(item),
-            let out = await saveImage(image, scale: item.scale, asking: false)
+            let out = await saveImage(image, scale: item.scale, asking: false, fallbackTicket: ticket)
           else { continue }
           shotHistory.markSaved(item.id, to: out.url)
           saved.append(out.url)
@@ -1491,17 +1505,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
     actions.saveAs = { [unowned self] item in
+      let ticket = shotClipboardSnapshot()
       Task {
         guard let image = await shotHistory.composed(item) else { return missingShot() }
-        if let saved = await saveImageAs(image, scale: item.scale) {
+        if let saved = await saveImageAs(image, scale: item.scale, fallbackTicket: ticket) {
           shotHistory.markSaved(item.id, to: saved)
         }
       }
     }
     actions.pin = { [unowned self] item in
       Task {
-        guard let original = await shotHistory.image(for: item.id) else { return missingShot() }
-        let image = ShotHistory.compose(original, annotations: item.annotations, scale: item.scale)
+        guard let snapshot = await shotHistory.editableImage(for: item.id) else { return missingShot() }
+        let (item, original) = (snapshot.item, snapshot.image)
+        guard let image = ShotHistory.composeStrictly(
+          original, annotations: item.annotations, scale: item.scale)
+        else { return missingShot() }
         // 钉回当初那一块（拍板 B2），大小按图的比例重算（长截图记的是选区，E3）；没记位置的（老条目）、那块屏已经拔掉的
         // 钉在可见区中央，同「钉住剪贴板里的图」
         let frame = PinBoard.historyFrame(
@@ -1510,7 +1528,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           fallback: (NSScreen.main ?? NSScreen.screens[0]).visibleFrame,
           pinned: pins.panels.map(\.frame))
         pins.pin(
-          image, frame: frame, original: original, annotations: item.annotations, scale: item.scale, window: item.isWindow)
+          image, frame: frame, original: original, annotations: item.annotations, scale: item.scale,
+          window: item.isWindow, windowTransform: item.windowPose?.affine ?? .identity)
         shotHistory.markPinned(item.id)
       }
     }
@@ -1534,12 +1553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       island.show("\(text)", tone: warning ? .warning : .info)
     }
     actions.edit = { [unowned self] item in
-      Task {
-        guard let original = await shotHistory.image(for: item.id) else { return missingShot() }
-        openAnnotate(
-          original, scale: item.scale, history: { item.id }, annotations: item.annotations,
-          fromHistory: true)
-      }
+      Task { await openHistoryAnnotation(item.id) }
     }
     // 录屏转成 GIF / 压缩（U1）/ 修剪（第七轮体检 N5，修剪窗口选好之后）：进度岛、取消、结果岛同常驻缩略图的视频卡
     // （VideoJob）；做好的进历史（GIF 存进快速保存目录，压缩版、修剪版在原文件旁边），压缩版的封面用这一条的缩略图

@@ -19,6 +19,21 @@ import Testing
 
 struct ScreenRecorderTests {
   /// 原生像素 = 点 × 每点像素；宽或高超过 4096 等比缩到都不超过（第 0 批实测 H.264 硬件编码卡边长）；取偶数、至少 2
+  /// 新段恢复后，旧段的停止、完成和超时事件均不得再驱动会话。
+  @Test func ignoresOldRecordingSegmentCallbacks() {
+    let old = UUID()
+    let current = UUID()
+    let stale: [RecordingEvents.Event] = [
+      .stopped(old, domain: "SCStreamErrorDomain", code: -3812, text: "old stream"),
+      .started(old), .finished(old), .failed(old, "old output"),
+      .startTimedOut(old), .finishTimedOut(old), .level(old, -30, microphone: true),
+    ]
+    #expect(stale.allSatisfy { !$0.belongs(to: current) })
+    #expect(stale.allSatisfy { $0.belongs(to: old) })
+    #expect(RecordingEvents.Event.finished(current).belongs(to: current))
+    #expect(RecordingEvents.Event.togglePause.belongs(to: current))
+  }
+
   @Test func outputSizeCapsLongestSideAndStaysEven() {
     let size = { (width: CGFloat, height: CGFloat, scale: CGFloat) in
       let size = ScreenRecorder.outputSize(
@@ -217,6 +232,44 @@ struct ScreenRecorderTests {
     #expect(
       lost(.user, moved: false) == ["录屏没能存进「桌面」", "已在访达中显示 · 后半段没有麦克风声音 · 1:12", "warning"])
     #expect(lost(.discarded) == ["已放弃录屏", "没有保存", "info"])
+    var fallback = ScreenRecorder.Result(
+      file: saved, moved: true, duration: .seconds(72), reason: .user)
+    fallback.pieces = 2
+    fallback.gifFallback = .split
+    fallback.savedParts = [
+      .init(url: saved, duration: .seconds(18), isPlayable: true),
+      .init(url: saved.appendingPathExtension("2"), duration: .seconds(54), isPlayable: true),
+    ]
+    let gif = ScreenRecorder.summary(fallback, folder: "桌面")
+    #expect(gif?.tone == .warning)
+    #expect(gif?.detail == "存成了 2 个文件 · 录制分段未能拼接，未生成 GIF · 1:12")
+    #expect(fallback.cardDuration == .seconds(18))
+  }
+
+  /// 分段零项、一项、多项部分、全部移走时，卡片、分段历史和留在原地的文件各走实际分支。
+  @Test(arguments: [0, 1, 2, 3])
+  func partialSaveUsesPerFileOutcome(successes: Int) {
+    let files = (0..<3).map { URL(filePath: "/tmp/part-\($0).mp4") }
+    var result = ScreenRecorder.Result(
+      file: files.first, moved: successes == 3, duration: .seconds(10), reason: .user)
+    // 保留在原地也有文件。至少有一段移动成功时，仍须报告剩下的段没有保存到目标。
+    result.savedParts = files.enumerated().map { index, url in
+      .init(url: url, duration: nil, isPlayable: true, moved: index < successes)
+    }
+    #expect(result.cardFile == (successes == 3 ? files.first : nil))
+    #expect(
+      result.historyOnlyParts.map(\.url) == (successes == 3 ? Array(files.dropFirst()) : files))
+    #expect(result.filesLeftInPlace == Array(files.dropFirst(successes)))
+    let summary = ScreenRecorder.summary(result, folder: "目标目录")
+    #expect(summary?.tone == (successes == 3 ? .success : .warning))
+    if successes == 1 || successes == 2 { #expect(summary?.title == "已保存已录的部分") }
+    result.savedParts = Array(result.savedParts.prefix(successes))
+    result.file = result.savedParts.first?.url
+    result.recoveryPending = successes < 3
+    #expect(result.filesLeftInPlace.isEmpty)
+    if successes < 3 {
+      #expect(result.historyOnlyParts.map(\.url) == Array(files.prefix(successes)))
+    }
   }
 
   /// 倒数（拍板 R9-a）：设置给 0 / 3 / 5，0…5 之间照用（实录自检用 1 s），出了范围按默认 3；播报按实际秒数
@@ -328,6 +381,8 @@ struct ScreenRecorderTests {
     #expect(!ScreenRecorder.holdsForGIF(false, reason: .user, files: 1))
     #expect(!ScreenRecorder.holdsForGIF(true, reason: .user, files: 2))
     #expect(!ScreenRecorder.holdsForGIF(true, reason: .user, files: 0))
+    #expect(!ScreenRecorder.holdsForGIF(true, reason: .user, files: 0, unplayable: 1))
+    #expect(!ScreenRecorder.holdsForGIF(true, reason: .user, files: 1, unplayable: 1))
     for reason: ScreenRecorder.Reason in [
       .locked, .sleep, .lowDisk, .discarded, .cancelled, .failed("x"), .system(code: 1, text: ""),
     ] {

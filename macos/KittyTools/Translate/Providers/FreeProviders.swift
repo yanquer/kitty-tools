@@ -19,7 +19,7 @@ nonisolated enum AppleTranslation {
   enum Mode: String, CaseIterable, Sendable {
     case automatic, offline, online
 
-    var title: String {
+    var title: LocalizedStringResource {
       switch self {
       case .automatic: "自动"
       case .offline: "仅离线"
@@ -30,9 +30,9 @@ nonisolated enum AppleTranslation {
     /// 列表和详情页共用的模式说明。
     var statusText: String {
       switch self {
-      case .automatic: "自动 · 离线优先"
-      case .offline: "离线 · 本机翻译"
-      case .online: "在线 · 快捷指令"
+      case .automatic: String(localized: "自动 · 离线优先")
+      case .offline: String(localized: "离线 · 本机翻译")
+      case .online: String(localized: "在线 · 快捷指令")
       }
     }
 
@@ -45,18 +45,23 @@ nonisolated enum AppleTranslation {
   /// 部署支持的 macOS 15 起都能用快捷指令，离线框架另要求 macOS 26。
   static var isAvailable: Bool { true }
 
-  /// 读取模式；旧设置没有此键时使用自动，不认识的值收为仅离线以避免意外联网。
+  static let defaultMode: Mode = .automatic
+
+  /// 未设置时用自动。无法识别的存量值仍按仅离线处理。
   @MainActor static func mode(in defaults: UserDefaults = .standard) -> Mode {
-    guard let raw = defaults.string(forKey: Prefs.translateAppleMode) else { return .automatic }
-    return Mode(rawValue: raw) ?? .offline
+    guard let value = defaults.string(forKey: Prefs.translateAppleMode) else { return defaultMode }
+    return Mode(rawValue: value) ?? .offline
   }
 
   /// 翻译入口统一记录执行阶段，正常结果、取消和失败分别收尾。
-  static func stream(_ request: TranslateRequest, service: TranslateService)
+  static func stream(
+    _ request: TranslateRequest, service: TranslateService, requestedMode: Mode? = nil
+  )
     -> AsyncThrowingStream<String, Error>
   {
     Signing.oneShot {
-      let mode = await mode()
+      let mode: Mode
+      if let requestedMode { mode = requestedMode } else { mode = await Self.mode() }
       let id = String(UUID().uuidString.prefix(8))
       let started = ContinuousClock.now
       Log.translate.notice(
@@ -119,6 +124,16 @@ nonisolated enum AppleTranslation {
     } catch {
       throw TranslateError(message: "系统翻译出错：\(error.localizedDescription)")
     }
+  }
+
+  /// 自动模式的浮窗缓存按实际可用引擎区分，语言包装卸后会重新选路。
+  static func automaticRoute(for request: TranslateRequest) async -> Mode {
+    guard #available(macOS 26, *) else { return .online }
+    guard let from = request.from ?? Lang.detect(request.text) else { return .automatic }
+    let source = Locale.Language(identifier: from.rawValue)
+    let target = Locale.Language(identifier: request.to.rawValue)
+    return await LanguageAvailability().status(from: source, to: target) == .installed
+      ? .offline : .online
   }
 }
 

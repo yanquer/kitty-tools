@@ -153,7 +153,7 @@ struct NoteSyncServerTests {
     }
   }
 
-  /// 服务器拒绝加密配置时保留失败状态，任何加密记录都不能先传上去。
+  /// 服务器拒绝加密配置时走统一权限暂停，换密码后继续使用同一个镜像。
   @Test func rejectedSecretConfigurationStopsPublication() async throws {
     let host = try makeServer()
     defer { cleanUp(host) }
@@ -169,15 +169,26 @@ struct NoteSyncServerTests {
     a.syncer.sources = [TranslateServiceSync(store: services, defaults: a.defaults), secrets]
     #expect(await a.syncer.enable(server: account(host)) == nil)
     await settle([a])
-    #expect(a.syncer.status == .stopped(.failed(WebDAV.Failure.forbidden.message)))
+    let mirror = try #require(a.syncer.folder)
+    let device = shared.appending(path: "devices/\(a.store.deviceID)")
+    #expect(a.syncer.status == .stopped(.forbidden) && a.syncer.needsPassword)
     #expect(secrets.status == .failed(WebDAV.Failure.forbidden.message))
-    #expect(
-      FileManager.default.fileExists(
-        atPath: shared.appending(path: "devices/\(a.store.deviceID)/services.json").path))
-    #expect(
-      !FileManager.default.fileExists(
-        atPath: shared.appending(path: "devices/\(a.store.deviceID)/secrets.json").path))
+    #expect(!FileManager.default.fileExists(atPath: device.appending(path: "secrets.json").path))
     #expect(!FakeDAV.log(host).contains { $0.hasPrefix("PUT ") && $0.hasSuffix("/secrets.json") })
+    FakeDAV.clearLog(host)
+    await a.syncer.round()
+    #expect(FakeDAV.log(host).isEmpty && a.syncer.status == .stopped(.forbidden))
+
+    FakeDAV.set(host) {
+      $0.password = "新密码"
+      $0.rejectSecretConfiguration = false
+    }
+    try a.syncer.updatePassword("新密码")
+    await settle([a])
+    #expect(a.password == "新密码" && a.syncer.folder == mirror)
+    #expect(a.syncer.status == .idle && !a.syncer.needsPassword)
+    #expect(FileManager.default.fileExists(atPath: device.appending(path: "services.json").path))
+    #expect(FileManager.default.fileExists(atPath: device.appending(path: "secrets.json").path))
   }
 
   /// 从 iCloud 切到 WebDAV 或自选目录时清除旧连接意愿，切回 iCloud 时清除服务器状态。
@@ -190,13 +201,123 @@ struct NoteSyncServerTests {
     for path in [cloud, folder] {
       try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
     }
-    a.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    a.syncer.iCloudLocation = { throw NoteSyncDisk.ICloudFailure.signedOut }
     a.syncer.enableICloud()
     a.syncer.stop()
     #expect(await a.syncer.enable(server: account(host)) == nil)
     #expect(!a.syncer.iCloudEnabled && a.syncer.server == account(host).folder)
     #expect(a.defaults.object(forKey: Prefs.syncICloudEnabled) == nil)
+    let oldFolder = a.syncer.folder
+    let oldPassword = a.password
+    a.syncer.iCloudLocation = { throw NoteSyncDisk.ICloudFailure.signedOut }
+    FakeDAV.clearLog(host)
     a.syncer.enableICloud()
+    #expect(a.syncer.isSwitchingToICloud && a.password == oldPassword)
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem != nil && !a.syncer.iCloudEnabled)
+    #expect(a.syncer.server == account(host).folder && a.syncer.folder == oldFolder)
+    #expect(a.password == oldPassword && FakeDAV.log(host).isEmpty)
+    await a.syncer.round()
+    #expect(a.syncer.status == .idle && !FakeDAV.log(host).isEmpty)
+    a.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    #expect(await NoteSyncDisk.createMarker(in: cloud, library: UUID().uuidString) == nil)
+    let devices = cloud.appending(path: NoteSyncFolder.devicesName)
+    try FileManager.default.createDirectory(at: devices, withIntermediateDirectories: true)
+    let blocked = devices.appending(path: a.store.deviceID)
+    try Data([0]).write(to: blocked)
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem != nil && !a.syncer.iCloudEnabled)
+    #expect(a.password == oldPassword && a.syncer.folder == oldFolder)
+    try FileManager.default.removeItem(at: blocked)
+
+    try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+    let info = blocked.appending(path: NoteSyncFolder.deviceInfoName)
+    try Data("invalid JSON".utf8).write(to: info)
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(
+      a.syncer.iCloudSwitchProblem == NoteSyncDisk.ICloudFailure.deviceInfoUnreadable.errorDescription)
+    #expect(a.syncer.server == account(host).folder && a.syncer.folder == oldFolder)
+    #expect(a.password == oldPassword && !a.syncer.iCloudEnabled)
+    try FileManager.default.removeItem(at: info)
+
+    let other = devices.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: false)
+    try JSONEncoder().encode(NoteSyncFolder.DeviceInfo(name: "另一台")).write(
+      to: other.appending(path: NoteSyncFolder.deviceInfoName))
+    let erased = other.appending(path: NoteSyncFolder.erasedName)
+    try Data("invalid JSON".utf8).write(to: erased)
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem == NoteSyncDisk.ICloudFailure.unreadableTombstones.errorDescription)
+    #expect(a.password == oldPassword && a.syncer.folder == oldFolder && !a.syncer.iCloudEnabled)
+    try FileManager.default.removeItem(at: erased)
+
+    let services = TranslateServiceStore(services: [.zhipu])
+    a.syncer.sources.append(TranslateServiceSync(store: services, defaults: a.defaults))
+    a.syncer.sources.append(SettingsSync(defaults: a.defaults, domainName: a.suite))
+    for kind in [SyncRecords.Kind.settings, .services] {
+      let broken = other.appending(path: kind.fileName)
+      try Data("invalid JSON".utf8).write(to: broken)
+      a.syncer.enableICloud()
+      for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(a.syncer.iCloudSwitchProblem == NoteSyncDisk.ICloudFailure.unreadableRecords(kind).errorDescription)
+      #expect(a.password == oldPassword && a.syncer.folder == oldFolder && !a.syncer.iCloudEnabled)
+      try FileManager.default.removeItem(at: broken)
+    }
+
+    a.syncer.secretSync = SecretSync(
+      services: services, defaults: a.defaults, read: { _ in nil }, write: { _, _ in },
+      readCloudKey: { _ in nil }, addCloudKey: { _, _ in Issue.record("切换预检不能写钥匙串") })
+    let configuration = cloud.appending(path: SecretSyncCipher.configurationName)
+    let encrypted = other.appending(path: SyncRecords.Kind.secrets.fileName)
+    try Data("bad configuration".utf8).write(to: configuration)
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem == SecretSyncCipher.Failure.invalid.errorDescription)
+    #expect(a.password == oldPassword && a.syncer.folder == oldFolder)
+    try FileManager.default.removeItem(at: configuration)
+    try Data("a sealed record".utf8).write(to: encrypted)
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem == SecretSyncCipher.Failure.missing.errorDescription)
+    #expect(a.password == oldPassword && !a.syncer.iCloudEnabled)
+    // 编号有效、钥匙串尚未同步可进入确认，正常等待解锁不拦切换。
+    try JSONEncoder().encode(SecretSyncCipher.Configuration(keyID: UUID())).write(to: configuration)
+
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try #require(a.syncer.pendingICloudJoin).devices == 1)
+    #expect(a.password == oldPassword && a.syncer.folder == oldFolder && !a.syncer.iCloudEnabled)
+    a.syncer.dismissICloudJoin()
+    #expect(a.syncer.pendingICloudJoin == nil && a.password == oldPassword)
+
+    a.syncer.enableICloud()
+    for _ in 0..<100 where a.syncer.isSwitchingToICloud {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    a.syncer.confirmICloudJoin(try #require(a.syncer.pendingICloudJoin))
+    // 确认结束时仍在试写，等首轮实际提交后才检查旧密码是否已清除。
+    for _ in 0..<200 where a.password != nil && a.syncer.iCloudSwitchProblem == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
     a.syncer.stop()
     #expect(a.syncer.iCloudEnabled && a.syncer.server == nil && a.password == nil)
     #expect(await a.syncer.enable(folder: folder) == nil)
@@ -204,6 +325,446 @@ struct NoteSyncServerTests {
   }
 
   // MARK: 连上、来回传
+
+  /// 预检后才出现的另一台 Mac 触发确认，取消仍使用未清理的 WebDAV 连接。
+  @Test func cancellingLateICloudJoinRestoresWebDAV() async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    let oldFolder = try #require(a.syncer.folder)
+    let oldPassword = a.password
+    let cloud = root.appending(path: "cloud")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    var calls = 0
+    let other = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: UUID().uuidString)
+    a.syncer.iCloudLocation = {
+      calls += 1
+      if calls == 3 {
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try JSONEncoder().encode(NoteSyncFolder.DeviceInfo(name: "晚到的设备")).write(
+          to: other.appending(path: NoteSyncFolder.deviceInfoName))
+      }
+      return .init(folder: cloud, account: "account-a")
+    }
+    a.syncer.enableICloud()
+    for _ in 0..<200 where a.syncer.pendingICloudJoin == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(try #require(a.syncer.pendingICloudJoin).devices == 1)
+    #expect(a.password == oldPassword)
+    #expect(a.defaults.string(forKey: Prefs.notesSyncFolder) == oldFolder.path)
+    a.syncer.dismissICloudJoin()
+    #expect(!a.syncer.iCloudEnabled && a.syncer.server == account(host).folder)
+    #expect(a.syncer.folder == oldFolder && a.password == oldPassword)
+    #expect(FileManager.default.fileExists(atPath: oldFolder.path))
+  }
+
+  /// 首次发布失败时，旧 WebDAV 和对应的本地设置账本仍可用。
+  @Test(arguments: [false, true])
+  func failedFirstICloudWriteRestoresWebDAV(passwordRejected: Bool) async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    let settings = SettingsSync(defaults: a.defaults, domainName: a.suite)
+    a.syncer.sources.append(settings)
+    a.defaults.set(18.0, forKey: Prefs.notesFontSize)
+    let trialNote = a.store.create(body: "切换提交前不可见的便签", now: .now)
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    await a.syncer.round()
+    let oldFolder = try #require(a.syncer.folder)
+    let oldLibrary = try #require(a.syncer.library)
+    let oldLedger = try #require(try settings.syncLedger(library: oldLibrary))
+    let oldPassword = a.password
+    if passwordRejected {
+      FakeDAV.set(host) { $0.password = "新密码" }
+      await a.syncer.round()
+      #expect(a.syncer.status == .stopped(.unauthorized))
+    }
+    let cloud = root.appending(path: "cloud-write-failure")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    let own = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: a.store.deviceID)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: own.path) }
+    var calls = 0
+    a.syncer.iCloudLocation = {
+      calls += 1
+      if calls == 3 {
+        // 预检通过并试读之后，真正写设备文件时才失败。
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: own.path)
+      }
+      return .init(folder: cloud, account: "account-a")
+    }
+    a.syncer.enableICloud()
+    for _ in 0..<200 where a.syncer.iCloudSwitchProblem == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem != nil)
+    #expect(a.syncer.server == account(host).folder && !a.syncer.iCloudEnabled)
+    #expect(a.password == oldPassword && a.syncer.folder == oldFolder)
+    #expect(try settings.syncLedger(library: oldLibrary) == oldLedger)
+    #expect(a.defaults.double(forKey: Prefs.notesFontSize) == 18.0)
+    let peer = await NoteSyncDisk.read(folder: cloud, cache: .init(), kinds: [.settings])
+    #expect(peer.folder.devices.values.allSatisfy { $0.notes[trialNote.id] == nil })
+    FakeDAV.clearLog(host)
+    if passwordRejected {
+      #expect(a.syncer.status == .stopped(.unauthorized))
+      #expect(a.syncer.needsPassword && a.syncer.needsAttention)
+      await a.syncer.round()
+      #expect(FakeDAV.log(host).isEmpty)
+      try a.syncer.updatePassword("新密码")
+    }
+    await a.syncer.round(manual: true)
+    #expect(!FakeDAV.log(host).isEmpty && a.syncer.status == .idle)
+  }
+
+  /// 目标库含本机同编号的更新账本时，试写失败必须保留旧连接的设备编号。
+  @Test(arguments: [false, true])
+  func iCloudReidentifiesDeviceOnlyAfterFirstWrite(fails: Bool) async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    a.store.create(body: "旧库内容", now: .now)
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    await a.syncer.round()
+    let originalDevice = a.store.deviceID
+    let originalNotes = a.store.notes
+    let originalFolder = try #require(a.syncer.folder)
+    let cloud = root.appending(path: "cloud-reidentification")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    let devices = cloud.appending(path: NoteSyncFolder.devicesName)
+    let own = devices.appending(path: originalDevice)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: devices.path) }
+    var calls = 0
+    a.syncer.iCloudLocation = {
+      calls += 1
+      if calls == 3 {
+        let info = NoteSyncFolder.DeviceInfo(name: "a", epoch: 100)
+        try JSONEncoder().encode(info).write(to: own.appending(path: NoteSyncFolder.deviceInfoName))
+        if fails {
+          try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: devices.path)
+        }
+      }
+      return .init(folder: cloud, account: "account-a")
+    }
+    a.syncer.enableICloud()
+    for _ in 0..<200 {
+      if fails ? a.syncer.iCloudSwitchProblem != nil : a.syncer.iCloudEnabled && a.syncer.status == .idle { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    if fails {
+      #expect(a.syncer.iCloudSwitchProblem != nil)
+      #expect(a.syncer.server == account(host).folder && a.syncer.folder == originalFolder)
+      #expect(a.store.deviceID == originalDevice && a.store.notes == originalNotes)
+      #expect(try a.store.meta("device") == originalDevice)
+    } else {
+      #expect(a.syncer.iCloudEnabled && a.syncer.status == .idle && a.syncer.server == nil)
+      #expect(a.store.deviceID != originalDevice)
+      #expect(try a.store.meta("device") == a.store.deviceID)
+      let stored = devices.appending(path: a.store.deviceID).appending(path: NoteSyncFolder.deviceInfoName)
+      #expect(FileManager.default.fileExists(atPath: stored.path))
+      #expect(a.store.notes.map(\.body).contains("旧库内容"))
+    }
+  }
+
+  /// 模拟目标发布成功后，本机某个类别首次保存失败。
+  private final class FailingCloudKind: SyncSource {
+    let syncKind: SyncRecords.Kind = .settings
+    let syncJoin: SyncRecords.Join = .adopt
+    let syncBusy = false
+    var fail = true
+    var applied = 0
+    var changesDuringValidation = false
+    private var reads = 0
+    var ledger: SyncRecords.Ledger?
+    func syncValues() -> [String: String] {
+      reads += 1
+      return ["fixture": changesDuringValidation && reads > 1 ? "2" : "1"]
+    }
+    func syncLedger(library: String) -> SyncRecords.Ledger? { ledger }
+    func applySync(_ changes: [String: String?], ledger: SyncRecords.Ledger, library: String) -> SyncApplied {
+      applied += 1
+      guard !fail else { return .failure("test-local-apply") }
+      self.ledger = ledger
+      return .saved
+    }
+  }
+
+  @Test func iCloudLocalApplyFailureRetriesInCommittedLibrary() async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    a.store.create(body: "旧库内容", now: .now)
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    await a.syncer.round()
+    let previous = try #require(a.syncer.folder)
+    let cloud = root.appending(path: "cloud-local-apply")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    let source = FailingCloudKind()
+    a.syncer.sources.append(source)
+    a.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    FakeDAV.clearLog(host)
+    a.syncer.enableICloud()
+    for _ in 0..<200 where source.applied == 0 {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(source.applied == 1)
+    #expect(a.syncer.status == .stopped(.failed("test-local-apply")))
+    #expect(a.syncer.iCloudEnabled && a.syncer.server == nil && a.syncer.folder == cloud)
+    #expect(a.defaults.string(forKey: Prefs.notesSyncFolder) != previous.path)
+    #expect(FakeDAV.log(host).isEmpty)
+    a.syncer.stop()
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    reopened.session = FakeDAV.session()
+    reopened.loadPassword = { a.password }
+    reopened.savePassword = { a.password = $0 }
+    reopened.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    reopened.sources = [source]
+    source.fail = false
+    await reopened.round()
+    #expect(reopened.iCloudEnabled && reopened.server == nil && reopened.status == .idle)
+    #expect(source.ledger != nil && FakeDAV.log(host).isEmpty)
+  }
+
+  /// 身份切换前本机数据又变了，旧连接保留，目标库读者看不到暂存的便签或设置。
+  @Test func iCloudValidationFailureLeavesStagedDataInvisible() async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    let legacy = try #require(a.syncer.folder)
+    let note = a.store.create(body: "只在原连接可见", now: .now)
+    let cloud = root.appending(path: "cloud-validation-failure")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    let source = FailingCloudKind()
+    source.changesDuringValidation = true
+    a.syncer.sources.append(source)
+    a.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    a.syncer.enableICloud()
+    for _ in 0..<200 where a.syncer.iCloudSwitchProblem == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(a.syncer.iCloudSwitchProblem != nil && !a.syncer.iCloudEnabled)
+    #expect(a.syncer.folder == legacy && a.syncer.server == account(host).folder)
+    #expect(try #require(a.store.note(note.id)).body == note.body)
+    let target = await NoteSyncDisk.read(folder: cloud, cache: .init(), kinds: [.settings])
+    #expect(target.folder.devices[a.store.deviceID]?.notes[note.id] == nil)
+    #expect(target.kinds[.settings]?.isEmpty ?? true)
+    let paths = try FileManager.default.contentsOfDirectory(
+      atPath: cloud.appending(path: "devices").path)
+    #expect(paths.allSatisfy { !$0.hasPrefix(".kitty-cutover-") })
+  }
+
+  /// 暂存途中写入失败或完整暂存后中断，旧连接继续，目标读者仍看到原目录。
+  @Test(arguments: [false, true])
+  func uncommittedCloudStageIsInvisibleAndRestartsOnWebDAV(writeFails: Bool) async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    let previous = try #require(a.syncer.folder)
+    let library = UUID().uuidString
+    let cloud = root.appending(path: "cloud-before-commit")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    #expect(await NoteSyncDisk.createMarker(in: cloud, library: library) == nil)
+    let device = a.store.deviceID
+    let old = a.store.create(body: "可见旧数据", now: .now)
+    let new = a.store.create(body: "隐藏试写", now: .now)
+    let clock = NoteSync.Tombstone(clock: old.clock, state: .now)
+    let previousPlan = NoteSyncFolder.publish(
+      local: [old], erased: [:], own: nil, localImages: [], folderImages: [])
+    #expect(
+      await NoteSyncDisk.write(
+        previousPlan, folder: cloud, device: device, name: "a", epoch: 1, images: nil
+      ).problem == nil)
+    let stage = UUID()
+    a.defaults.set(["folder": cloud.path, "id": stage.uuidString], forKey: "syncICloudStaging")
+    var plan = NoteSyncFolder.Publish()
+    plan.writes = [new]
+    plan.erased = [old.id: clock]
+    let settings = SyncRecords.File(
+      records: ["fixture": .init(value: "staged", clock: [device: 1], modified: 1)])
+    if writeFails { plan.uploads = [.init(id: UUID(), ext: "png")] }
+    let images = root.appending(path: "empty-image-store")
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    let written = try await NoteSyncDisk.stageICloudDevice(
+      plan, folder: cloud, id: stage, device: device, name: "a", epoch: 2, images: images,
+      kinds: [.settings: SyncRecords.data(of: settings, kind: .settings)], secretAccess: nil)
+    #expect(written.wrote == [new.id] && (written.problem != nil) == writeFails)
+
+    for requiresInfo in [false, true] {
+      let peer = await NoteSyncDisk.read(
+        folder: cloud, cache: .init(), kinds: [.settings], waitsForDeviceInfo: requiresInfo)
+      #expect(peer.folder.devices[device]?.notes[old.id]?.body == old.body)
+      #expect(peer.folder.devices[device]?.notes[new.id] == nil)
+      #expect(peer.folder.devices[device]?.erased == .read([:]))
+      #expect(peer.kinds[.settings]?[device] == nil)
+      #expect(peer.folder.devices[device]?.epoch == 1)
+    }
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    reopened.session = FakeDAV.session()
+    reopened.loadPassword = { a.password }
+    reopened.savePassword = { a.password = $0 }
+    FakeDAV.clearLog(host)
+    await reopened.round()
+    #expect(reopened.status == .idle && reopened.folder == previous)
+    #expect(!reopened.iCloudEnabled && reopened.server == account(host).folder)
+    #expect(!FakeDAV.log(host).isEmpty && a.password == FakeDAV.password)
+    let files = try FileManager.default.contentsOfDirectory(
+      atPath: cloud.appending(path: "devices").path)
+    #expect(files == [device] && a.defaults.object(forKey: "syncICloudStaging") == nil)
+  }
+
+  /// 发布前和发布后中断，重启都接续同一目录，设备读者看不到提交前的试写。
+  @Test(arguments: [false, true])
+  func restartingCloudCutoverPublishesTheSameStagedDevice(alreadyPublished: Bool) async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    defer { a.syncer.stop() }
+    #expect(await a.syncer.enable(server: account(host)) == nil)
+    let local = a.store.create(body: "新一轮", now: .now)
+    let cloud = root.appending(path: "cloud-cutover-interruption")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    let library = UUID().uuidString
+    #expect(await NoteSyncDisk.createMarker(in: cloud, library: library) == nil)
+    let device = a.store.deviceID
+    let old = try Mac(host: "old", root: root, session: FakeDAV.session()).store.create(
+      body: "原有便签", now: .now)
+    let oldPlan = NoteSyncFolder.publish(
+      local: [old], erased: [:], own: nil, localImages: [], folderImages: [])
+    let previous = await NoteSyncDisk.write(
+      oldPlan, folder: cloud, device: device, name: "a", epoch: 1, images: nil)
+    #expect(previous.problem == nil)
+    let stage = UUID()
+    var plan = NoteSyncFolder.Publish()
+    plan.writes = [local]
+    let attachment = NoteImages.Image(id: UUID(), ext: "png")
+    let name = "\(attachment.id.uuidString).\(attachment.ext)"
+    let images = root.appending(path: "local-cutover-images")
+    try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
+    let attachmentData = Data("attachment bytes".utf8)
+    try attachmentData.write(to: images.appending(path: name))
+    plan.uploads = [attachment]
+    let targetAttachment = cloud.appending(path: NoteSyncFolder.imagesName).appending(path: name)
+    let written = try await NoteSyncDisk.stageICloudDevice(
+      plan, folder: cloud, id: stage, device: device, name: "a", epoch: 2,
+      images: images, kinds: [:], secretAccess: nil)
+    #expect(written.problem == nil)
+    let before = await NoteSyncDisk.read(folder: cloud, cache: .init())
+    #expect(before.folder.devices[device]?.notes[old.id]?.body == old.body)
+    #expect(before.folder.devices[device]?.notes[local.id] == nil)
+    #expect(before.folder.devices[device]?.epoch == 1)
+    #expect(!FileManager.default.fileExists(atPath: targetAttachment.path))
+    let key = "syncICloudCommittedCutover"
+    a.defaults.set(
+      [
+        "account": "account-a", "folder": cloud.path, "library": library,
+        "stage": stage.uuidString, "device": device, "publishedEpoch": "2",
+        "removeServerCredential": "true",
+      ], forKey: key)
+    if alreadyPublished {
+      try await NoteSyncDisk.publishICloudDevice(
+        folder: cloud, library: library, device: device, id: stage)
+      // 上一轮用纯 UUID 保存收据，升级重启也应识别为发布完成。
+      let receipt = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+        .appending(path: ".kitty-cutover")
+      try Data(stage.uuidString.utf8).write(to: receipt, options: .atomic)
+    }
+
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    reopened.session = FakeDAV.session()
+    reopened.loadPassword = { a.password }
+    reopened.savePassword = { a.password = $0 }
+    reopened.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    FakeDAV.clearLog(host)
+    await reopened.round()
+    await reopened.round()
+    #expect(reopened.status == .idle && reopened.iCloudEnabled && reopened.server == nil)
+    #expect(a.password == nil && a.defaults.object(forKey: key) == nil)
+    #expect(FakeDAV.log(host).isEmpty)
+    let after = await NoteSyncDisk.read(folder: cloud, cache: .init())
+    #expect(after.folder.devices[device]?.notes[local.id]?.body == local.body)
+    #expect(after.folder.devices[device]?.notes[old.id]?.body == old.body)
+    #expect((after.folder.devices[device]?.epoch ?? 0) >= 2)
+    #expect(try Data(contentsOf: targetAttachment) == attachmentData)
+    let files = try FileManager.default.contentsOfDirectory(
+      atPath: cloud.appending(path: NoteSyncFolder.devicesName).path)
+    #expect(files == [device])
+  }
+
+  /// 已提交切换但旧连接字段还未清理时，启动只恢复目标配置。
+  @Test func committedCloudPreferencesReplayAfterInterruption() throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    let cloud = root.appending(path: "pending-cloud")
+    let key = "syncICloudCommittedCutover"
+    a.defaults.set(account(host).folder.absoluteString, forKey: Prefs.syncServer)
+    a.defaults.set("old", forKey: Prefs.syncServerUser)
+    a.defaults.set(
+      ["account": "account-a", "folder": cloud.path, "library": "new-library"], forKey: key)
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    #expect(reopened.iCloudEnabled && reopened.server == nil)
+    #expect(reopened.folder?.path == cloud.path && reopened.library == "new-library")
+    #expect(a.defaults.object(forKey: key) == nil)
+    #expect(a.defaults.object(forKey: Prefs.syncServerUser) == nil)
+  }
+
+  /// iCloud 目标已按候选编号发布，重启要沿用这个编号并补清旧凭据。
+  @Test func committedCloudReplaysPublishedDeviceAndPendingCredentialCleanup() async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let a = try Mac(host: "a", root: root, session: FakeDAV.session())
+    let note = a.store.create(body: "原便签", now: .now)
+    let originalDevice = a.store.deviceID
+    let candidate = UUID().uuidString
+    let cloud = root.appending(path: "pending-cloud-identity")
+    let library = UUID().uuidString
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    #expect(await NoteSyncDisk.createMarker(in: cloud, library: library) == nil)
+    let projected = NoteStore.reidentifiedForSync(note, from: originalDevice, to: candidate)
+    let plan = NoteSyncFolder.publish(
+      local: [projected], erased: [:], own: nil, localImages: [], folderImages: [])
+    let published = await NoteSyncDisk.write(
+      plan, folder: cloud, device: candidate, name: "a", epoch: 21, images: nil)
+    #expect(published.problem == nil)
+    let key = "syncICloudCommittedCutover"
+    a.defaults.set(account(host).folder.absoluteString, forKey: Prefs.syncServer)
+    a.defaults.set("old", forKey: Prefs.syncServerUser)
+    a.defaults.set(
+      ["account": "account-a", "folder": cloud.path, "library": library, "oldDevice": originalDevice,
+        "newDevice": candidate, "noteIDs": note.id, "publishedEpoch": "21", "removeServerCredential": "true"], forKey: key)
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    reopened.session = FakeDAV.session()
+    reopened.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    reopened.computerName = { "a" }
+    reopened.loadPassword = { a.password }
+    var cleanups = 0
+    reopened.savePassword = { value in
+      #expect(value == nil)
+      cleanups += 1
+      if cleanups == 1 { throw Keychain.Failure(status: -25308) }
+    }
+    FakeDAV.clearLog(host)
+    await reopened.round()
+    #expect(reopened.iCloudEnabled && reopened.server == nil)
+    #expect(a.store.deviceID == candidate)
+    #expect(try a.store.meta("device") == candidate)
+    #expect(try a.store.meta(NoteSyncer.epochKey) == "21")
+    let first = try #require(a.store.note(note.id))
+    #expect(first.clock[candidate] == 1 && first.clock[originalDevice] == nil)
+    #expect(cleanups == 1 && a.defaults.object(forKey: key) != nil)
+    await reopened.round()
+    #expect(cleanups == 2 && a.defaults.object(forKey: key) == nil)
+    #expect(a.store.note(note.id)?.clock[candidate] == 1)
+    #expect(FakeDAV.log(host).isEmpty)
+  }
 
   /// 服务器上没有那个文件夹：建好、写标记；另一台接着同一个库；便签、片段、改动来回传；镜像在各自的目录里，密码只进「钥匙串」
   @Test func notesTravelThroughServer() async throws {
@@ -429,11 +990,24 @@ struct NoteSyncServerTests {
     #expect(FakeDAV.log(host).isEmpty && a.syncer.status == .stopped(.unauthorized))
     await a.syncer.round(manual: true)
     #expect(FakeDAV.log(host).count == 1 && a.syncer.status == .stopped(.unauthorized))
-    a.syncer.updatePassword("新密码")
+    a.syncer.savePassword = { _ in throw Keychain.Failure(status: -25308) }
+    FakeDAV.clearLog(host)
+    #expect(throws: Keychain.Failure.self) { try a.syncer.updatePassword("新密码") }
+    #expect(a.password == FakeDAV.password && a.syncer.needsPassword && a.syncer.folder == mirror)
+    await a.syncer.round()
+    #expect(FakeDAV.log(host).isEmpty)
+    a.syncer.savePassword = { [unowned a] in a.password = $0 }
+    try a.syncer.updatePassword("新密码")
     #expect(a.password == "新密码")
     await a.syncer.round()
     #expect(a.syncer.status == .idle && a.syncer.folder == mirror)
     #expect(!a.syncer.needsAttention && a.syncer.told.isEmpty)
+
+    let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
+    reopened.session = FakeDAV.session()
+    reopened.loadPassword = { a.password }
+    await reopened.round()
+    #expect(reopened.status == .idle && reopened.folder == mirror)
   }
 
   /// 钥匙串里没有密码：一个请求都不发，停在要你处理的「没有密码」、给「更新密码…」；填上接着同步
@@ -455,7 +1029,7 @@ struct NoteSyncServerTests {
     await reopened.round()
     #expect(reopened.status == .stopped(.noPassword) && FakeDAV.log(host).isEmpty)
     #expect(reopened.needsPassword && reopened.needsAttention && reopened.told == [.noPassword])
-    reopened.updatePassword(FakeDAV.password)
+    try reopened.updatePassword(FakeDAV.password)
     #expect(saved == FakeDAV.password)
     await reopened.round()
     #expect(reopened.status == .idle && !reopened.needsAttention)

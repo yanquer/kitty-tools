@@ -178,6 +178,7 @@ struct SyncServerForm: View {
 struct SyncPasswordForm: View {
   let syncer: NoteSyncer
   @State private var password = ""
+  @State private var problem: String?
   @Environment(\.dismiss) private var dismiss
 
   var body: some View {
@@ -208,6 +209,9 @@ struct SyncPasswordForm: View {
             .textFieldStyle(.roundedBorder)
         }
       }
+      if let problem {
+        Text(verbatim: problem).foregroundStyle(Color(nsColor: .systemOrange))
+      }
     }
   }
 
@@ -218,7 +222,11 @@ struct SyncPasswordForm: View {
   }
 
   private func update() {
-    syncer.updatePassword(password)
-    dismiss()
+    do {
+      try syncer.updatePassword(password)
+      dismiss()
+    } catch {
+      problem = error.localizedDescription
+    }
   }
 }

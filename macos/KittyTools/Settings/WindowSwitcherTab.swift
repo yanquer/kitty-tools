@@ -24,6 +24,7 @@ struct WindowSwitcherTab: View {
         ) {
           Permissions.grant(.accessibility)
         }
+        .settingsAnchor(.windowSwitcherAccessibility)
         PermissionRow(
           title: "屏幕录制", detail: "显示窗口缩略图；没有它显示应用图标和可读取的标题",
           symbol: HotKeyAction.screenRecord.symbol, color: Style.Family.screenshot,
@@ -31,6 +32,7 @@ struct WindowSwitcherTab: View {
         ) {
           Permissions.grant(.screenRecording)
         }
+        .settingsAnchor(.windowSwitcherThumbnails)
       } header: {
         Text("权限")
       } footer: {
@@ -39,6 +41,7 @@ struct WindowSwitcherTab: View {
       PluginAboutSection(plugin: .windowSwitcher)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
     .onSettingsBecameKey {
       trusted = Permissions.isAccessibilityTrusted
       recording = Permissions.isScreenRecordingAllowed

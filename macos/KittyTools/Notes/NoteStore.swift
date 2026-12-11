@@ -290,23 +290,33 @@ import Observation
   /// 换一个新的电脑编号，bumping 里的每一条：**钟里去掉旧编号那一格**（那几个计数被重复用过，信不得：留着的话发出去的那版
   /// 会被当成它的前身、悄悄扔掉——单测抓到的），再记一笔新编号的改动（新编号那一格 +1、修订号 +1）。它们就和发出去的那几版
   /// 「各改各的」，恢复后打的字走另存那条路，两版都留下（代价：恢复之后没再改过的那几条，旧的样子也会另存一条进最近删除）。
-  /// **先把那几条落盘、再记新编号**：反过来的话新编号记上了、那几条没落下去就退出，下次恢复后打的字没有新编号的改动、
-  /// 会被发出去的那版悄悄盖掉；这样落下去了编号没记上，下一轮照样认出退回去了、再换一次（多一格，不丢字）。
-  /// 便签没落下去返回 false（留在内存里照常重试；这一轮先不合），新编号写不进库抛错
+  /// 先保存用户的待写改动，再用一个 SQLite 事务更新编号和相关便签时钟。
   @discardableResult
-  func switchDevice(bumping ids: Set<String>) throws -> Bool {
-    let old = deviceID
-    let id = UUID().uuidString
-    for index in notes.indices where ids.contains(notes[index].id) {
-      notes[index].clock[old] = nil
-      notes[index].clock[id, default: 0] += 1
-      notes[index].revision = Note.nextRevision(after: notes[index].revision)
-      unsaved.insert(notes[index].id)
-    }
+  func switchDevice(
+    bumping ids: Set<String>, to id: String = UUID().uuidString, publishedEpoch: Int? = nil
+  ) throws -> Bool {
+    guard deviceID != id else { return true }
     guard flush() else { return false }
-    try db.execute("INSERT OR REPLACE INTO note_meta(key, value) VALUES ('device', ?)", [id])
+    let changed = notes.enumerated().compactMap { index, note in
+      ids.contains(note.id) ? (index, Self.reidentifiedForSync(note, from: deviceID, to: id)) : nil
+    }
+    try db.transaction {
+      for (_, note) in changed { try db.execute(Self.upsert, Self.encode(note)) }
+      try setMeta("device", id)
+      if let publishedEpoch { try setMeta(NoteSyncer.epochKey, String(publishedEpoch)) }
+    }
+    for (index, note) in changed { notes[index] = note }
     deviceID = id
     return true
+  }
+
+  /// 试切换可先计算将发布的便签版本，正式切换时沿用同一时钟规则。
+  static func reidentifiedForSync(_ original: Note, from old: String, to next: String) -> Note {
+    var note = original
+    note.clock[old] = nil
+    note.clock[next, default: 0] += 1
+    note.revision = Note.nextRevision(after: note.revision)
+    return note
   }
 
   // MARK: 视图

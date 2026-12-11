@@ -572,7 +572,7 @@ struct HistoryStoreTests {
     // 片段（2026-12-05，不设默认键）、转文字接在后面，菜单栏收纳的五项（2026-12-09，不设默认键）、粘贴下一条（第七轮体检 N9，
     // 不设默认键）接在最后
     #expect(
-      Array(HotKeyAction.allCases.suffix(28)) == [
+      Array(HotKeyAction.allCases.dropFirst(8).prefix(22)) == [
         .translateReplace, .screenRecord, .audioRecord, .pinClipboard, .statusScreen, .noteCapture,
         .noteNew, .noteAll, .launchpad, .shotHistory, .island, .clothesline, .home, .reminderNew,
         .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection,

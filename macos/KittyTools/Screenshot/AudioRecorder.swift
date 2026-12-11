@@ -363,6 +363,8 @@ final class AudioRecorder: NSObject {
     case .denied: return finish(.noMicrophoneAccess, microphoneDenied: true)
     }
     if stoppedEarly { return finish(.cancelled) }
+    await ScreenRecorder.rememberRecordingVolume(for: temp, defaults: defaults, medium: .audio)
+    if stoppedEarly { return finish(.cancelled) }
     // 用哪个麦克风（第七轮体检 N8）：设置 › 录制「麦克风」选的那个，不在了这次用系统默认的、岛上说一声（同录屏 makeStream）。
     // 列设备第一次约 70 ms（第 4 批实测），选过才列
     let (device, missing) = ScreenRecorder.microphoneInUse(defaults)
@@ -630,19 +632,37 @@ final class AudioRecorder: NSObject {
     let started = began
     startDeadline?.cancel()
     capture = nil
+    let discards = started && (reason == .discarded || reason == .cancelled)
+    if discards {
+      ScreenRecorder.stageDiscardedRecording([temp], defaults: defaults, medium: .audio)
+    }
     tearDown()
     // 挪文件在主线程外（保存目录可能在卡住的网络盘上，P2）：挪好了再删「进行中」记录（挪到一半退出 / 闪退的，下次启动
     // 照样由 recover 接手）、交回
     Task {
+      if discards {
+        await ScreenRecorder.removeDiscardedRecordings(defaults: defaults, medium: .audio)
+        onFinish(.init(file: nil, moved: false, duration: duration, reason: reason, region: region))
+        return
+      }
+      let keeps = started && reason != .discarded && reason != .cancelled
+      let volume = ScreenRecorder.recordingVolume(for: temp, defaults: defaults, medium: .audio)
       let (file, moved, denied) = await ScreenRecorder.settle(
-        temp, into: directory, medium: .audio,
-        keeps: started && reason != .discarded && reason != .cancelled)
-      defaults.removeObject(forKey: ScreenRecorder.Medium.audio.inProgressKey)
-      defaults.removeObject(forKey: ScreenRecorder.Medium.audio.partsKey)
+        temp, into: directory, medium: .audio, keeps: keeps, sourceVolume: volume)
+      let pending = if keeps, !moved {
+        await ScreenRecorder.recoveryAvailability(of: file ?? temp, volume: volume) == .unavailable
+      } else { false }
+      if pending {
+        ScreenRecorder.preserveRecordingVolume(volume, for: file ?? temp, defaults: defaults, medium: .audio)
+      }
+      ScreenRecorder.finishRecordingRecovery(
+        pending ? [file ?? temp] : [], id: temp.path, defaults: defaults, medium: .audio)
       var result = ScreenRecorder.Result(
         file: file, moved: moved, moveDenied: denied, duration: duration, reason: reason,
         region: region)
       result.microphoneDenied = microphoneDenied
+      result.recoveryPending = pending
+      if pending { result.deferredSingleTranscript = file ?? temp }
       if moved { result.poster = Self.waveform(levels.envelope) }
       onFinish(result)
     }

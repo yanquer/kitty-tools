@@ -1269,7 +1269,11 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 就和直接高斯差不多了：评审实测 28 pt 的字弱档反锐化一下就认出大半张卡号（直接对原图高斯模糊也一样能这样还原）
   private func drawMosaic(_ rect: CGRect, in context: CGContext, image: CGImage, viewSize: CGSize) {
     let blurred = style.option == 1
-    guard let (blocks, frame) = mosaicBlocks(rect, image: image, viewSize: viewSize) else { return }
+    guard let (blocks, frame) = mosaicBlocks(rect, image: image, viewSize: viewSize) else {
+      context.setFillColor(CGColor(gray: 0, alpha: 1))
+      context.fill(rect)
+      return
+    }
     context.clip(to: rect)
     context.interpolationQuality = blurred ? .high : .none
     context.draw(blocks, in: frame)

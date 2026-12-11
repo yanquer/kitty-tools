@@ -54,17 +54,22 @@ nonisolated enum RecordingJoin {
   /// 拼好写到 target（和各段同一个文件夹的新文件，创建时间改成第一段的：存盘名按开录时刻）。成功 true；不成删掉没写完的
   /// target，各段原样留着
   @concurrent static func join(_ parts: [URL], to target: URL) async -> Bool {
+    await joinWithTiming(parts, to: target) != nil
+  }
+
+  /// 拼接成功时交回成品里各段的实际起点，供转写时间轴沿用。
+  @concurrent static func joinWithTiming(_ parts: [URL], to target: URL) async -> [Double]? {
     do {
-      try await write(parts, to: target)
+      let starts = try await write(parts, to: target)
       if let created = (try? parts.first?.resourceValues(forKeys: [.creationDateKey]))?.creationDate
       {
         try? FileManager.default.setAttributes([.creationDate: created], ofItemAtPath: target.path)
       }
-      return true
+      return starts
     } catch {
       Log.record.error("录制的几段拼不起来：\(error)")
       try? FileManager.default.removeItem(at: target)
-      return false
+      return nil
     }
   }
 
@@ -78,7 +83,7 @@ nonisolated enum RecordingJoin {
     init(_ text: String) { errorDescription = text }
   }
 
-  private static func write(_ parts: [URL], to target: URL) async throws {
+  private static func write(_ parts: [URL], to target: URL) async throws -> [Double] {
     try? FileManager.default.removeItem(at: target)
     // 留住各段的 asset 到声音读完：composition 里的音轨对它是弱引用，放掉就读不出来（同 ScreenRecorder.extractAudio 的实测）
     let assets = parts.map { AVURLAsset(url: $0) }
@@ -200,6 +205,7 @@ nonisolated enum RecordingJoin {
       writer.finishWriting { continuation.resume() }
     }
     guard writer.status == .completed else { throw writer.error ?? Failure("没写完") }
+    return placed.map { $0.start.seconds }
   }
 
   /// 两路轮流写，写完各自 markAsFinished

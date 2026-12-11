@@ -139,6 +139,29 @@ import Testing
     #expect(WindowShot.covered(3, windows: windows, owners: []).isEmpty)
   }
 
+  /// 光标跨过补画边缘。透明区域显示目标窗口，冻结帧上的未补画部分保持原样。
+  @Test func coveredPixelsRecomposeTheCursor() async throws {
+    let capture = Self.capture()
+    let blue = CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 0.5)
+    let pointer = ScreenshotCursor(
+      image: Self.image(width: 40, height: 40, fill: blue, radius: 20),
+      frame: CGRect(x: 50, y: 35, width: 20, height: 20))
+    let frozen = try await pointer.render(over: capture.image, screen: capture.frame)
+    let shot = try #require(WindowShot.compose(
+      .init(image: frozen, frame: capture.frame, action: .copy),
+      window: Self.image(width: 200, height: 100, fill: Self.green),
+      covered: [CGRect(x: 50, y: 0, width: 50, height: 50)], cursor: pointer))
+    let pad = WindowShot.padding(scale: 2)
+    let x = Int(pad.left)
+    let y = Int(pad.top)
+    #expect(Self.pixel(shot.image, x + 118, y + 31) == [0, 255, 0, 255])
+    let coveredPointer = Self.pixel(shot.image, x + 105, y + 50)
+    #expect(coveredPointer[0] == 0 && coveredPointer[3] == 255)
+    #expect((126...129).contains(coveredPointer[1]) && (126...129).contains(coveredPointer[2]))
+    #expect(Self.pixel(shot.image, x + 95, y + 50) == Self.pixel(frozen, 95, 50))
+    #expect(Self.pixel(shot.image, x + 40, y + 50) == [255, 0, 0, 255])
+  }
+
   // 半透明的侧栏这类：形状里当实心，画面是冻结帧
   @Test func translucentPartsStayOpaque() throws {
     let live = Self.image(
