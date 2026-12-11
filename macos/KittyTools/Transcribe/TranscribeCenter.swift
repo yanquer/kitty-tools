@@ -13,7 +13,7 @@ import OSLog
 import Observation
 
 @MainActor @Observable final class TranscribeCenter {
-  /// 开着窗口、在排队或在这一批里的文字稿（按文件）
+  /// 开着窗口、在转换队列或还有保存待完成的文字稿（按文件）
   private(set) var documents: [URL: TranscriptDocument] = [:]
   /// 排队的（不含正在转的）
   private(set) var queue: [TranscriptDocument] = []
@@ -25,7 +25,7 @@ import Observation
   @ObservationIgnored var translateServices: () -> [TranslateService] = { [] }
   @ObservationIgnored let dataDirectory: URL
   @ObservationIgnored private var task: Task<Void, Never>?
-  @ObservationIgnored private var downloads: [URL: Task<Void, Never>] = [:]
+  @ObservationIgnored private var downloads: [URL: (id: UUID, task: Task<Void, Never>)] = [:]
   @ObservationIgnored private var windows: [URL: TranscriptWindow] = [:]
   /// 换语言 / 音轨时正在转的那一份：取消后由那次的收尾重新排进队
   @ObservationIgnored private var restart: TranscriptDocument?
@@ -39,6 +39,7 @@ import Observation
   @ObservationIgnored private var batch: Batch?
 
   static let progressTitle: LocalizedStringResource = "正在转文字…"
+  private static let downloadTitle: LocalizedStringResource = "正在下载语言模型…"
   static let symbol = "captions.bubble"
 
   init(dataDirectory: URL) {
@@ -48,25 +49,67 @@ import Observation
   // MARK: - 入口
 
   /// 打开一个文件的文字稿：有现成的就打开，没有就开窗口开始转；已经开着就提到前面
-  func open(_ media: URL) {
-    let (document, isNew) = makeDocument(media)
-    showWindow(for: document)
-    guard isNew else { return }
-    load(document)
+  @discardableResult
+  func open(
+    _ media: URL, expectedRevision: String? = nil, after pending: Task<Void, Never>? = nil
+  ) -> Task<Void, Never> {
+    Task {
+      await pending?.value
+      let key = media.standardizedFileURL
+      let revision = await TranscriptFiles.RecordingFileIdentity.read(key)?.associationKey
+      guard expectedRevision == nil || revision == expectedRevision else {
+        island?.show("文件已经不在了", tone: .warning, symbol: Self.symbol)
+        return
+      }
+      let (document, isNew) = makeDocument(at: key, revision: revision)
+      guard Feature.transcribe.isOn else {
+        if isNew { closed(document) }
+        return
+      }
+      showWindow(for: document)
+      if isNew { load(document) }
+    }
   }
 
   /// 一次好几个：一个就开窗口；多个不开窗口，转过的跳过，排队转完各自存好，最后岛上说一声
-  func open(_ media: [URL]) {
+  @discardableResult
+  func open(_ media: [URL], after pending: Task<Void, Never>? = nil) -> Task<[URL], Never>? {
     let media = media.filter(Self.canOpen)
     guard media.count > 1 else {
-      if let first = media.first { open(first) }
-      return
+      if let first = media.first,
+        let revision = TranscriptFiles.RecordingFileIdentity.readNow(first)?.associationKey
+      {
+        open(first, expectedRevision: revision, after: pending)
+      }
+      return nil
     }
-    if batch == nil { batch = Batch() }
-    for url in media {
-      let (document, isNew) = makeDocument(url)
-      batch?.members.insert(document.media)
-      if isNew { load(document) } else if document.state != .ready { enqueue(document) }
+    // 等实时字幕时保留选中文件的版本。逐件核对，其他选中项仍可继续。
+    let selection = media.compactMap { file -> (URL, String)? in
+      let key = file.standardizedFileURL
+      return TranscriptFiles.RecordingFileIdentity.readNow(key).map { (key, $0.associationKey) }
+    }
+    return Task {
+      await pending?.value
+      var opened: [(TranscriptDocument, Bool)] = []
+      for (url, revision) in selection {
+        guard await TranscriptFiles.RecordingFileIdentity.read(url)?.associationKey == revision
+        else { continue }
+        opened.append(makeDocument(at: url, revision: revision))
+      }
+      let accepted = opened.map { $0.0.media }
+      guard Feature.transcribe.isOn else {
+        for (document, isNew) in opened where isNew { closed(document) }
+        return accepted
+      }
+      guard !opened.isEmpty else { return accepted }
+      if batch == nil { batch = Batch() }
+      for (document, _) in opened where isCurrent(document) {
+        batch?.members.insert(document.media)
+      }
+      for (document, isNew) in opened where isCurrent(document) {
+        if isNew { load(document) } else if document.state != .ready { enqueue(document) }
+      }
+      return accepted
     }
   }
 
@@ -76,9 +119,16 @@ import Observation
       if let (url, transcript) = await TranscriptFiles.existing(
         for: document.media, dataDirectory: dataDirectory)
       {
+        let savedModified = await TranscriptFiles.modified(url)
+        guard isCurrent(document) else { return }
+        guard await matchesMedia(document), isCurrent(document) else {
+          failChangedMedia(document)
+          finishIfIdle()
+          return
+        }
         document.adopt(transcript)
         document.saved = url
-        document.savedModified = await TranscriptFiles.modified(url)
+        document.savedModified = savedModified
         document.locale = Locale(identifier: transcript.locale)
         document.state = .ready
         if batch?.members.contains(document.media) == true {
@@ -98,7 +148,7 @@ import Observation
 
   /// 还要不要转它：插件添加着，而且窗口开着或在这一批里
   private func wanted(_ document: TranscriptDocument) -> Bool {
-    Feature.transcribe.isOn
+    isCurrent(document) && Feature.transcribe.isOn
       && (windows[document.media] != nil || batch?.members.contains(document.media) == true)
   }
 
@@ -118,32 +168,55 @@ import Observation
   }
 
   /// 用户点了「下载」：下载语言模型（岛上进度），下完接着转；窗口关了、插件移除了就停
-  func download(_ locale: Locale, for document: TranscriptDocument) {
-    guard #available(macOS 26, *), downloads[document.media] == nil else { return }
-    let title: LocalizedStringResource = "正在下载语言模型…"
+  @discardableResult
+  func download(
+    _ locale: Locale, for document: TranscriptDocument,
+    installing: (@MainActor (Locale, @escaping (Double) -> Void) async throws -> Void)? = nil
+  ) -> Task<Void, Never>? {
+    let media = document.media
+    guard #available(macOS 26, *), isCurrent(document), downloads[media] == nil else { return nil }
+    let install = installing ?? Transcriber.install
+    let id = UUID()
+    let title = Self.downloadTitle
     let name = Self.languageName(locale)
     document.state = .downloading(0)
     island?.show(
       title, detail: "\(name)", tone: .progress, symbol: Self.symbol,
-      actions: [Island.Action("取消") { [weak self] in self?.downloads[document.media]?.cancel() }])
-    downloads[document.media] = Task {
-      defer { downloads[document.media] = nil }
+      actions: [
+        Island.Action("取消") { [weak self] in
+          if let download = self?.downloads[media], download.id == id { download.task.cancel() }
+        }
+      ])
+    let task = Task {
+      defer { if downloads[media]?.id == id { downloads[media] = nil } }
       do {
-        try await Transcriber.install(locale) { [weak self] fraction in
+        try await install(locale) { [weak self] fraction in
+          guard self?.downloads[media]?.id == id else { return }
           document.state = .downloading(fraction)
           self?.island?.progress(
             title, detail: "\(name) · \(Int(fraction * 100))%", fraction: fraction)
         }
+        guard downloads[media]?.id == id else { return }
         island?.dismiss(ifShowing: title)
         if wanted(document) { enqueue(document, force: true) }
       } catch Transcriber.Failure.cancelled {
+        guard downloads[media]?.id == id else { return }
         document.state = .needsDownload(locale)
         island?.dismiss(ifShowing: title)
       } catch {
+        guard downloads[media]?.id == id else { return }
         document.state = .failed(.downloadFailed)
         island?.show("没能下载语言模型", detail: "\(name)", tone: .error)
       }
     }
+    downloads[media] = (id, task)
+    return task
+  }
+
+  private func cancelDownload(for media: URL) {
+    guard let download = downloads.removeValue(forKey: media) else { return }
+    download.task.cancel()
+    if downloads.isEmpty { island?.dismiss(ifShowing: Self.downloadTitle) }
   }
 
   /// 停掉正在转的（不留半截）
@@ -166,31 +239,73 @@ import Observation
     queue.removeAll()
     batch = nil
     restart = nil
-    for download in downloads.values { download.cancel() }
+    for media in Array(downloads.keys) { cancelDownload(for: media) }
     cancelCurrent()
     for window in windows.values { window.window.close() }
   }
 
   /// 窗口关掉：排着的不再转、下载停掉、文字稿放掉（正在转的照转完、存好）
   func closed(_ document: TranscriptDocument) {
-    windows[document.media] = nil
     document.close()
-    downloads[document.media]?.cancel()
+    guard isCurrent(document) else { return }
+    windows[document.media] = nil
+    cancelDownload(for: document.media)
     if batch?.members.contains(document.media) != true {
       queue.removeAll { $0 === document }
       refreshQueued()
-      if running !== document { documents[document.media] = nil }
+      releaseIfIdle(document)
     }
   }
 
   // MARK: - 排队和转
 
-  private func makeDocument(_ media: URL) -> (TranscriptDocument, isNew: Bool) {
+  /// 同一路径有新媒体时结束旧文档的后台任务，重新走读盘。
+  func makeDocument(_ media: URL) async -> (document: TranscriptDocument, isNew: Bool) {
     let key = media.standardizedFileURL
-    if let existing = documents[key] { return (existing, false) }
-    let document = TranscriptDocument(media: key)
+    let revision = await TranscriptFiles.RecordingFileIdentity.read(key)?.associationKey
+    return makeDocument(at: key, revision: revision)
+  }
+
+  private func makeDocument(at key: URL, revision: String?) -> (TranscriptDocument, Bool) {
+    if let existing = documents[key] {
+      if let revision, existing.mediaRevision == revision { return (existing, false) }
+      documents[key] = nil
+      cancelDownload(for: key)
+      queue.removeAll { $0 === existing }
+      refreshQueued()
+      if restart === existing { restart = nil }
+      if running === existing { cancelCurrent() }
+      if let saved = existing.saved { batch?.saved.removeAll { $0 == saved } }
+      if let window = windows.removeValue(forKey: key) { window.window.close() }
+      else { existing.close() }
+    }
+    let document = TranscriptDocument(media: key, mediaRevision: revision)
     documents[key] = document
     return (document, true)
+  }
+
+  /// 已取消的旧文档不能从同路径回调改写当前文档或队列。
+  func isCurrent(_ document: TranscriptDocument) -> Bool {
+    documents[document.media] === document
+  }
+
+  private func releaseIfIdle(_ document: TranscriptDocument) {
+    guard isCurrent(document), windows[document.media] == nil, running !== document,
+      batch?.members.contains(document.media) != true, document.saving == nil,
+      !queue.contains(where: { $0 === document })
+    else { return }
+    documents[document.media] = nil
+  }
+
+  /// 对比打开时实际读取到的媒体版本。
+  private func matchesMedia(_ document: TranscriptDocument) async -> Bool {
+    guard let revision = document.mediaRevision else { return false }
+    return await TranscriptFiles.RecordingFileIdentity.read(document.media)?.associationKey == revision
+  }
+
+  /// 媒体变化时沿用转写的失败收尾和现有提示。
+  private func failChangedMedia(_ document: TranscriptDocument) {
+    fail(document, .failed(String(localized: "文件已经不在了")))
   }
 
   /// force：重新转时（已经转过、上次没成也排）；不然正在转的、已经排着的不再排一遍
@@ -228,13 +343,16 @@ import Observation
       if restart === document {
         restart = nil
         enqueue(document, force: true)
-      } else if windows[document.media] == nil, batch?.members.contains(document.media) != true {
-        documents[document.media] = nil
+      } else {
+        releaseIfIdle(document)
       }
       runNext()
     }
     // 重新转被取消时窗口里留着上次的
     let previous = document.transcript
+    guard isCurrent(document), await matchesMedia(document), isCurrent(document) else {
+      return failChangedMedia(document)
+    }
     guard #available(macOS 26, *), Transcriber.isAvailable else {
       fail(document, .unavailable)
       return
@@ -245,7 +363,11 @@ import Observation
       return
     }
     document.locale = locale
-    guard await Transcriber.isReady(locale) else {
+    let ready = await Transcriber.isReady(locale)
+    guard isCurrent(document), await matchesMedia(document), isCurrent(document) else {
+      return failChangedMedia(document)
+    }
+    guard ready else {
       document.state = .needsDownload(locale)
       // 批量转时：开这一个的窗口问要不要下载（不替用户下）
       if windows[document.media] == nil { showWindow(for: document) }
@@ -261,6 +383,7 @@ import Observation
       let transcript = try await Transcriber.transcribe(
         document.media, locale: locale, track: document.track,
         progress: { [weak self] fraction in
+          guard self?.isCurrent(document) == true else { return }
           document.state = .running(fraction)
           self?.island?.progress(
             Self.progressTitle,
@@ -268,6 +391,9 @@ import Observation
             fraction: fraction)
         },
         segment: { document.partial.append($0) })
+      guard isCurrent(document), await matchesMedia(document), isCurrent(document) else {
+        return failChangedMedia(document)
+      }
       document.transcript = transcript
       document.originals = [:]
       document.partial = []
@@ -276,13 +402,21 @@ import Observation
         for: transcript.segments, current: locale,
         candidates: await Transcriber.installedLanguages())
       await save(document)
+      guard isCurrent(document) else { return }
+      guard await matchesMedia(document), isCurrent(document) else {
+        return failChangedMedia(document)
+      }
       if batch?.members.contains(document.media) == true, let saved = document.saved {
         batch?.saved.append(saved)
       } else if batch == nil {
         island?.show(
           "已转成文字", detail: "\(name)", symbol: Self.symbol,
           actions: windows[document.media] == nil
-            ? [Island.Action("打开", opens: true) { [weak self] in self?.open(document.media) }] : [])
+            ? [
+              Island.Action("打开", opens: true) { [weak self] in
+                self?.open(document.media, expectedRevision: document.mediaRevision)
+              }
+            ] : [])
       }
     } catch Transcriber.Failure.cancelled {
       document.partial = []
@@ -300,6 +434,7 @@ import Observation
 
   /// 没转成：窗口里说原因；一批里的记一笔、最后一起说，单个的岛上说
   private func fail(_ document: TranscriptDocument, _ failure: Transcriber.Failure) {
+    guard isCurrent(document) else { return }
     document.partial = []
     document.state = .failed(failure)
     if batch?.members.contains(document.media) == true {
@@ -312,6 +447,7 @@ import Observation
   /// 存进录音旁边的 .md（重新转、纠错、加了总结时原地覆盖上次那份）。同一份文字稿的几次存一个接一个（先开始的先写完：
   /// 纠错刚存完马上撤回，不能让前一次后落盘）；写的语言名按文字稿自己的（换语言没转成时 document.locale 是新的那种）
   func save(_ document: TranscriptDocument) async {
+    guard isCurrent(document) else { return }
     let previous = document.saving
     let task = Task {
       await previous?.value
@@ -319,15 +455,20 @@ import Observation
     }
     document.saving = task
     await task.value
+    if document.saving == task {
+      document.saving = nil
+      releaseIfIdle(document)
+    }
   }
 
   private func write(_ document: TranscriptDocument) async {
     guard let transcript = document.transcriptToSave else { return }
+    guard document.mediaRevision != nil, isCurrent(document) else { return }
     let language = Self.languageName(Locale(identifier: transcript.locale))
     do {
       let url = try await TranscriptFiles.write(
         transcript.markdown(title: document.title, language: language), for: document.media,
-        dataDirectory: dataDirectory, replacing: document.saved)
+        dataDirectory: dataDirectory, replacing: document.saved, expectedRevision: document.mediaRevision)
       document.saved = url
       document.savedModified = await TranscriptFiles.modified(url)
     } catch {
@@ -359,7 +500,9 @@ import Observation
             }
           ])
     }
-    for url in batch.members where windows[url] == nil { documents[url] = nil }
+    for url in batch.members {
+      if let document = documents[url] { releaseIfIdle(document) }
+    }
   }
 
   // MARK: - 窗口

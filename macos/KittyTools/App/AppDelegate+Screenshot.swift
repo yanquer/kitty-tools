@@ -35,7 +35,8 @@ extension AppDelegate {
               $0, hint: String(localized: "拖动框选要识别的文字或二维码 · Esc 取消"))
           })
       else { return nil }
-      return { [self] in await copyRecognizedText(in: region) }
+      let ticket = nextCopy()
+      return { [self] in await copyRecognizedText(in: region, ticket: ticket) }
     }
   }
 
@@ -166,7 +167,7 @@ extension AppDelegate {
       await output(
         .saveAs, capture.image, scale: capture.scale, frame: capture.frame,
         window: capture.isWindow, fallbackTicket: fallbackTicket, record: record)
-    case .recognize: await copyRecognizedText(in: capture.image)
+    case .recognize: await copyRecognizedText(in: capture.image, ticket: capture.clipboard?.ticket)
     case .inspect: showRecognition(capture.image)
     // 「把译文直接盖回截图上」关着时：工具栏的翻译交出来，走翻译浮窗（开着时在截图页里就地翻，不交回这个动作）
     case .translate: await translateInPanel(capture.image)
@@ -432,7 +433,8 @@ extension AppDelegate {
         return
       }
       if action == .recognize {
-        Task { await copyRecognizedText(in: image) }
+        let ticket = nextCopy()
+        Task { await copyRecognizedText(in: image, ticket: ticket) }
         return
       }
       let clipboard = prepareImageClipboard(for: action, image: image, scale: scale)
@@ -611,15 +613,16 @@ extension AppDelegate {
   ) -> ScreenshotOutput.PreparedCopy? {
     switch action {
     case .copy: beginShotCopy(.image(image, scale: scale))
+    case .recognize: (nextCopy(), nil)
     case .save, .saveAs: (shotClipboardSnapshot(), nil)
     default: nil
     }
   }
 
   /// 同时记本 App 的操作序号和系统剪贴板的代数，其他 App 复制也能撤销延迟写入。
-  func nextCopy() -> ScreenshotOutput.CopyToken {
+  func nextCopy(pasteboard: NSPasteboard = .general) -> ScreenshotOutput.CopyToken {
     copies += 1
-    return shotClipboardSnapshot()
+    return ScreenshotOutput.CopyToken(sequence: copies, pasteboard: pasteboard)
   }
 
   /// 保存也记住原来的剪贴板，仅在需要兜底时使用这份快照。

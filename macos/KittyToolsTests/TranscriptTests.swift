@@ -11,6 +11,255 @@ import Testing
 @testable import KittyTools
 
 struct TranscriptTests {
+  /// 仍打开的旧文字稿不能通过播放按钮或时间戳读取替换后的媒体。
+  @MainActor @Test func playbackDoesNotFollowAReplacedFile() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-playback-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "same.m4a")
+    try Data("original".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (document, _) = await center.makeDocument(media)
+    defer { center.closed(document) }
+    document.play(from: 1)
+    #expect(document.isPlaying && document.now == 1)
+    document.stopPlaying()
+    try Data("replacement".utf8).write(to: media, options: .atomic)
+    document.play(from: 2)
+    #expect(!document.isPlaying && document.now == 1)
+    document.playOrPause()
+    #expect(!document.isPlaying)
+  }
+
+  /// 真正打开命令共用的文档入口，同路径换媒体后放下旧文档和后台写入。
+  @MainActor @Test func transcriptDocumentDoesNotFollowAReusedPath() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-doc-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "same.m4a")
+    try Data("first recording".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (first, created) = await center.makeDocument(media)
+    #expect(created)
+    let text = Transcript(
+      locale: "en_US", segments: [.init(start: 0, end: 1, text: "old")],
+      duration: 1, created: .now, summary: nil)
+    first.adopt(text)
+    #expect(await center.makeDocument(media).0 === first)
+    try Data("second recording".utf8).write(to: media, options: .atomic)
+    let (second, replaced) = await center.makeDocument(media)
+    #expect(replaced && second !== first && second.transcript == nil)
+    center.closed(first)
+    #expect(center.documents[second.media] === second)
+    await center.save(first)
+    #expect(await TranscriptFiles.existing(for: media, dataDirectory: directory) == nil)
+  }
+  @MainActor @Test(arguments: [false, true])
+  func queuedTranscriptSaveSurvivesClosingUnlessMediaChanges(_ replace: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-save-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "recording.m4a")
+    try Data("original".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (document, _) = await center.makeDocument(media)
+    document.adopt(Transcript(
+      locale: "en_US", segments: [.init(start: 0, end: 1, text: "completed correction")],
+      duration: 1, created: .now, summary: nil))
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let previous = Task { for await _ in gate {} }
+    document.saving = previous
+    let saving = Task { await center.save(document) }
+    while document.saving == previous { await Task.yield() }
+    center.closed(document)
+    if replace {
+      try Data("replacement".utf8).write(to: media, options: .atomic)
+      let (new, _) = await center.makeDocument(media)
+      #expect(new !== document)
+      #expect(new.transcript == nil)
+    }
+    release.finish()
+    await saving.value
+    let saved = await TranscriptFiles.existing(for: media, dataDirectory: directory)
+    #expect(saved?.1.segments.map(\.text) == (replace ? nil : ["completed correction"]))
+    if !replace { #expect(center.documents[document.media] == nil) }
+  }
+
+  /// 旧窗口点纠错、撤回或总结时，重新读盘也只能使用自己打开的媒体版本。
+  @MainActor @Test func transcriptReloadKeepsTheOldDocumentOnMediaReplacement() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-reload-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "recording.m4a")
+    try Data("original".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (original, _) = await center.makeDocument(media)
+    let old = Transcript(
+      locale: "en_US", segments: [.init(start: 0, end: 1, text: "original transcript")],
+      duration: 1, created: .now, summary: nil)
+    original.adopt(old)
+    let sidecar = try await TranscriptFiles.write(
+      old.markdown(title: original.title, language: "English"), for: media, dataDirectory: directory)
+    original.saved = sidecar
+    original.savedModified = await TranscriptFiles.modified(sidecar)
+
+    var edited = old
+    edited.segments[0].text = "external edit"
+    try Data(edited.markdown(title: original.title, language: "English").utf8)
+      .write(to: sidecar, options: .atomic)
+    try FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: sidecar.path)
+    await center.reloadIfChanged(original)
+    #expect(original.transcript?.segments.first?.text == "external edit")
+
+    try Data("replacement".utf8).write(to: media, options: .atomic)
+    edited.segments[0].text = "replacement transcript"
+    try Data(edited.markdown(title: original.title, language: "English").utf8)
+      .write(to: sidecar, options: .atomic)
+    await center.reloadIfChanged(original)
+    #expect(original.transcript?.segments.first?.text == "external edit")
+    let (replacement, _) = await center.makeDocument(media)
+    #expect(replacement !== original)
+    #expect(await TranscriptFiles.existing(for: media, dataDirectory: directory)?.1.segments.first?.text
+      == "replacement transcript")
+  }
+
+  /// 历史和录制卡都从真实打开入口等待录制收尾，等待期间换件不能拿走原文档。
+  @MainActor @Test func delayedTranscriptOpeningDoesNotSwitchToAReplacement() async throws {
+    // 关闭插件以便覆盖打开链路，同时避免测试宿主展示窗口。
+    try #require(!Feature.transcribe.isOn)
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-open-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "recording.m4a")
+    try Data("original".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (original, _) = await center.makeDocument(media)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let pending = Task { for await _ in gate {} }
+    let revision = try #require(original.mediaRevision)
+    let opening = center.open(media, expectedRevision: revision, after: pending)
+    try Data("replacement".utf8).write(to: media, options: .atomic)
+    release.finish()
+    await opening.value
+    #expect(center.documents[original.media] === original)
+    center.closed(original)
+  }
+
+  /// 关闭窗口后的旧语言包回调不能阻塞同路径新窗口的下载或清除新任务。
+  @MainActor @Test func closingTranscriptDoesNotLeaveItsDownloadInTheWay() async throws {
+    guard #available(macOS 26, *) else { return }
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-language-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "recording.m4a")
+    try Data("recording".utf8).write(to: media)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (old, _) = await center.makeDocument(media)
+    let locale = Locale(identifier: "en_US")
+    var resumeOld: CheckedContinuation<Void, Never>?
+    let started = center.download(locale, for: old, installing: { _, progress in
+      await withCheckedContinuation { resumeOld = $0 }
+      progress(0.9)
+      throw Transcriber.Failure.cancelled
+    })
+    let oldDownload = try #require(started)
+    while resumeOld == nil { await Task.yield() }
+    center.closed(old)
+    let (new, _) = await center.makeDocument(media)
+    #expect(new !== old)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let newDownload = center.download(locale, for: new, installing: { _, _ in
+      for await _ in gate {}
+    })
+    #expect(newDownload != nil)
+    resumeOld?.resume()
+    await oldDownload.value
+    let duplicate = center.download(locale, for: new, installing: { _, _ in })
+    #expect(duplicate == nil)
+    if case .downloading(0) = new.state {} else { Issue.record("新任务仍应等待自己的回调") }
+    center.closed(new)
+    release.finish()
+    await newDownload?.value
+  }
+
+  @MainActor @Test(.serialized, arguments: [false, true])
+  func multiFileTranscriptionChecksEachSelection(_ replace: Bool) async throws {
+    let exercisesQueue = ProcessInfo.processInfo.environment["KITTY_COMPAT_EXERCISE_BATCH_QUEUE"] == "1"
+    let defaults = UserDefaults.standard
+    let arguments = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    if exercisesQueue {
+      defaults.setVolatileDomain(
+        arguments.merging([Feature.transcribe.prefsKey: true]) { _, value in value },
+        forName: UserDefaults.argumentDomain)
+    }
+    defer {
+      if exercisesQueue { defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain) }
+    }
+    if exercisesQueue { try #require(Feature.transcribe.isOn) }
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-transcript-batch-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let first = directory.appending(path: "first.m4a").standardizedFileURL
+    let second = directory.appending(path: "second.m4a").standardizedFileURL
+    try Data("first".utf8).write(to: first)
+    try Data("second".utf8).write(to: second)
+    let center = TranscribeCenter(dataDirectory: directory)
+    let (original, _) = await center.makeDocument(first)
+    let (valid, _) = await center.makeDocument(second)
+    // 不支持的语言会在模型查询后退出，入队检查不会触发语言包操作或打开窗口。
+    let unsupported = Locale(identifier: "qaa_QM")
+    original.locale = unsupported
+    valid.locale = unsupported
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let pending = Task { for await _ in gate {} }
+    let opening = try #require(center.open([first, second], after: pending))
+    if replace { try Data("replacement".utf8).write(to: first, options: .atomic) }
+    release.finish()
+    let accepted = await opening.value
+    #expect(accepted == (replace ? [second] : [first, second]))
+    if Feature.transcribe.isOn {
+      if case .loading = valid.state { Issue.record("第二个文件没有进入真实转写队列") }
+      if replace {
+        #expect(!center.queue.contains { $0 === original } && center.running !== original)
+        if case .loading = original.state {} else { Issue.record("替换件触发了原文档的转写") }
+      } else if case .loading = original.state {
+        Issue.record("第一个文件没有进入真实转写队列")
+      }
+      center.closeAll()
+    } else {
+      #expect(center.documents[first] === original)
+      center.closed(original)
+      center.closed(valid)
+    }
+  }
+
+  /// 实时字幕使用录制完成时的内容版本，通过实际存储读回。
+  @MainActor @Test(arguments: [false, true])
+  func liveTranscriptKeepsItsDeliveryVersion(_ replace: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-live-delivery-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "recording.m4a")
+    try Data("original".utf8).write(to: media)
+    let revision = try #require(await TranscriptFiles.RecordingFileIdentity.read(media)?.associationKey)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let saving = Task {
+      for await _ in gate {}
+      await LiveCaptions.write(
+        [.init(start: 0, end: 1, text: "from first recording")], to: media,
+        duration: 1, locale: Locale(identifier: "en_US"), dataDirectory: directory,
+        expectedRevision: revision)
+    }
+    if replace { try Data("replacement".utf8).write(to: media, options: .atomic) }
+    release.finish()
+    await saving.value
+    let transcript = await TranscriptFiles.existing(for: media, dataDirectory: directory)?.1
+    #expect(transcript?.plainText == (replace ? nil : "from first recording"))
+    #expect(FileManager.default.fileExists(atPath: TranscriptFiles.sidecar(for: media).path) == !replace)
+  }
+
   /// 一段带逐字时间的中文：每个字 0.25 秒
   private func chinese(_ text: String, from start: Double = 0) -> Transcript.Segment {
     let words = Array(text).enumerated().map { i, c in

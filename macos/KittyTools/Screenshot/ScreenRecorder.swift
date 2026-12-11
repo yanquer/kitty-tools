@@ -307,6 +307,8 @@ final class ScreenRecorder: NSObject {
     /// 存成了几个文件：暂停过的几段没能拼成一个时各段分开存、有打不开的段时它单独存（file 是第一个），平常是 1
     var pieces = 1
     var savedParts: [SavedPart] = []
+    /// 文件交付时捕获的版本，字幕、历史和卡片共用。
+    var deliveryIdentities: [URL: TranscriptFiles.RecordingFileIdentity] = [:]
     /// 正常落地的主文件由卡片登记，其余可播放段走分段历史登记。
     var cardFile: URL? { moved && savedParts.first?.isPlayable != false ? file : nil }
     /// 整组仍有待恢复的段时，已经落盘的文件也要独立进历史。
@@ -600,11 +602,16 @@ final class ScreenRecorder: NSObject {
       result.microphoneDenied = microphoneDenied
       result.keysDenied = keysDenied
       // 只录声音的没有画面可取：波形 poster 由 AudioRecorder 画
-      if medium == .screen, result.moved || result.gif, let file = result.file {
+      if medium == .screen, result.moved || result.gif, let file = result.file,
+        let identity = result.deliveryIdentities[file]
+      {
         let size = Self.outputSize(
           points: region.size, scale: scale, sharpness: sharpness, codec: codec)
-        result.poster = await Self.poster(
+        let poster = await Self.poster(
           of: file, pixels: CGSize(width: size.width, height: size.height))
+        if TranscriptFiles.RecordingFileIdentity.readNow(file) == identity {
+          result.poster = poster
+        }
       }
       onFinish(result)
     }
@@ -695,6 +702,9 @@ final class ScreenRecorder: NSObject {
         guard phase == .starting || phase == .resuming else { continue }
         startDeadline?.cancel()
         resumedAt = .now
+        if let part = parts.last {
+          Self.rememberRecordingIdentity(for: part, defaults: defaults, medium: medium)
+        }
         if let live, let part = parts.last {
           transcriptSpans[part] = [transcriptSpans.count]
           live.span(true)
@@ -804,6 +814,9 @@ final class ScreenRecorder: NSObject {
         if reason == nil, !finished, phase != .pausing, phase != .paused { halt(stream) }
         return Self.reason(writeFailed: text, stopping: reason)
       case .finished:
+        if let part = parts.last {
+          Self.rememberRecordingIdentity(for: part, defaults: defaults, medium: medium)
+        }
         if phase == .pausing {
           // 这一段写完了：暂停中（停到一半时叫停的，现在收尾）；暂停到一半点过继续的，接着继续
           if let reason { return reason }
@@ -1567,11 +1580,22 @@ final class ScreenRecorder: NSObject {
       for part in parts {
         let volume = Self.recordingVolume(for: part, defaults: defaults, medium: medium)
         switch await Self.recoveryAvailability(of: part, volume: volume) {
-        case .present: files.append(part)
+        case .present:
+          if let lineage = volume?["lineage"], !Self.hasWorkLineage(part, lineage: lineage) {
+            return deferFinalization(parts, reason: reason, duration: duration)
+          }
+          files.append(part)
         case .missing: continue
         case .unavailable: return deferFinalization(parts, reason: reason, duration: duration)
         }
       }
+    }
+    var revisions: [URL: String] = [:]
+    for file in files {
+      revisions[file] = TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey
+    }
+    guard revisions.count == files.count else {
+      return deferFinalization(parts, reason: reason, duration: duration)
     }
     var spans = transcriptSpans
     var transcriptStarts: [URL: [Double]] = [:]
@@ -1586,8 +1610,9 @@ final class ScreenRecorder: NSObject {
         case .playable:
           playable.append(file)
         case .damaged:
-          if Self.isEmpty(file) { await RecordingJoin.remove([file]) }
-          else { unplayable.append(file) }
+          if Self.isEmpty(file) {
+            await Self.removeVerifiedWorkFiles([file], revisions: revisions)
+          } else { unplayable.append(file) }
         case .retry:
           return deferFinalization(parts, reason: reason, duration: duration)
         }
@@ -1607,8 +1632,18 @@ final class ScreenRecorder: NSObject {
       if let (joined, starts) = await Self.joined(
         files, medium: medium, directory: directory, defaults: defaults)
       {
+        guard let identity = TranscriptFiles.RecordingFileIdentity.readNow(joined),
+          files.allSatisfy({
+            TranscriptFiles.RecordingFileIdentity.readNow($0)?.associationKey == revisions[$0]
+          })
+        else {
+          await RecordingJoin.remove([joined])
+          progress.cancel()
+          return deferFinalization(parts, reason: reason, duration: duration)
+        }
         // 拼成了：「进行中」改记它（挪到一半退出的话下次启动挪的是它），再删各段
         await Self.rememberRecordingVolume(for: joined, defaults: defaults, medium: medium)
+        Self.rememberRecordingIdentity(for: joined, defaults: defaults, medium: medium)
         defaults.set(joined.path, forKey: medium.inProgressKey)
         if unplayable.isEmpty {
           defaults.removeObject(forKey: medium.partsKey)
@@ -1620,7 +1655,8 @@ final class ScreenRecorder: NSObject {
         }
         spans[joined] = placed.map(\.index)
         transcriptStarts[joined] = placed.map(\.start)
-        await RecordingJoin.remove(files)
+        await Self.removeVerifiedWorkFiles(files, revisions: revisions)
+        revisions[joined] = identity.associationKey
         files = [joined]
       }
       progress.cancel()
@@ -1632,12 +1668,17 @@ final class ScreenRecorder: NSObject {
     if keeps, let video = files.first,
       Self.holdsForGIF(options.gif, reason: reason, files: files.count, unplayable: unplayable.count)
     {
+      guard let identity = TranscriptFiles.RecordingFileIdentity.readNow(video),
+        identity.associationKey == revisions[video]
+      else { return deferFinalization(parts, reason: reason, duration: duration) }
       let volume = Self.recordingVolume(for: video, defaults: defaults, medium: medium)
-      await Self.rememberPendingGIF(video, defaults: defaults, sourceVolume: volume)
+      await Self.rememberPendingGIF(
+        video, defaults: defaults, sourceVolume: volume, expectedRevision: identity.associationKey)
       Self.finishRecordingRecovery([], id: temp.path, defaults: defaults, medium: medium)
       var result = Result(
         file: video, moved: false, duration: duration, reason: reason, region: region)
       result.gif = true
+      result.deliveryIdentities[video] = identity
       return result
     }
     var saved: [Result.SavedPart] = []
@@ -1646,13 +1687,17 @@ final class ScreenRecorder: NSObject {
     var moved = true
     var denied = false
     var deferred: [URL] = []
+    var identities: [URL: TranscriptFiles.RecordingFileIdentity] = [:]
     for file in keeps ? files + unplayable : parts {
       let volume = Self.recordingVolume(for: file, defaults: defaults, medium: medium)
       let settled = await Self.settle(
-        file, into: directory, medium: medium, keeps: keeps, sourceVolume: volume)
-      if keeps, !settled.moved,
-        await Self.recoveryAvailability(of: settled.file ?? file, volume: volume) == .unavailable
-      {
+        file, into: directory, medium: medium, keeps: keeps, sourceVolume: volume,
+        expectedRevision: revisions[file])
+      let unavailable =
+        if keeps, !settled.moved {
+          await Self.recoveryAvailability(of: settled.file ?? file, volume: volume) == .unavailable
+        } else { false }
+      if keeps, !settled.moved, unavailable || (settled.file == nil && revisions[file] != nil) {
         let pending = settled.file ?? file
         Self.preserveRecordingVolume(volume, for: pending, defaults: defaults, medium: medium)
         deferred.append(pending)
@@ -1660,6 +1705,7 @@ final class ScreenRecorder: NSObject {
           deferredTranscripts.append(.init(url: pending, spans: indices, outputStarts: transcriptStarts[file]))
         }
       } else if let url = settled.file {
+        identities[url] = settled.identity
         let playable = !unplayable.contains(file)
         let length = playable && parts.count > 1 ? await Self.mediaDuration(url) : nil
         saved.append(.init(url: url, duration: length, isPlayable: playable, moved: settled.moved))
@@ -1677,6 +1723,7 @@ final class ScreenRecorder: NSObject {
       reason: reason, region: region)
     result.pieces = max(1, saved.count)
     result.savedParts = saved
+    result.deliveryIdentities = identities
     result.recoveryPending = !deferred.isEmpty
     if options.gif, !saved.isEmpty {
       if !unplayable.isEmpty {
@@ -1742,12 +1789,24 @@ final class ScreenRecorder: NSObject {
   /// 重名追加序号），挪不过去（如桌面的文件夹授权被拒）的留在原地（系统不清理）、改成同样的名字，AppDelegate 在访达里选中它；
   /// denied：挪不过去是因为没有写权限。挪在主线程外（第五轮体检 P2：保存目录可能在卡住的网络盘上，跨卷时 moveItem 是整份拷贝）
   static func settle(
-    _ temp: URL, into directory: URL, medium: Medium, keeps: Bool, sourceVolume: [String: String]? = nil
-  ) async -> (file: URL?, moved: Bool, denied: Bool) {
+    _ temp: URL, into directory: URL, medium: Medium, keeps: Bool,
+    sourceVolume: [String: String]? = nil, expectedRevision: String? = nil,
+    dataDirectory: URL? = nil
+  ) async -> Settled {
     guard await recoveryAvailability(of: temp, volume: sourceVolume) == .present else {
-      return (nil, false, false)
+      return (nil, false, false, nil)
     }
-    return await move(temp, into: directory, prefix: medium.fileNoun, noun: medium.noun, keeps: keeps)
+    if keeps, let dataDirectory {
+      let target = savedURL(for: temp, in: directory, medium: medium)
+      let moved = await moveRecoveredFile(
+        temp, to: target, volume: sourceVolume, audio: medium == .audio,
+        dataDirectory: dataDirectory, expectedRevision: expectedRevision)
+      guard moved.completed, let identity = moved.identity else { return (nil, false, false, nil) }
+      return (target, true, false, identity)
+    }
+    return await move(
+      temp, into: directory, prefix: medium.fileNoun, noun: medium.noun, keeps: keeps,
+      expectedRevision: expectedRevision, expectedLineage: sourceVolume?["lineage"])
   }
 
   /// 后台转换独立记账，新录制可以复用「进行中」而不覆盖上一段。
@@ -1756,20 +1815,33 @@ final class ScreenRecorder: NSObject {
 
   /// 记住原录像所在卷，挂载点临时退回系统卷时仍能判别。
   static func rememberPendingGIF(
-    _ video: URL, defaults: UserDefaults, sourceVolume: [String: String]? = nil
+    _ video: URL, defaults: UserDefaults, sourceVolume: [String: String]? = nil,
+    expectedRevision: String? = nil
   ) async {
-    let volume: [String: String]?
+    var volume: [String: String]?
     if let sourceVolume { volume = sourceVolume }
     else { volume = await recoveryVolume(for: video) }
+    let currentRevision =
+      if let expectedRevision { expectedRevision } else {
+        await TranscriptFiles.RecordingFileIdentity.read(video)?.associationKey
+      }
+    var paths = defaults.stringArray(forKey: pendingGIFKey) ?? []
+    let pending = paths.contains(video.path)
+    var known =
+      defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]] ?? [:]
+    let revision = known[video.path]?["revision"] ?? (pending ? nil : currentRevision)
+    if let revision {
+      if volume == nil { volume = [:] }
+      volume?["revision"] = revision
+    }
     if let volume {
-      var known = defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]] ?? [:]
       known[video.path] = volume
       defaults.set(known, forKey: pendingGIFVolumesKey)
     }
-    var paths = defaults.stringArray(forKey: pendingGIFKey) ?? []
-    guard !paths.contains(video.path) else { return }
-    paths.append(video.path)
-    defaults.set(paths, forKey: pendingGIFKey)
+    if !pending {
+      paths.append(video.path)
+      defaults.set(paths, forKey: pendingGIFKey)
+    }
   }
 
   /// 只取启动时的待恢复列表，免得恢复旧录制期间误拿到新开始的转换任务。
@@ -1783,6 +1855,11 @@ final class ScreenRecorder: NSObject {
   ) async -> RecoveryAvailability {
     let known = defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]]
     return await recoveryAvailability(of: file, volume: known?[file.path])
+  }
+
+  static func pendingGIFRevision(_ file: URL, defaults: UserDefaults = .standard) -> String? {
+    let known = defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]]
+    return known?[file.path]?["revision"]
   }
 
   /// 转好或另存原录像后划掉自己的恢复记录，兼容旧版单一「进行中」条目。
@@ -1801,7 +1878,11 @@ final class ScreenRecorder: NSObject {
   /// 逐一保全上次仍在转 GIF 的原录像，每处理完一条再清掉对应记录。
   static func recoverPendingGIFs(
     _ pending: [URL], into directory: URL, defaults: UserDefaults = .standard,
-    dataDirectory: URL? = nil
+    dataDirectory: URL? = nil,
+    locating: @Sendable (URL, [String: String]?) async -> RecoverySource = locateRecoverySource,
+    checking: (@Sendable (URL) async throws -> Bool)? = nil,
+    removingGIFSource: @Sendable (URL) throws -> Void = { try FileManager.default.removeItem(at: $0) },
+    registerGIF: (@MainActor @Sendable (URL, TranscriptFiles.RecordingFileIdentity) async -> Bool)? = nil
   )
     async -> [(title: String, detail: String, tone: Island.Tone)]
   {
@@ -1810,30 +1891,111 @@ final class ScreenRecorder: NSObject {
       guard (defaults.stringArray(forKey: pendingGIFKey) ?? []).contains(file.path) else { continue }
       let known = defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]]
       let volume = known?[file.path]
-      let source = await locateRecoverySource(file, volume: volume)
+      let current = volume?["path"].map { URL(filePath: $0) } ?? file
+      if let dataDirectory {
+        switch await TranscriptFiles.finishGIFPublication(
+          for: file, in: dataDirectory, locateSource: { await locating(current, volume) },
+          locating: locating, removing: removingGIFSource, register: registerGIF)
+        {
+        case .pending: continue
+        case .finished:
+          forget(file, defaults: defaults)
+          await TranscriptFiles.discardGIFPublication(for: file, in: dataDirectory)
+          continue
+        case .notPublished: break
+        }
+      }
+      let source = await locating(current, volume)
       switch source.availability {
       case .unavailable: continue
       case .missing:
         forget(file, defaults: defaults)
+        if let dataDirectory {
+          await TranscriptFiles.discardGIFPublication(for: file, in: dataDirectory)
+        }
         continue
       case .present: break
+      }
+      if source.url != current,
+        !(await relocatePendingGIF(file, from: current, to: source, defaults: defaults, dataDirectory: dataDirectory))
+      {
+        continue
+      }
+      if let dataDirectory {
+        // 已有移动票据记录的是原片身份，优先沿它续跑。
+        switch await TranscriptFiles.reconcileRecordingMove(from: source.url, in: dataDirectory) {
+        case .deferred:
+          recovered.append(recoveryDestinationNotice)
+          continue
+        case .copied(let target):
+          recovered.append(recoveredRecordingNotice(target, medium: .screen))
+          if await recoveryAvailability(of: source.url, volume: source.volume) == .missing {
+            forget(file, defaults: defaults)
+            await TranscriptFiles.discardGIFPublication(for: file, in: dataDirectory)
+          }
+          continue
+        case .new: break
+        }
+      }
+      guard let revision = volume?["revision"],
+        await TranscriptFiles.RecordingFileIdentity.read(source.url)?.associationKey == revision
+      else {
+        continue
       }
       guard let target = await recoveryDestination(directory, volumes: [volume].compactMap({ $0 })) else {
         recovered.append(recoveryDestinationNotice)
         continue
       }
-      let playability = await recoveryPlayability(of: source.url, volume: source.volume)
+      let load: (@Sendable () async throws -> Bool)?
+      if let checking { load = { try await checking(source.url) } }
+      else { load = nil }
+      let playability = await recoveryPlayability(of: source.url, volume: source.volume, load: load)
       if case .retry = playability { continue }
+      guard await TranscriptFiles.RecordingFileIdentity.read(source.url)?.associationKey == revision
+      else {
+        continue
+      }
       let playable = playability == .playable
       recovered.append(await recoverOne(
         source.url, playable: playable, into: target, medium: .screen,
-        volume: source.volume, dataDirectory: dataDirectory))
+          volume: source.volume, dataDirectory: dataDirectory, expectedRevision: revision))
       let remaining = await recoveryAvailability(of: source.url, volume: source.volume)
       if remaining == .missing || (remaining == .present && !playable) {
         forget(file, defaults: defaults)
+        if let dataDirectory {
+          await TranscriptFiles.discardGIFPublication(for: file, in: dataDirectory)
+        }
       }
     }
     return recovered
+  }
+
+  /// 保留后台任务的原编号，先迁移票据，再记最新挂载路径，确保重启后从上一次路径续跑。
+  private static func relocatePendingGIF(
+    _ job: URL, from previous: URL, to source: RecoverySource, defaults: UserDefaults,
+    dataDirectory: URL?
+  ) async -> Bool {
+    if let dataDirectory {
+      do {
+        try await TranscriptFiles.relocateRecordingRecovery(
+          from: previous, to: source.url, volume: source.volume, in: dataDirectory)
+      } catch {
+        Log.record.error("GIF 原片恢复材料迁移失败：\(error.localizedDescription, privacy: .public)")
+        return false
+      }
+    }
+    guard (defaults.stringArray(forKey: pendingGIFKey) ?? []).contains(job.path) else { return false }
+    var known = defaults.dictionary(forKey: pendingGIFVolumesKey) as? [String: [String: String]] ?? [:]
+    var location = source.volume ?? [:]
+    location["path"] = source.url.path
+    location["revision"] = known[job.path]?["revision"]
+    known[job.path] = location
+    defaults.set(known, forKey: pendingGIFVolumesKey)
+    if let dataDirectory {
+      await TranscriptFiles.discardRecordingDelivery(for: previous, in: dataDirectory)
+      await TranscriptFiles.discardRecoveryDrafts([previous], in: dataDirectory)
+    }
+    return true
   }
 
   /// 缺文件和卷暂不可访问需要不同的恢复结果。
@@ -1915,26 +2077,43 @@ final class ScreenRecorder: NSObject {
     return (moved, actual, relocated)
   }
 
+  typealias Settled = (
+    file: URL?, moved: Bool, denied: Bool, identity: TranscriptFiles.RecordingFileIdentity?
+  )
+
   @concurrent nonisolated private static func move(
-    _ temp: URL, into directory: URL, prefix: String, noun: String, keeps: Bool
-  ) async -> (file: URL?, moved: Bool, denied: Bool) {
+    _ temp: URL, into directory: URL, prefix: String, noun: String, keeps: Bool,
+    expectedRevision: String?, expectedLineage: String?
+  ) async -> Settled {
     let manager = FileManager.default
     guard keeps else {
-      try? manager.removeItem(at: temp)
-      return (nil, false, false)
+      if let expectedLineage, hasWorkLineage(temp, lineage: expectedLineage) {
+        try? manager.removeItem(at: temp)
+      }
+      return (nil, false, false, nil)
     }
-    guard manager.fileExists(atPath: temp.path) else { return (nil, false, false) }
     let target = savedURL(for: temp, in: directory, prefix: prefix)
+    guard let original = TranscriptFiles.RecordingFileIdentity.readNow(temp),
+      expectedLineage == nil || original.lineageKey == expectedLineage,
+      expectedRevision == nil || original.associationKey == expectedRevision
+    else { return (nil, false, false, nil) }
+    func delivered(_ file: URL) -> TranscriptFiles.RecordingFileIdentity? {
+      guard let identity = TranscriptFiles.RecordingFileIdentity.readNow(file) else { return nil }
+      if identity.device == original.device, !original.matches(identity) { return nil }
+      return identity
+    }
     do {
       try manager.moveItem(at: temp, to: target)
-      return (target, true, false)
+      return (target, true, false, delivered(target))
     } catch {
       Log.record.error("\(noun)挪不进快速保存目录：\(error)")
       let renamed = savedURL(for: temp, in: temp.deletingLastPathComponent(), prefix: prefix)
-      return (
-        (try? manager.moveItem(at: temp, to: renamed)) != nil ? renamed : temp, false,
-        ScreenshotOutput.isPermissionDenied(error)
-      )
+      guard expectedLineage.map({ hasWorkLineage(temp, lineage: $0) }) != false,
+        expectedRevision == nil
+          || TranscriptFiles.RecordingFileIdentity.readNow(temp)?.associationKey == expectedRevision
+      else { return (nil, false, false, nil) }
+      let retained = (try? manager.moveItem(at: temp, to: renamed)) != nil ? renamed : temp
+      return (retained, false, ScreenshotOutput.isPermissionDenied(error), delivered(retained))
     }
   }
 
@@ -2015,6 +2194,34 @@ final class ScreenRecorder: NSObject {
     preserveRecordingVolume(volume, for: file, defaults: defaults, medium: medium)
   }
 
+  /// 录制器创建文件后记录稳定节点，继续写入不会改变它。
+  static func rememberRecordingIdentity(for file: URL, defaults: UserDefaults, medium: Medium) {
+    guard let lineage = TranscriptFiles.RecordingFileIdentity.readNow(file)?.lineageKey else {
+      return
+    }
+    var known = recordingVolumes(defaults: defaults, medium: medium)
+    var volume = known[file.path] ?? [:]
+    guard volume["lineage"] == nil else { return }
+    volume["lineage"] = lineage
+    known[file.path] = volume
+    defaults.set(known, forKey: medium.inProgressKey + ".volumes")
+  }
+
+  /// 卷匹配后仍核对原文件节点。
+  nonisolated private static func hasWorkLineage(_ file: URL, lineage: String) -> Bool {
+    TranscriptFiles.RecordingFileIdentity.readNow(file)?.lineageKey == lineage
+  }
+
+  /// 重挂载时更新卷位置并保留原文件证据。
+  private static func remountedWorkVolume(
+    _ located: [String: String]?, original: [String: String]?
+  ) -> [String: String]? {
+    guard let lineage = original?["lineage"] else { return located }
+    var volume = located ?? [:]
+    volume["lineage"] = lineage
+    return volume
+  }
+
   /// 补记新路径，已有路径的原卷身份不可被临时挂载覆盖。
   static func preserveRecordingVolume(
     _ volume: [String: String]?, for file: URL, defaults: UserDefaults, medium: Medium
@@ -2037,6 +2244,11 @@ final class ScreenRecorder: NSObject {
       let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
       let located = await locating(file, volume)
       guard located.availability != .unavailable else { return nil }
+      if located.availability == .present, let lineage = volume?["lineage"],
+        !hasWorkLineage(located.url, lineage: lineage)
+      {
+        return nil
+      }
       if file != located.url, let volume, let root = volume["root"],
         directory.standardizedFileURL.pathComponents.starts(
           with: URL(filePath: root).standardizedFileURL.pathComponents)
@@ -2047,8 +2259,11 @@ final class ScreenRecorder: NSObject {
       }
       updated.append(located)
     }
-    for source in updated {
-      preserveRecordingVolume(source.volume, for: source.url, defaults: defaults, medium: medium)
+    for (old, source) in zip(files, updated) {
+      let original = recordingVolume(for: old, defaults: defaults, medium: medium)
+      preserveRecordingVolume(
+        remountedWorkVolume(source.volume, original: original), for: source.url,
+        defaults: defaults, medium: medium)
     }
     return (updated.map(\.url), workDirectory)
   }
@@ -2127,13 +2342,14 @@ final class ScreenRecorder: NSObject {
     var removed: Set<String> = []
     for path in pending {
       let file = URL(filePath: path)
-      let source = await locating(
-        file, recordingVolume(for: file, defaults: defaults, medium: medium))
+      let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
+      let source = await locating(file, volume)
       switch source.availability {
       case .unavailable: continue
       case .missing: removed.insert(path)
       case .present:
-        if await removeDiscardedFile(source.url) { removed.insert(path) }
+        guard let lineage = volume?["lineage"] else { continue }
+        if await removeDiscardedFile(source.url, lineage: lineage) { removed.insert(path) }
       }
     }
     let remaining = (defaults.stringArray(forKey: key) ?? []).filter { !removed.contains($0) }
@@ -2142,7 +2358,10 @@ final class ScreenRecorder: NSObject {
   }
 
   /// 对已核对原卷的工作文件执行删除，记录具体失败以便挂载后重试。
-  @concurrent nonisolated private static func removeDiscardedFile(_ file: URL) async -> Bool {
+  @concurrent nonisolated private static func removeDiscardedFile(_ file: URL, lineage: String)
+    async -> Bool
+  {
+    guard hasWorkLineage(file, lineage: lineage) else { return false }
     do {
       try FileManager.default.removeItem(at: file)
       return true
@@ -2186,13 +2405,14 @@ final class ScreenRecorder: NSObject {
   /// 只处理启动前已有的录制。离线时整组保留，避免分段只拼上能访问的部分。
   static func recoverRecordings(
     _ ids: [String], into directory: URL, defaults: UserDefaults = .standard, medium: Medium,
-    checking: (@Sendable (URL) async throws -> Bool)? = nil, dataDirectory: URL? = nil
+    checking: (@Sendable (URL) async throws -> Bool)? = nil, dataDirectory: URL? = nil,
+    locating: @Sendable (URL, [String: String]?) async -> RecoverySource = locateRecoverySource
   ) async -> [RecoveryNotice] {
     var notices: [RecoveryNotice] = []
     for id in ids {
       notices += await recoverRecording(
         id, into: directory, defaults: defaults, medium: medium, checking: checking,
-        dataDirectory: dataDirectory)
+        dataDirectory: dataDirectory, locating: locating)
     }
     return notices
   }
@@ -2230,7 +2450,8 @@ final class ScreenRecorder: NSObject {
   /// 拼接成功后先记成品再丢旧段，逐段保存完成后再移出队列。
   private static func recoverRecording(
     _ id: String, into directory: URL, defaults: UserDefaults, medium: Medium,
-    checking: (@Sendable (URL) async throws -> Bool)?, dataDirectory: URL?
+    checking: (@Sendable (URL) async throws -> Bool)?, dataDirectory: URL?,
+    locating: @Sendable (URL, [String: String]?) async -> RecoverySource
   ) async -> [RecoveryNotice] {
     guard let paths = recordingRecoveryQueue(defaults: defaults, medium: medium)[id] else { return [] }
     let volumes = paths.compactMap {
@@ -2241,22 +2462,22 @@ final class ScreenRecorder: NSObject {
     for path in paths {
       let file = URL(filePath: path)
       let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
-      let source = await locateRecoverySource(file, volume: volume)
+      let source = await locating(file, volume)
       switch source.availability {
       case .present:
         if source.url != file {
           if let dataDirectory {
             do {
-              try await TranscriptFiles.mergeRecoveryDrafts(
-                [file], starts: [0], to: source.url, in: dataDirectory)
-              try await TranscriptFiles.relocateRecordingDelivery(
+              try await TranscriptFiles.relocateRecordingRecovery(
                 from: file, to: source.url, volume: source.volume, in: dataDirectory)
             } catch {
               Log.record.error("重挂载后文字稿路径迁移失败：\(error.localizedDescription, privacy: .public)")
               return []
             }
           }
-          preserveRecordingVolume(source.volume, for: source.url, defaults: defaults, medium: medium)
+          preserveRecordingVolume(
+            remountedWorkVolume(source.volume, original: volume), for: source.url,
+            defaults: defaults, medium: medium)
           reattached.append(file)
         }
         found.append(source.url)
@@ -2268,9 +2489,6 @@ final class ScreenRecorder: NSObject {
       storeRecordingRecovery([], id: id, defaults: defaults, medium: medium)
       return []
     }
-    guard let directory = await recoveryDestination(directory, volumes: volumes) else {
-      return [recoveryDestinationNotice]
-    }
     if !reattached.isEmpty {
       storeRecordingRecovery(found, id: id, defaults: defaults, medium: medium)
       if let dataDirectory {
@@ -2281,23 +2499,45 @@ final class ScreenRecorder: NSObject {
       }
     }
     var saved: [RecoveryNotice] = []
-    var awaitingDeletion: [URL] = []
+    var awaitingDelivery: [URL] = []
     if let dataDirectory {
       var remaining: [URL] = []
       for file in found {
-        guard
-          let target = await TranscriptFiles.finishInterruptedRecordingMove(
-            from: file, in: dataDirectory)
-        else { remaining.append(file); continue }
-        let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
-        if await recoveryAvailability(of: file, volume: volume) == .missing {
-          saved.append(recoveredRecordingNotice(target, medium: medium))
-        } else {
-          awaitingDeletion.append(file)
+        switch await TranscriptFiles.reconcileRecordingMove(from: file, in: dataDirectory) {
+        case .new: remaining.append(file)
+        case .deferred: awaitingDelivery.append(file)
+        case .copied(let target):
+          let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
+          if await recoveryAvailability(of: file, volume: volume) == .missing {
+            saved.append(recoveredRecordingNotice(target, medium: medium))
+          } else {
+            awaitingDelivery.append(file)
+          }
         }
       }
       found = remaining
-      storeRecordingRecovery(found + awaitingDeletion, id: id, defaults: defaults, medium: medium)
+      storeRecordingRecovery(found + awaitingDelivery, id: id, defaults: defaults, medium: medium)
+    }
+    // 没有移动票据时只处理能确认原节点的工作文件，旧路径记录留待人工核对。
+    var revisions: [URL: String] = [:]
+    found.removeAll { file in
+      let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
+      guard let lineage = volume?["lineage"],
+        let identity = TranscriptFiles.RecordingFileIdentity.readNow(file),
+        identity.lineageKey == lineage
+      else {
+        awaitingDelivery.append(file)
+        return true
+      }
+      revisions[file] = identity.associationKey
+      return false
+    }
+    // 已有票据使用记录的目的地。只有还没开始移动的分段才需要当前快速保存目录。
+    guard !found.isEmpty else {
+      return awaitingDelivery.isEmpty ? saved : saved + [recoveryDestinationNotice]
+    }
+    guard let directory = await recoveryDestination(directory, volumes: volumes) else {
+      return saved + [recoveryDestinationNotice]
     }
     var playable: [URL] = []
     var broken: [URL] = []
@@ -2306,10 +2546,15 @@ final class ScreenRecorder: NSObject {
       if let checking { load = { try await checking(file) } }
       else { load = nil }
       let volume = recordingVolume(for: file, defaults: defaults, medium: medium)
-      switch await recoveryPlayability(of: file, volume: volume, load: load) {
+      let playability = await recoveryPlayability(of: file, volume: volume, load: load)
+      guard TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey == revisions[file]
+      else {
+        return saved
+      }
+      switch playability {
       case .playable: playable.append(file)
       case .damaged: broken.append(file)
-      case .retry: return []
+      case .retry: return saved
       }
     }
     let joinsAudio = medium == .audio && playable.first?.pathExtension == "mp4"
@@ -2322,7 +2567,7 @@ final class ScreenRecorder: NSObject {
         } catch {
           Log.record.error("录制恢复字幕合并失败：\(error.localizedDescription, privacy: .public)")
           await RecordingJoin.remove([joined])
-          return []
+          return saved
         }
       }
       if var joinedVolume = await recoveryVolume(for: joined) {
@@ -2331,23 +2576,36 @@ final class ScreenRecorder: NSObject {
         joinedVolume["originalRoot"] = inherited?["originalRoot"]
         preserveRecordingVolume(joinedVolume, for: joined, defaults: defaults, medium: medium)
       }
+      rememberRecordingIdentity(for: joined, defaults: defaults, medium: medium)
+      guard let expected = TranscriptFiles.RecordingFileIdentity.readNow(joined)?.associationKey,
+        playable.allSatisfy({
+          TranscriptFiles.RecordingFileIdentity.readNow($0)?.associationKey == revisions[$0]
+        })
+      else {
+        await RecordingJoin.remove([joined])
+        if let dataDirectory {
+          await TranscriptFiles.discardRecoveryDrafts([joined], in: dataDirectory)
+        }
+        return saved
+      }
+      revisions[joined] = expected
       storeRecordingRecovery(
-        [joined] + broken + awaitingDeletion, id: id, defaults: defaults, medium: medium)
-      await RecordingJoin.remove(playable)
+        [joined] + broken + awaitingDelivery, id: id, defaults: defaults, medium: medium)
+      await removeVerifiedWorkFiles(playable, revisions: revisions)
       if let dataDirectory { await TranscriptFiles.discardRecoveryDrafts(playable, in: dataDirectory) }
       playable = [joined]
     }
     var remaining = playable + broken
-    storeRecordingRecovery(remaining + awaitingDeletion, id: id, defaults: defaults, medium: medium)
+    storeRecordingRecovery(remaining + awaitingDelivery, id: id, defaults: defaults, medium: medium)
     let expectedSeparate = playable.count > 1
-    var warnings: [RecoveryNotice] = []
+    var warnings: [RecoveryNotice] = awaitingDelivery.isEmpty ? [] : [recoveryDestinationNotice]
     for part in remaining {
       let volume = recordingVolume(for: part, defaults: defaults, medium: medium)
       guard await recoveryAvailability(of: part, volume: volume) == .present else { continue }
       let canPlay = !broken.contains(part)
       let notice = await recoverOne(
         part, playable: canPlay, into: directory, medium: medium,
-        volume: volume, dataDirectory: dataDirectory)
+        volume: volume, dataDirectory: dataDirectory, expectedRevision: revisions[part])
       let availability = await recoveryAvailability(of: part, volume: volume)
       if availability == .missing {
         saved.append(notice)
@@ -2357,7 +2615,7 @@ final class ScreenRecorder: NSObject {
       if availability == .missing || (!canPlay && availability == .present) {
         remaining.removeAll { $0 == part }
         storeRecordingRecovery(
-          remaining + awaitingDeletion, id: id, defaults: defaults, medium: medium)
+          remaining + awaitingDelivery, id: id, defaults: defaults, medium: medium)
       }
     }
     guard expectedSeparate, saved.count > 1 else { return saved + warnings }
@@ -2367,6 +2625,18 @@ final class ScreenRecorder: NSObject {
         : String(localized: "上次录音没有正常结束，分成了 \(saved.count) 段保存"),
       saved.map(\.detail).joined(separator: " · "), .warning
     )] + warnings
+  }
+
+  /// 拼接只移除参与本次输出且身份仍相同的输入分段。
+  @concurrent nonisolated private static func removeVerifiedWorkFiles(
+    _ parts: [URL], revisions: [URL: String]
+  ) async {
+    for file in parts {
+      guard let revision = revisions[file],
+        TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey == revision
+      else { continue }
+      try? FileManager.default.removeItem(at: file)
+    }
   }
 
   nonisolated enum RecoveryPlayability: Sendable, Equatable { case playable, damaged, retry }
@@ -2392,22 +2662,16 @@ final class ScreenRecorder: NSObject {
   /// 恢复一个文件（recover）：能播就挪进快速保存目录（只录声音的 mp4 先导出成 m4a），挪不了 / 打不开留在原地、说路径和大小
   private static func recoverOne(
     _ found: URL, playable: Bool, into directory: URL, medium: Medium,
-    volume: [String: String]?, dataDirectory: URL?
+    volume: [String: String]?, dataDirectory: URL?, expectedRevision: String? = nil
   ) async -> (title: String, detail: String, tone: Island.Tone) {
     let manager = FileManager.default
     let file = found
     if playable {
-      let previous =
-        if let dataDirectory {
-          await TranscriptFiles.finishInterruptedRecordingMove(from: file, in: dataDirectory)
-        } else { nil as URL? }
-      let target = previous ?? savedURL(for: file, in: directory, medium: medium)
-      let moved =
-        if previous != nil { true } else {
-          await moveRecoveredFile(
-            file, to: target, volume: volume, audio: medium == .audio, dataDirectory: dataDirectory)
-        }
-      if moved {
+      let target = savedURL(for: file, in: directory, medium: medium)
+      let moved = await moveRecoveredFile(
+        file, to: target, volume: volume, audio: medium == .audio, dataDirectory: dataDirectory,
+        expectedRevision: expectedRevision)
+      if moved.completed {
         return recoveredRecordingNotice(target, medium: medium)
       }
     }
@@ -2443,15 +2707,21 @@ final class ScreenRecorder: NSObject {
 
   /// 先记录交付目标再移动。已移动的文件可单独重试字幕和历史登记。
   @concurrent nonisolated private static func moveRecoveredFile(
-    _ source: URL, to target: URL, volume: [String: String]?, audio: Bool, dataDirectory: URL?
-  ) async -> Bool {
-    guard await recoveryAvailability(of: source, volume: volume) == .present else { return false }
+    _ source: URL, to target: URL, volume: [String: String]?, audio: Bool, dataDirectory: URL?,
+    expectedRevision: String?
+  ) async -> (completed: Bool, identity: TranscriptFiles.RecordingFileIdentity?) {
+    guard await recoveryAvailability(of: source, volume: volume) == .present else {
+      return (false, nil)
+    }
     var delivery = TranscriptFiles.RecordingDelivery(
       source: source, destination: target, volume: volume, audio: audio)
     let manager = FileManager.default
+    let finishedIdentity: TranscriptFiles.RecordingFileIdentity?
     do {
       if let dataDirectory {
-        guard let identity = await TranscriptFiles.RecordingFileIdentity.read(source) else {
+        guard let identity = await TranscriptFiles.RecordingFileIdentity.read(source),
+          expectedRevision == nil || identity.associationKey == expectedRevision
+        else {
           throw CocoaError(.fileReadUnknown)
         }
         delivery.identity = identity
@@ -2466,15 +2736,35 @@ final class ScreenRecorder: NSObject {
         }
         try await TranscriptFiles.saveRecordingDelivery(delivery, in: dataDirectory)
       }
+      guard let current = TranscriptFiles.RecordingFileIdentity.readNow(source),
+        delivery.identity == nil || delivery.identity == current,
+        expectedRevision == nil || expectedRevision == current.associationKey
+      else { throw CocoaError(.fileReadUnknown) }
       try manager.moveItem(at: source, to: target)
+      if let targetIdentity = TranscriptFiles.RecordingFileIdentity.readNow(target) {
+        if current.matches(targetIdentity) {
+          finishedIdentity = targetIdentity
+        } else if let digest = delivery.digest, current.size == targetIdentity.size,
+          await FileHash.digest(of: target, kind: .sha256) == digest,
+          TranscriptFiles.RecordingFileIdentity.readNow(target) == targetIdentity
+        {
+          finishedIdentity = targetIdentity
+        } else {
+          finishedIdentity = nil
+        }
+      } else {
+        finishedIdentity = nil
+      }
     } catch {
       if let dataDirectory, await recoveryAvailability(of: source, volume: volume) == .present,
+        delivery.identity == nil
+          || delivery.identity == TranscriptFiles.RecordingFileIdentity.readNow(source),
         await recoveryAvailability(of: target, volume: delivery.destinationVolume) == .missing
       {
         await TranscriptFiles.discardRecordingDelivery(for: source, in: dataDirectory)
       }
       Log.record.error("恢复录制移动失败：\(error.localizedDescription, privacy: .public)")
-      return false
+      return (false, nil)
     }
     if let dataDirectory {
       delivery.moved = true
@@ -2483,7 +2773,7 @@ final class ScreenRecorder: NSObject {
         Log.record.error("录制恢复交接确认暂存失败：\(error.localizedDescription, privacy: .public)")
       }
     }
-    return true
+    return (true, finishedIdentity)
   }
 
   /// 只录声音的 mp4（1 fps 的小方块视频轨 + 一条 AAC 音轨，录音第 6 批；暂停过的是几段，issue #48）→ 第一段旁边同名的 .m4a：

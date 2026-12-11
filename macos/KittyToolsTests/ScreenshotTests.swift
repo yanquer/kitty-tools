@@ -15,6 +15,32 @@ import UniformTypeIdentifiers
 @testable import KittyTools
 
 struct ScreenshotTests {
+  /// 实际识字出图入口等候识别时发生另一来源写入，或在原代数下正常复制。
+  @MainActor @Test(arguments: [false, true])
+  func delayedOCRPreservesANewerClipboard(externalWrite: Bool) async throws {
+    let board = NSPasteboard(name: .init("kitty-ocr-delivery-\(UUID())"))
+    defer { board.releaseGlobally() }
+    _ = Paster.write(string: "before", to: board)
+    let context = try #require(
+      CGContext(
+        data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let image = try #require(context.makeImage())
+    let app = AppDelegate()
+    await app.copyRecognizedText(in: image, pasteboard: board) { input, _, _ in
+      #expect(input === image)
+      await Task.yield()
+      if externalWrite {
+        board.clearContents()
+        board.setString("from another app", forType: .string)
+      }
+      return .text("recognized text")
+    }
+    #expect(
+      board.string(forType: .string) == (externalWrite ? "from another app" : "recognized text"))
+  }
+
   private func pixels(_ rect: CGRect, view: CGSize, image: CGSize) -> CGRect {
     RegionSelector.pixelRect(rect, viewSize: view, imageSize: image)
   }

@@ -95,9 +95,15 @@ enum Paster {
 
   /// record：这段文字是本 App 生成的新内容（watcher 会跳过自家写入，所以自己记）。
   /// 从历史里取出的条目、划词还原、剪贴板面板开着时的色值块传 false（面板开着时记新条目会把选中跳走）
-  static func write(string: String, record: Bool = false) {
-    write([.string: Data(string.utf8)])
-    if record { recordText?(string) }
+  @discardableResult
+  static func write(string: String, record: Bool = false, to pasteboard: NSPasteboard = .general)
+    -> Bool
+  {
+    let item = NSPasteboardItem()
+    item.setString(string, forType: .string)
+    let written = write([item], to: pasteboard)
+    if written, record, pasteboard.name == .general { recordText?(string) }
+    return written
   }
 
   /// 片段 {cursor} 最多往回挪这么多个字，再多就不挪（逐个发 ← 太久，用户也看得到光标在跑）

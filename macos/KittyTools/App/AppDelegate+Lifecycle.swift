@@ -157,8 +157,8 @@ extension AppDelegate {
     }
     // 录屏 / 录音卡的「拷贝」：拷的是文件，同截图的图片自己记进剪贴板历史（C8-a：点了才进；暂停记录、剪贴板关着时不记）
     // 转出来的 GIF、压缩版也进历史；右键「在历史里看」打开历史窗口（2026-10-26 拍板 B1、D1）
-    shelf.remember = { [unowned self] file, poster, kind in
-      Task { await shotHistory.record(file: file, poster: poster, kind: kind) }
+    shelf.remember = { [unowned self] file, poster, kind, identity in
+      Task { await shotHistory.record(file: file, poster: poster, kind: kind, expected: identity) }
     }
     shelf.openHistory = { [unowned self] in showShotHistory() }
     shelf.historyIsOn = { [unowned self] in shotHistory.isOn }
@@ -273,7 +273,6 @@ extension AppDelegate {
       let previous = recovery
       recovery = Task { [weak self] in
         await previous?.value
-        await VideoExport.removePartials(oldPartials)
         guard let self else { return }
         let directory = ScreenshotOutput.recoveryDirectory()
         for medium in media {
@@ -290,13 +289,20 @@ extension AppDelegate {
           }
         }
         for found in await ScreenRecorder.recoverPendingGIFs(
-          pendingGIFs.sorted { $0.path < $1.path }, into: directory, dataDirectory: dataDirectory)
+          pendingGIFs.sorted { $0.path < $1.path }, into: directory, dataDirectory: dataDirectory,
+          registerGIF: { [weak self] file, expected in
+            guard let self else { return false }
+            return await registerRecoveredGIF(file, expected: expected)
+          })
         {
           island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
         }
         pendingGIFs.formIntersection(ScreenRecorder.pendingGIFSources())
-        await TranscriptFiles.finishRecordingDeliveries(in: dataDirectory) { [weak self] url, audio in
-          await self?.registerRecoveredRecording(url, audio: audio) ?? false
+        let protected = await TranscriptFiles.pendingGIFStaging(
+          Array(pendingGIFs), in: dataDirectory)
+        await VideoExport.removePartials(oldPartials.filter { !protected.contains($0) })
+        await TranscriptFiles.finishRecordingDeliveries(in: dataDirectory) { [weak self] url, audio, identity in
+          await self?.registerRecoveredRecording(url, audio: audio, expected: identity) ?? false
         }
       }
     }

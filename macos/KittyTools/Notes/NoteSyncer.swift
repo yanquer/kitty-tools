@@ -1150,9 +1150,15 @@ import Observation
         && ($0.syncKind != .secrets
           || (secretAccess != nil && syncs(SyncRecords.Kind.services.rawValue)))
     }
+    let epoch: Int
+    do {
+      epoch = try store.meta(Self.epochKey).flatMap { Int($0) } ?? 0
+    } catch {
+      return halt(.failed(error.localizedDescription))
+    }
     var snapshot = await NoteSyncDisk.read(
       folder: folder, cache: cache, kinds: sources.map(\.syncKind), device: store.deviceID,
-      secretAccess: secretAccess, waitsForDeviceInfo: iCloudEnabled)
+      secretAccess: secretAccess, waitsForDeviceInfo: iCloudEnabled, localEpoch: epoch)
     // 读的时候被关了、换了文件夹：这一轮作废
     guard self.folder == folder, self.library == library, cloudRound == cloudGeneration else {
       return
@@ -1194,18 +1200,14 @@ import Observation
     if let error = snapshot.secretProblem {
       secretSync?.report(error, stage: "read", library: library)
     }
-    let epoch: Int
-    do {
-      epoch = try store.meta(Self.epochKey).flatMap { Int($0) } ?? 0
-    } catch {
-      return halt(.failed(error.localizedDescription))
-    }
     peers = snapshot.peers.filter { $0.id != store.deviceID }.sorted {
       ($0.name ?? $0.id).localizedStandardCompare($1.name ?? $1.id) == .orderedAscending
     }
 
     var plan = NoteSyncFolder.Publish()
     var device = store.deviceID
+    // 切换到曾用过的库时使用新设备路径，避免对端用同一路径残留的旧 device.json 读取新文件。
+    let replacesPublishedDevice = trial != nil && snapshot.folder.devices[device]?.name != nil
     var localNotes = store.notes
     var projected: (notes: [Note], erased: [String: NoteSync.Tombstone])?
     let localImages = notesOn ? store.images?.fileNames() ?? [] : []
@@ -1229,7 +1231,7 @@ import Observation
       if rolledBack, let own {
         regressed.formUnion(store.notes.filter { own.notes[$0.id] != $0 }.map(\.id))
       }
-      if !regressed.isEmpty || rolledBack {
+      if !regressed.isEmpty || rolledBack || replacesPublishedDevice {
         let newDevice = UUID().uuidString
         if trial != nil {
           let originalDevice = device
@@ -1296,6 +1298,16 @@ import Observation
       }
     }
 
+    if !notesOn, replacesPublishedDevice {
+      let original = device
+      device = UUID().uuidString
+      deviceChange = ["oldDevice": original, "newDevice": device, "noteIDs": ""]
+      validateAfterWrite.append {
+        self.store.deviceID == original
+          ? nil : .failed(String(localized: "本机同步数据已变化，请重新切换"))
+      }
+    }
+
     // 别的几类：一类一类合，落进各自的库（账本同一个事务），要写的文件交给 write；哪一类停了只跳过它
     var kindFiles: [SyncRecords.Kind: Data] = [:]
     var waiting: [String: Int] = [:]
@@ -1329,7 +1341,10 @@ import Observation
     // 退回去了；没写成的话文件夹里的小，不会认错。这一轮没合便签：照文件夹里已经写着的写（不往小里写——库被退回去了的话，
     // 等便签再勾上时还认得出来）
     var next = notesOn ? epoch : max(epoch, snapshot.folder.devices[store.deviceID]?.epoch ?? 0)
+    let activePublication = snapshot.folder.devices[device]?.publication != nil
     let advancesEpoch = plan.touchesNotes || trial != nil
+      || (activePublication
+        && (!kindFiles.isEmpty || !plan.uploads.isEmpty || !plan.imageDeletes.isEmpty))
     if advancesEpoch {
       // 切换库即使只带类别，也用新轮次区分云盘晚到的旧设备记录。
       guard next < Int.max else {
@@ -1401,9 +1416,12 @@ import Observation
         if let problem = apply() { return halt(problem) }
       }
     } else {
+      let updatesPublication = account == nil && activePublication
+        && (advancesEpoch || next > (snapshot.folder.devices[device]?.epoch ?? 0))
       written = await NoteSyncDisk.write(
         plan, folder: folder, device: device, name: name, epoch: next,
-        images: store.images?.directory, kinds: kindFiles, secretAccess: secretAccess)
+        images: store.images?.directory, kinds: kindFiles, secretAccess: secretAccess,
+        publication: updatesPublication ? UUID() : nil)
     }
     // 拿下来的图已经在本机的图片目录里了（别处出了错、换了文件夹也一样）：按「没图」建的墙卡片、编辑器里的占位框换上它们
     store.imagesArrived(Set(written.downloaded.map(\.id)))

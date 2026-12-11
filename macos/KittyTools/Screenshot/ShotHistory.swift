@@ -82,6 +82,10 @@ import UniformTypeIdentifiers
     var savedPath: String?
     /// 录制的那个文件
     var filePath: String?
+    /// 录制媒体身份。旧库没有这一列时继续读取，不能据此确认已完成恢复交付。
+    var mediaKey: String?
+    /// 同一个文件经合法原地编辑时仍可从历史打开。
+    var mediaLineage: String?
     /// 当初画的标注（拍板 A1：回头接着改用的）
     var annotations: [Annotation] = []
     /// 钉过的时间（拍板 B2：历史里能再钉出来）
@@ -146,6 +150,14 @@ import UniformTypeIdentifiers
       try db.execute("ALTER TABLE shots ADD COLUMN window INTEGER")
     }
     if !columns.contains("window_pose") { try db.execute("ALTER TABLE shots ADD COLUMN window_pose TEXT") }
+    if !columns.contains("media_key") {
+      try db.execute("ALTER TABLE shots ADD COLUMN media_key TEXT")
+    }
+    if !columns.contains("media_lineage") {
+      try db.execute("ALTER TABLE shots ADD COLUMN media_lineage TEXT")
+    }
+    try db.execute(
+      "CREATE INDEX IF NOT EXISTS shots_media_key ON shots(media_key, kind) WHERE media_key IS NOT NULL")
     try db.execute("CREATE INDEX IF NOT EXISTS shots_created_at ON shots(created_at DESC)")
     try db.execute("CREATE TABLE IF NOT EXISTS shot_edit_commits (token TEXT PRIMARY KEY)")
     try db.execute("CREATE TABLE IF NOT EXISTS shot_file_deletions (id TEXT PRIMARY KEY)")
@@ -184,13 +196,12 @@ import UniformTypeIdentifiers
       let bytes = await write(
         stored, png: stored === image ? png : nil, thumbnailOf: shown, scale: scale, id: id)
     else { return nil }
-    add(
+    return add(
       Item(
         id: id, kind: kind, createdAt: .now,
         pixelSize: CGSize(width: image.width, height: image.height), scale: scale, source: source,
         savedPath: saved?.path, filePath: nil, annotations: kept,
         pinnedAt: pinned ? .now : nil, frame: frame, bytes: bytes, isWindow: window))
-    return id
   }
 
   /// 马赛克打进原图（第四轮体检 E6）：返回要存的原图（原图 + 马赛克）和去掉马赛克的标注；没有马赛克原样返回。
@@ -210,17 +221,100 @@ import UniformTypeIdentifiers
 
   /// 录屏 / 录音 / GIF：文件归快速保存的文件夹管，这里只记路径和一张封面（拍板 B1）
   @discardableResult func record(
-    file: URL, poster: CGImage?, kind: Kind, scale: CGFloat = 2, source: String? = nil
+    file: URL, poster: CGImage?, kind: Kind, scale: CGFloat = 2, source: String? = nil,
+    expected: TranscriptFiles.RecordingFileIdentity? = nil
   ) async -> UUID? {
     guard isOn else { return nil }
+    let identity = await TranscriptFiles.RecordingFileIdentity.read(file)
+    guard expected == nil || identity == expected else { return nil }
+    return await recordMedia(
+      file, poster: poster, kind: kind, scale: scale, source: source,
+      identity: identity, recovering: expected != nil)
+  }
+
+  /// 只有可靠的媒体身份和 SQLite 成功写入才能确认恢复交接。
+  func registerRecoveredRecording(
+    _ file: URL, audio: Bool, expected: TranscriptFiles.RecordingFileIdentity
+  ) async -> Bool {
+    guard isOn else { return true }
+    guard await TranscriptFiles.RecordingFileIdentity.read(file) == expected else {
+      return false
+    }
+    let poster =
+      audio
+      ? nil
+      : await ScreenRecorder.poster(of: file, pixels: CGSize(width: 480, height: 480))
+    guard isOn else { return true }
+    return await recordMedia(
+      file, poster: poster, kind: audio ? .audio : .video, scale: 2, source: nil,
+      identity: expected, recovering: true) != nil
+  }
+
+  /// 录成 GIF 的正常落地和重启恢复都使用同一条历史登记。
+  func registerDeliveredGIF(
+    _ file: URL, expected: TranscriptFiles.RecordingFileIdentity, poster: CGImage? = nil,
+    source: String? = nil
+  ) async -> UUID? {
+    guard isOn, await TranscriptFiles.RecordingFileIdentity.read(file) == expected else {
+      return nil
+    }
+    let thumbnail: CGImage?
+    if let poster { thumbnail = poster } else { thumbnail = await Self.decode(file) }
+    return await recordMedia(
+      file, poster: thumbnail, kind: .gif, scale: 2, source: source,
+      identity: expected, recovering: true)
+  }
+
+  /// 封面准备完成后串行核对已持久化的身份，避免重试或同一文件重挂载时重复入库。
+  private func recordMedia(
+    _ file: URL, poster: CGImage?, kind: Kind, scale: CGFloat, source: String?,
+    identity: TranscriptFiles.RecordingFileIdentity?,
+    recovering: Bool = false
+  ) async -> UUID? {
     let id = UUID()
     let bytes = poster == nil ? 0 : await write(poster!, thumbnailOf: poster!, scale: 1, id: id)
-    add(
+    let key = identity?.associationKey
+    if let key, TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey != key {
+      await discardFiles(for: id)
+      return nil
+    }
+    if recovering, let key {
+      do {
+        if let known = try existingMedia(key: key, kind: kind, at: file) {
+          await discardFiles(for: id)
+          return known
+        }
+      } catch {
+        Log.storage.error("录制历史读取或更新失败：\(error)")
+        await discardFiles(for: id)
+        return nil
+      }
+    }
+    return add(
       Item(
         id: id, kind: kind, createdAt: .now,
         pixelSize: poster.map { CGSize(width: $0.width, height: $0.height) } ?? .zero, scale: scale,
-        source: source, savedPath: file.path, filePath: file.path, bytes: bytes ?? 0))
-    return id
+        source: source, savedPath: file.path, filePath: file.path, mediaKey: key,
+        mediaLineage: identity?.lineageKey, bytes: bytes ?? 0)
+    )
+  }
+
+  /// 同一媒体换挂载路径时，先更新 SQLite，再更新内存中的历史条目。
+  private func existingMedia(key: String, kind: Kind, at file: URL) throws -> UUID? {
+    let rows = try db.query(
+      "SELECT id, file_path FROM shots WHERE media_key = ? AND kind = ? LIMIT 1",
+      [key, kind.rawValue], row: { ($0.text(0).flatMap(UUID.init(uuidString:)), $0.text(1)) })
+    guard let row = rows.first, let known = row.0 else { return nil }
+    if row.1 != file.path {
+      try db.execute(
+        "UPDATE shots SET file_path = ?, saved_path = ? WHERE id = ?",
+        [file.path, file.path, known.uuidString])
+      if let index = positions[known] {
+        items[index].filePath = file.path
+        items[index].savedPath = file.path
+      }
+    }
+    return known
   }
 
   /// 先准备原图和缩略图，再一起发布。只有坐标未变的打码立即登记遮挡，写图失败仍然保住遮挡。
@@ -652,8 +746,10 @@ import UniformTypeIdentifiers
   /// 截图给已经做好的那份，还没做好（刚改完标注、还在做）是 nil
   func dragFileNow(for item: Item) -> URL? {
     guard !unrestoredEdits.contains(item.id) else { return nil }
+    // 拖放承诺和多选复制可能在旧记录被同路径的新媒体认领后才兑现。
+    let item = self.item(item.id) ?? item
     if let path = item.filePath {
-      guard FileManager.default.fileExists(atPath: path) else { return nil }
+      guard Self.fileExists(item) else { return nil }
       let file = URL(filePath: path)
       return Self.clone(file, to: Self.freshFolder().appending(path: file.lastPathComponent))
         ?? file
@@ -916,6 +1012,13 @@ import UniformTypeIdentifiers
   /// 这一条存过 / 录下来的那个文件还在不在（拍板 D2：不在了那一条照常能看能改）
   static func fileExists(_ item: Item) -> Bool {
     guard let path = item.filePath ?? item.savedPath else { return false }
+    if let key = item.mediaKey {
+      guard key != unverifiedMedia, let identity = TranscriptFiles.RecordingFileIdentity.readNow(
+        URL(filePath: path))
+      else { return false }
+      return identity.associationKey == key
+        || (item.mediaLineage.map { identity.lineageKey == $0 } ?? false)
+    }
     return FileManager.default.fileExists(atPath: path)
   }
 
@@ -935,15 +1038,16 @@ import UniformTypeIdentifiers
     guard items.count > 1 else {
       return items.first.map { reveal($0, notice: notice) } ?? ()
     }
-    let urls =
-      items
-      .compactMap { $0.filePath ?? $0.savedPath }
-      .filter { FileManager.default.fileExists(atPath: $0) }
-      .map { URL(filePath: $0) }
+    let urls = revealedFiles(items)
     guard !urls.isEmpty else {
       return notice(String(localized: "这几条都还没存成文件，先存储一下"), false)
     }
     NSWorkspace.shared.activateFileViewerSelecting(urls)
+  }
+
+  /// 多选和单选定位使用相同的媒体身份检查。
+  static func revealedFiles(_ items: [Item]) -> [URL] {
+    items.filter(fileExists).compactMap { ($0.filePath ?? $0.savedPath).map { URL(filePath: $0) } }
   }
 
   /// 用默认 App 打开（录制的那几条）
@@ -1096,29 +1200,62 @@ import UniformTypeIdentifiers
 
   // MARK: 库
 
-  private func add(_ item: Item) {
-    items.insert(item, at: 0)
-    try? db.execute(
-      """
+  /// SQLite 确认成功后才在历史里显示，调用方可据此决定是否清理恢复票据。
+  private func add(_ item: Item) -> UUID? {
+    let retired =
+      item.mediaKey == nil
+      ? []
+      : items.filter {
+        $0.mediaKey == nil && $0.filePath == item.filePath
+      }.map(\.id)
+    do {
+      try db.transaction {
+        for id in retired {
+          try db.execute(
+            "UPDATE shots SET media_key = ? WHERE id = ?", [Self.unverifiedMedia, id.uuidString])
+        }
+        try db.execute(
+          """
       INSERT INTO shots(id, kind, created_at, pixel_width, pixel_height, scale, source_name,
-        saved_path, file_path, annotations, pinned_at, bytes, frame, window)
-      VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            saved_path, file_path, annotations, pinned_at, bytes, frame, window, media_key, media_lineage)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       """,
       [
         item.id.uuidString, item.kind.rawValue, item.createdAt.timeIntervalSinceReferenceDate,
         Int(item.pixelSize.width), Int(item.pixelSize.height), Double(item.scale), item.source,
         item.savedPath, item.filePath, Self.encode(item.annotations),
         item.pinnedAt?.timeIntervalSinceReferenceDate, item.bytes,
-        item.frame.map(NSStringFromRect), item.isWindow ? 1 : nil,
-      ])
+            item.frame.map(NSStringFromRect), item.isWindow ? 1 : nil, item.mediaKey, item.mediaLineage,
+          ])
+      }
+    } catch {
+      Log.storage.error("截图历史写库失败 id=\(item.id.uuidString, privacy: .public)：\(error)")
+      Task { await discardFiles(for: item.id) }
+      return nil
+    }
+    for id in retired {
+      if let index = positions[id] { items[index].mediaKey = Self.unverifiedMedia }
+    }
+    items.insert(item, at: 0)
     prune()
+    return item.id
+  }
+
+  private static let unverifiedMedia = "unverified-replaced"
+
+  /// 数据库没有接受本次条目时，清理该编号为本次生成的图片。
+  private func discardFiles(for id: UUID) async {
+    do { try await Self.delete([url(for: id), thumbnailURL(for: id)]) } catch {
+      Log.storage.error("截图历史未入库图片清理失败：\(error)")
+    }
   }
 
   private func reload() throws {
     items = try db.query(
       """
       SELECT id, kind, created_at, pixel_width, pixel_height, scale, source_name, saved_path,
-        file_path, annotations, pinned_at, bytes, frame, window, window_pose, tags FROM shots ORDER BY created_at DESC
+        file_path, annotations, pinned_at, bytes, frame, window, window_pose, tags, media_key, media_lineage
+      FROM shots ORDER BY created_at DESC
       """
     ) { row -> Item? in
       guard let id = row.text(0).flatMap(UUID.init(uuidString:)),
@@ -1128,7 +1265,8 @@ import UniformTypeIdentifiers
         id: id, kind: kind, createdAt: Date(timeIntervalSinceReferenceDate: created),
         pixelSize: CGSize(width: Int(row.int(3) ?? 0), height: Int(row.int(4) ?? 0)),
         scale: CGFloat(row.double(5) ?? 2), source: row.text(6), savedPath: row.text(7),
-        filePath: row.text(8), annotations: row.text(9).flatMap(Self.decode) ?? [],
+        filePath: row.text(8), mediaKey: row.text(16), mediaLineage: row.text(17),
+        annotations: row.text(9).flatMap(Self.decode) ?? [],
         pinnedAt: row.double(10).map(Date.init(timeIntervalSinceReferenceDate:)),
         frame: row.text(12).map(NSRectFromString), bytes: Int(row.int(11) ?? 0),
         isWindow: row.int(13) == 1, windowPose: row.text(14).flatMap(Self.readWindowPose),

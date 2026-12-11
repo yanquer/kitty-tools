@@ -113,17 +113,24 @@ final class LiveCaptions {
     let ranges = live.timeline.fileRanges(duration: duration)
     if let targets = result.transcriptFiles {
       for target in targets {
+        guard let identity = result.deliveryIdentities[target.url] else { continue }
         let selected = target.spans.compactMap { ranges.indices.contains($0) ? ranges[$0] : nil }
         let fallback = selected.reduce(0) { $0 + $1.upperBound - $1.lowerBound }
         let seconds = (try? await AVURLAsset(url: target.url).load(.duration))?.seconds
         let length = seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? fallback
         let matched = Self.segments(
           segments, in: selected, duration: length, outputStarts: target.outputStarts)
-        await write(matched, to: target.url, duration: length, locale: locale, dataDirectory: dataDirectory)
+        await Self.write(
+          matched, to: target.url, duration: length, locale: locale,
+          dataDirectory: dataDirectory, expectedRevision: identity.associationKey)
       }
-    } else if hasSaved, result.deferredSingleTranscript == nil, let file = result.file {
+    } else if hasSaved, result.deferredSingleTranscript == nil, let file = result.file,
+      let identity = result.deliveryIdentities[file]
+    {
       let matched = Self.segments(segments, in: [0..<duration], duration: duration)
-      await write(matched, to: file, duration: duration, locale: locale, dataDirectory: dataDirectory)
+      await Self.write(
+        matched, to: file, duration: duration, locale: locale,
+        dataDirectory: dataDirectory, expectedRevision: identity.associationKey)
     }
     for target in result.deferredTranscripts {
       let selected = target.spans.compactMap { ranges.indices.contains($0) ? ranges[$0] : nil }
@@ -214,8 +221,9 @@ final class LiveCaptions {
   }
 
   /// 沿用成品旁边的文字稿格式及应用数据目录回退。
-  private func write(
-    _ segments: [Transcript.Segment], to file: URL, duration: Double, locale: Locale, dataDirectory: URL
+  static func write(
+    _ segments: [Transcript.Segment], to file: URL, duration: Double, locale: Locale,
+    dataDirectory: URL, expectedRevision: String
   ) async {
     guard !segments.isEmpty else { return }
     let transcript = Transcript(
@@ -226,7 +234,7 @@ final class LiveCaptions {
         transcript.markdown(
           title: file.deletingPathExtension().lastPathComponent,
           language: TranscribeCenter.languageName(locale)),
-        for: file, dataDirectory: dataDirectory)
+        for: file, dataDirectory: dataDirectory, expectedRevision: expectedRevision)
     } catch {
       Log.storage.error(
         "边录边转的文字稿没存上 file=\(file.lastPathComponent, privacy: .private)：\(error.localizedDescription, privacy: .public)")

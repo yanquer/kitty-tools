@@ -215,7 +215,8 @@ extension AppDelegate {
     var leading = Island.Leading.tone
     let cardFile = result.cardFile
     if !result.historyOnlyParts.isEmpty {
-      rememberRecordingParts(result.historyOnlyParts, medium: medium)
+      rememberRecordingParts(
+        result.historyOnlyParts, medium: medium, identities: result.deliveryIdentities)
     }
     if let file = cardFile {
       // 飞过去了：落地的角标已写目录名，正常停的不再出岛（同截图快速保存），只给 VoiceOver 说一句
@@ -247,7 +248,8 @@ extension AppDelegate {
 
   /// 拼接回退后，每个可播放分段各自进历史，可分别打开并读取它自己的文字稿。
   private func rememberRecordingParts(
-    _ parts: [ScreenRecorder.Result.SavedPart], medium: ScreenRecorder.Medium
+    _ parts: [ScreenRecorder.Result.SavedPart], medium: ScreenRecorder.Medium,
+    identities: [URL: TranscriptFiles.RecordingFileIdentity]
   ) {
     guard shotHistory.isOn else { return }
     let source = frontmostAppName()
@@ -255,10 +257,12 @@ extension AppDelegate {
     recordingHistoryFinishing = Task {
       await previous?.value
       for part in parts {
+        guard let identity = identities[part.url] else { continue }
         let poster = medium == .screen
           ? await ScreenRecorder.poster(of: part.url, pixels: CGSize(width: 480, height: 480)) : nil
         await shotHistory.record(
-          file: part.url, poster: poster, kind: medium == .screen ? .video : .audio, source: source)
+          file: part.url, poster: poster, kind: medium == .screen ? .video : .audio,
+          source: source, expected: identity)
       }
     }
   }
@@ -269,18 +273,24 @@ extension AppDelegate {
   /// ponytail: 等着退出（quitsAfterRecording）时转换跟着进程没了，下次启动按「上次录屏没有正常结束」找回成录屏；
   /// 要退出前转完得让退出等它
   private func convertRecording(_ video: URL, _ result: ScreenRecorder.Result) {
+    guard
+      let revision = ScreenRecorder.pendingGIFRevision(video)
+        ?? TranscriptFiles.RecordingFileIdentity.readNow(video)?.associationKey
+    else { return waitForGIFSource(video) }
     var converted = false
+    let directory = dataDirectory
     VideoJob.gif.start(
       video, seconds: Int(result.duration.components.seconds),
       note: result.reason == .gifLimit ? result.reason.note : nil, island: island,
+      expectedRevision: revision, recordingDeliveryDirectory: directory,
       finished: { [weak self] in
         let converted = converted
         Task {
           if converted {
-            await RecordingJoin.remove([video])
-            ScreenRecorder.forget(video)
+            self?.deferGIFRecovery?(video)
           } else {
-            await self?.saveRecording(video, result)
+            await TranscriptFiles.discardGIFPublication(for: video, in: directory)
+            await self?.saveRecording(video, result, expectedRevision: revision)
           }
         }
       },
@@ -291,7 +301,9 @@ extension AppDelegate {
   }
 
   /// 录成 GIF 没转成：录像照常挪进快速保存目录，照录屏收尾（飞卡片、视频卡、结果岛）
-  private func saveRecording(_ video: URL, _ result: ScreenRecorder.Result) async {
+  private func saveRecording(
+    _ video: URL, _ result: ScreenRecorder.Result, expectedRevision: String
+  ) async {
     if await ScreenRecorder.pendingGIFAvailability(video) == .unavailable {
       return waitForGIFSource(video)
     }
@@ -300,9 +312,20 @@ extension AppDelegate {
       return waitForGIFSource(video)
     }
     let settled = await ScreenRecorder.settle(
-      video, into: directory, medium: .screen, keeps: true)
-    if settled.file == nil, await ScreenRecorder.pendingGIFAvailability(video) == .unavailable {
-      return waitForGIFSource(video)
+      video, into: directory, medium: .screen, keeps: true, expectedRevision: expectedRevision,
+      dataDirectory: dataDirectory)
+    if settled.file == nil {
+      if await ScreenRecorder.pendingGIFAvailability(video) == .unavailable {
+        return waitForGIFSource(video)
+      }
+      if await TranscriptFiles.RecordingFileIdentity.read(video)?.associationKey != expectedRevision
+      {
+        return
+      }
+      deferGIFRecovery?(video)
+      island.show(
+        "录制暂时等待恢复", detail: "卷重新挂载或下次启动时会重试", tone: .warning)
+      return
     }
     ScreenRecorder.forget(video)
     var saved = result
@@ -312,7 +335,11 @@ extension AppDelegate {
     saved.file = settled.file
     saved.moved = settled.moved
     saved.moveDenied = settled.denied
+    if let file = settled.file, let identity = settled.identity {
+      saved.deliveryIdentities[file] = identity
+    }
     presentRecording(saved, .screen)
+    retryRecordingRecovery?()
   }
 
   /// 保留待恢复记录，等原录像所在卷可以访问再保存。
@@ -324,10 +351,13 @@ extension AppDelegate {
 
   /// 录成的 GIF 转好了（结果岛 VideoJob 已出）：记进截图历史，按「截完图放哪」在角落弹 GIF 卡 / 挂到晾衣绳上
   private func landGIF(_ output: VideoJob.Output, from result: ScreenRecorder.Result) {
+    guard let identity = output.identity,
+      TranscriptFiles.RecordingFileIdentity.readNow(output.file) == identity
+    else { return }
     let source = frontmostAppName()
     let remembered = Task {
-      await shotHistory.record(
-        file: output.file, poster: output.poster, kind: .gif, source: source)
+      await shotHistory.registerDeliveredGIF(
+        output.file, expected: identity, poster: output.poster, source: source)
     }
     guard let first = output.poster else { return }
     let landing = shotLanding(
@@ -335,7 +365,8 @@ extension AppDelegate {
     switch landing.placement {
     case .corner:
       if let rect = landing.slot ?? FlyCard.landingRect(for: result.region) {
-        shelf.add(gif: output.file, first: first, source: result.region, at: rect)
+        shelf.add(
+          gif: output.file, first: first, source: result.region, at: rect, expected: identity)
       }
     case .clothesline: pegger(remembered, on: landing.screen)()
     case .none: break
@@ -343,14 +374,17 @@ extension AppDelegate {
   }
 
   /// 恢复完成后把可播放的媒体补进历史，重复交付同一文件时保留已有条目。
-  func registerRecoveredRecording(_ file: URL, audio: Bool) async -> Bool {
+  func registerRecoveredRecording(
+    _ file: URL, audio: Bool, expected: TranscriptFiles.RecordingFileIdentity
+  ) async -> Bool {
+    await shotHistory.registerRecoveredRecording(file, audio: audio, expected: expected)
+  }
+
+  func registerRecoveredGIF(
+    _ file: URL, expected: TranscriptFiles.RecordingFileIdentity
+  ) async -> Bool {
     guard shotHistory.isOn else { return true }
-    if shotHistory.items.contains(where: { $0.filePath == file.path }) { return true }
-    let poster = audio ? nil : await ScreenRecorder.poster(of: file, pixels: CGSize(width: 480, height: 480))
-    guard shotHistory.isOn else { return true }
-    if shotHistory.items.contains(where: { $0.filePath == file.path }) { return true }
-    _ = await shotHistory.record(file: file, poster: poster, kind: audio ? .audio : .video)
-    return shotHistory.items.contains { $0.filePath == file.path }
+    return await shotHistory.registerDeliveredGIF(file, expected: expected) != nil
   }
 
   /// 录屏存进快速保存目录后（拍板 R11-a）：最后一帧从选区（整屏录制就是那块屏）按 S1 飞到右下角，没有快门声，落地弹文件夹
@@ -360,6 +394,7 @@ extension AppDelegate {
   private func landRecording(
     _ file: URL, _ result: ScreenRecorder.Result, _ medium: ScreenRecorder.Medium
   ) -> Bool {
+    guard let identity = result.deliveryIdentities[file] else { return false }
     let seconds = Int(result.cardDuration.components.seconds)
     let partURLs = result.savedParts.count > 1 ? result.savedParts.map(\.url) : []
     let audio = medium == .audio
@@ -368,7 +403,8 @@ extension AppDelegate {
     let source = frontmostAppName()
     let remembered = Task {
       await shotHistory.record(
-        file: file, poster: result.poster, kind: audio ? .audio : .video, source: source)
+        file: file, poster: result.poster, kind: audio ? .audio : .video,
+        source: source, expected: identity)
     }
     let size = audio ? AudioRecorder.posterSize : nil
     let pixels = result.poster.map { CGSize(width: $0.width, height: $0.height) } ?? size ?? .zero
@@ -382,7 +418,8 @@ extension AppDelegate {
       case .corner:
         shelf.add(
           recording: file, seconds: seconds, audio: audio, poster: result.poster,
-          source: result.region, at: rect, fadesIn: !flies, relatedFiles: partURLs)
+          source: result.region, at: rect, fadesIn: !flies, relatedFiles: partURLs,
+          identities: result.deliveryIdentities)
       case .clothesline: peg()
       case .none: break
       }

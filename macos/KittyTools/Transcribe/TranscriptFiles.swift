@@ -23,39 +23,105 @@ nonisolated enum TranscriptFiles {
 
   /// 已经转过的那份（旁边的优先，再看数据目录）：读得出来、是 Kitty 为这个文件写的才算
   @concurrent static func existing(for media: URL, dataDirectory: URL) async -> (URL, Transcript)? {
-    for url in [sidecar(for: media), fallback(for: media, in: dataDirectory)] {
-      if let transcript = ours(at: url, for: media) { return (url, transcript) }
+    let identity = RecordingFileIdentity.readNow(media)
+    return existing(
+      for: media, in: dataDirectory, key: identity?.associationKey, lineage: identity?.lineageKey,
+      allowsLegacy: true)
+  }
+
+  /// 身份绑定稿优先，普通入口仍可读未被录制恢复接管的旧格式。
+  private static func existing(
+    for media: URL, in directory: URL, key: String?, lineage: String? = nil, allowsLegacy: Bool
+  ) -> (URL, Transcript)? {
+    let oldURLs = [sidecar(for: media), fallback(for: media, in: directory)]
+    if let key {
+      for url in [oldURLs[0], identifiedTranscript(key, in: directory)] + Array(oldURLs.dropFirst())
+      {
+        if let transcript = ours(at: url, for: media, key: key, acceptsLegacy: false) {
+          return (url, transcript)
+        }
+      }
+      if hasRecoveredMarker(key: key, lineage: lineage, in: directory) {
+        return nil
+      }
+    }
+    guard allowsLegacy else { return nil }
+    for url in oldURLs {
+      if let transcript = ours(at: url, for: media, key: key, acceptsLegacy: true) {
+        return (url, transcript)
+      }
     }
     return nil
   }
 
-  /// 这个位置上是不是 Kitty 为这个文件写的文字稿（标记里的文件名对得上；没记文件名的老格式也算）
-  private static func ours(at url: URL, for media: URL) -> Transcript? {
+  /// 已绑定的文字稿要求身份相同，旧稿只在允许的入口按原文件名解释。
+  private static func ours(at url: URL, for media: URL, key: String?, acceptsLegacy: Bool)
+    -> Transcript?
+  {
     guard let text = try? String(contentsOf: url, encoding: .utf8),
-      let transcript = Transcript(markdown: text),
-      transcript.media.isEmpty || transcript.media == media.lastPathComponent
+      let transcript = Transcript(markdown: text)
     else { return nil }
-    return transcript
+    if let bound = transcript.mediaKey { return bound == key ? transcript : nil }
+    return acceptsLegacy
+      && (transcript.media.isEmpty || transcript.media == media.lastPathComponent)
+      ? transcript : nil
+  }
+
+  /// 同名原件被替换或无法写入旁边时，使用独立于路径的身份地址。
+  private static func identifiedTranscript(_ key: String, in directory: URL) -> URL {
+    directory.appending(path: "transcripts").appending(path: "media-\(key).md")
+  }
+
+  /// 某个恢复成品即使没有字幕，也不能因同名的旧稿而被判为已经转写。
+  private static func recoveredMediaMarker(_ key: String, in directory: URL) -> URL {
+    identifiedTranscript(key, in: directory).appendingPathExtension("recovered")
+  }
+
+  /// 找回的媒体即使原地修剪，也不应接回同名的无身份旧稿。
+  private static func hasRecoveredMarker(key: String, lineage: String?, in directory: URL) -> Bool {
+    let manager = FileManager.default
+    return manager.fileExists(atPath: recoveredMediaMarker(key, in: directory).path)
+      || (lineage.map {
+        manager.fileExists(atPath: recoveredMediaMarker("lineage-\($0)", in: directory).path)
+      } ?? false)
   }
 
   /// 写到旁边，写不进就写到数据目录；返回实际写到的地方。replacing：上次写的那份（重新转、加了总结时原地覆盖）。
   /// 录音 / 视频已经不在了（移到废纸篓、删了）不写：不在空了的地方留一份没有主人的 .md
   @concurrent static func write(
-    _ markdown: String, for media: URL, dataDirectory: URL, replacing: URL? = nil
+    _ markdown: String, for media: URL, dataDirectory: URL, replacing: URL? = nil,
+    recoveryKey: String? = nil, expectedRevision: String? = nil
   )
     async throws -> URL
   {
     guard FileManager.default.fileExists(atPath: media.path) else {
       throw CocoaError(.fileNoSuchFile)
     }
-    let data = Data(markdown.utf8)
-    var targets = [sidecar(for: media), fallback(for: media, in: dataDirectory)]
+    let identity = RecordingFileIdentity.readNow(media)
+    let key = identity?.associationKey
+    guard recoveryKey == nil || recoveryKey == key, expectedRevision == nil || expectedRevision == key
+    else { throw CocoaError(.fileReadUnknown) }
+    if let header = markdown.prefix(while: { !$0.isNewline }).firstMatch(
+      of: #/ mediaKey=([^\s]+)/#),
+      String(header.output.1) != key
+    {
+      throw CocoaError(.fileReadUnknown)
+    }
+    let allowsLegacy =
+      recoveryKey == nil
+      && (key.map {
+        !hasRecoveredMarker(key: $0, lineage: identity?.lineageKey, in: dataDirectory)
+      } ?? true)
+    let data = Data(binding(markdown, to: key).utf8)
+    var targets = [sidecar(for: media)]
+    if allowsLegacy { targets.append(fallback(for: media, in: dataDirectory)) }
+    if let key { targets.append(identifiedTranscript(key, in: dataDirectory)) }
     if let replacing, let i = targets.firstIndex(of: replacing) { targets.swapAt(0, i) }
     var lastError: Error?
     for url in targets {
       // 那里已经有别的文件（用户自己的同名笔记，或者 a.mp4 的文字稿占着 a.m4a 的位置）：不覆盖，换下一个地方
-      if url != replacing, FileManager.default.fileExists(atPath: url.path),
-        ours(at: url, for: media) == nil
+      if FileManager.default.fileExists(atPath: url.path),
+        ours(at: url, for: media, key: key, acceptsLegacy: allowsLegacy) == nil
       {
         continue
       }
@@ -71,20 +137,44 @@ nonisolated enum TranscriptFiles {
     throw lastError ?? CocoaError(.fileWriteUnknown)
   }
 
+  /// 只更新第一行的身份字段，保留手改的正文、总结与其他 Markdown 格式。
+  private static func binding(_ markdown: String, to key: String?) -> String {
+    guard let key, let end = markdown.firstIndex(of: "\n"), markdown.hasPrefix(Transcript.marker),
+      let close = markdown[..<end].range(of: " -->", options: .backwards)
+    else { return markdown }
+    let header = markdown[..<close.lowerBound].replacingOccurrences(
+      of: #" mediaKey=[^\s]+"#, with: "", options: .regularExpression)
+    return header + " mediaKey=\(key)" + markdown[close.lowerBound...]
+  }
+
   /// 文件的修改时间（不在了是 nil）
   @concurrent static func modified(_ url: URL) async -> Date? {
     (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
   }
 
   /// 重新读那一份（别处改过时）：还是 Kitty 为这个文件写的文字稿才算
-  @concurrent static func reload(_ url: URL, for media: URL) async -> Transcript? {
-    ours(at: url, for: media)
+  @concurrent static func reload(
+    _ url: URL, for media: URL, expectedRevision: String
+  ) async -> Transcript? {
+    guard RecordingFileIdentity.readNow(media)?.associationKey == expectedRevision,
+      let transcript = ours(at: url, for: media, key: expectedRevision, acceptsLegacy: true),
+      RecordingFileIdentity.readNow(media)?.associationKey == expectedRevision
+    else { return nil }
+    return transcript
   }
 
   /// 录音 / 录屏移到废纸篓时：旁边那份是 Kitty 为它写的文字稿就一起移走（用户自己的同名笔记不动）
-  @concurrent static func trashSidecar(for media: URL) async {
+  @concurrent static func trashSidecar(
+    for media: URL, identity: RecordingFileIdentity?,
+    dataDirectory: URL = AppDelegate.supportDirectory
+  ) async {
     let url = sidecar(for: media)
-    guard ours(at: url, for: media) != nil else { return }
+    let key = identity?.associationKey
+    let allowsLegacy =
+      key.map {
+        !hasRecoveredMarker(key: $0, lineage: identity?.lineageKey, in: dataDirectory)
+      } ?? false
+    guard ours(at: url, for: media, key: key, acceptsLegacy: allowsLegacy) != nil else { return }
     try? FileManager.default.trashItem(at: url, resultingItemURL: nil)
   }
 
@@ -114,8 +204,15 @@ nonisolated extension TranscriptFiles {
     let size: UInt64
     let modified: Date
     let volumeUUID: String?
+    /// 旧票据没有创建时间，仍按原格式做精确身份核验。
+    var created: Date?
 
     @concurrent static func read(_ file: URL) async -> RecordingFileIdentity? {
+      readNow(file)
+    }
+
+    /// 文件动作校验使用与恢复交接相同的卷、节点和修改状态。
+    static func readNow(_ file: URL) -> RecordingFileIdentity? {
       guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
         attrs[.type] as? FileAttributeType == .typeRegular,
         let device = attrs[.systemNumber] as? NSNumber,
@@ -126,7 +223,21 @@ nonisolated extension TranscriptFiles {
       let uuid = try? file.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
       return .init(
         device: device.uint64Value, inode: inode.uint64Value, size: size.uint64Value,
-        modified: modified, volumeUUID: uuid)
+        modified: modified, volumeUUID: uuid, created: attrs[.creationDate] as? Date)
+    }
+
+    /// 持久关联键不包含路径，同卷改名或改变挂载点仍是同一份媒体。
+    var associationKey: String {
+      let raw =
+        "\(volumeUUID ?? String(device)):\(inode):\(size):\(modified.timeIntervalSinceReferenceDate.bitPattern)"
+      return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// 历史打开使用文件节点和创建时间。字幕与恢复票据继续区分媒体的内容版本。
+    var lineageKey: String? {
+      guard let created else { return nil }
+      let raw = "\(volumeUUID ?? String(device)):\(inode):\(created.timeIntervalSinceReferenceDate.bitPattern)"
+      return Signing.hex(SHA256.hash(data: Data(raw.utf8)))
     }
 
     /// 同一个卷和文件节点，且内容大小与修改时间没有变化。
@@ -220,6 +331,8 @@ nonisolated extension TranscriptFiles {
     from old: URL, to source: URL, volume: [String: String]?, in directory: URL
   ) async throws {
     let path = recoveryFile(for: old, kind: "delivery", in: directory)
+    let relocated = recoveryFile(for: source, kind: "delivery", in: directory)
+    if FileManager.default.fileExists(atPath: relocated.path) { return }
     let data: Data
     do { data = try Data(contentsOf: path) } catch CocoaError.fileReadNoSuchFile { return }
     var delivery = try JSONDecoder().decode(RecordingDelivery.self, from: data)
@@ -228,33 +341,181 @@ nonisolated extension TranscriptFiles {
     try await saveRecordingDelivery(delivery, in: directory)
   }
 
-  /// 跨卷移动可能已经复制完整成品，却在删除原文件前中断。核对两边后接着完成同一次移动。
-  @concurrent static func finishInterruptedRecordingMove(from source: URL, in directory: URL) async
-    -> URL?
+  /// 普通录制和待转 GIF 共用重挂载后的恢复材料迁移。
+  @concurrent static func relocateRecordingRecovery(
+    from old: URL, to source: URL, volume: [String: String]?, in directory: URL
+  ) async throws {
+    if try await recoveryDraft(for: source, in: directory) == nil {
+      try await mergeRecoveryDrafts([old], starts: [0], to: source, in: directory)
+    }
+    try await relocateRecordingDelivery(from: old, to: source, volume: volume, in: directory)
+  }
+
+  /// 只有缺少票据才可以按新任务挑选保存路径。尚不能确认的交接必须保留。
+  enum RecordingMoveState: Sendable {
+    case new, copied(URL), deferred
+  }
+
+  /// 在同卷发布 GIF 前记下隐藏成品的身份。改名后可在重启时确认用户已经拿到的文件。
+  private struct GIFPublication: Codable, Sendable {
+    let sourceRevision: String
+    let staging: URL
+    let destination: URL
+    let destinationVolume: [String: String]?
+    let identity: RecordingFileIdentity
+  }
+
+  @concurrent static func prepareGIFPublication(
+    source: URL, revision: String, staging: URL, destination: URL, in directory: URL
+  ) async throws {
+    guard let identity = RecordingFileIdentity.readNow(staging) else {
+      throw CocoaError(.fileReadUnknown)
+    }
+    let volume = await ScreenRecorder.recoveryVolume(for: destination.deletingLastPathComponent())
+    try saveRecoveryRecord(
+      GIFPublication(
+        sourceRevision: revision, staging: staging, destination: destination,
+        destinationVolume: volume, identity: identity),
+      at: recoveryFile(for: source, kind: "gif-delivery", in: directory))
+  }
+
+  /// 唯一确认未发布时才允许原片进入 MP4 回退。未确认的目标继续等候。
+  enum GIFPublicationState: Sendable {
+    case notPublished, pending, finished
+  }
+
+  @concurrent static func finishGIFPublication(
+    for job: URL, in directory: URL,
+    locateSource: @Sendable () async -> ScreenRecorder.RecoverySource,
+    locating: @Sendable (URL, [String: String]?) async -> ScreenRecorder.RecoverySource,
+    removing: @Sendable (URL) throws -> Void,
+    register: (@MainActor @Sendable (URL, RecordingFileIdentity) async -> Bool)?
+  ) async -> GIFPublicationState {
+    let path = recoveryFile(for: job, kind: "gif-delivery", in: directory)
+    let publication: GIFPublication
+    do {
+      publication = try JSONDecoder().decode(GIFPublication.self, from: Data(contentsOf: path))
+    } catch CocoaError.fileReadNoSuchFile {
+      return .notPublished
+    } catch {
+      Log.record.error("GIF 发布票据暂不可读：\(error.localizedDescription, privacy: .public)")
+      return .pending
+    }
+    do {
+      let target = await locating(publication.destination, publication.destinationVolume)
+      switch target.availability {
+      case .unavailable: return .pending
+      case .missing:
+        let staging = await locating(publication.staging, publication.destinationVolume)
+        if let identity = RecordingFileIdentity.readNow(staging.url),
+          staging.availability == .present,
+          publication.identity.matches(identity)
+        {
+          return .notPublished
+        }
+        return .pending
+      case .present: break
+      }
+      guard let identity = RecordingFileIdentity.readNow(target.url),
+        publication.identity.matches(identity), let register,
+        await register(target.url, identity)
+      else { return .pending }
+      let source = await locateSource()
+      guard source.availability != .unavailable,
+        RecordingFileIdentity.readNow(target.url) == identity
+      else { return .pending }
+      if source.availability == .present,
+        RecordingFileIdentity.readNow(source.url)?.associationKey == publication.sourceRevision
+      {
+        guard source.url != target.url else { return .pending }
+        do { try removing(source.url) } catch CocoaError.fileNoSuchFile { return .finished }
+      }
+      return .finished
+    } catch {
+      Log.record.error("GIF 发布交接待重试：\(error.localizedDescription, privacy: .public)")
+      return .pending
+    }
+  }
+
+  /// 启动清理不能先抹去尚在核对的 GIF 暂存成品。
+  @concurrent static func pendingGIFStaging(_ jobs: [URL], in directory: URL) async -> Set<String> {
+    Set(
+      jobs.compactMap { job in
+        let path = recoveryFile(for: job, kind: "gif-delivery", in: directory)
+        guard let bytes = try? Data(contentsOf: path),
+          let ticket = try? JSONDecoder().decode(GIFPublication.self, from: bytes)
+        else { return nil }
+        return ticket.staging.path
+      })
+  }
+
+  @concurrent static func discardGIFPublication(for job: URL, in directory: URL) async {
+    let path = recoveryFile(for: job, kind: "gif-delivery", in: directory)
+    do {
+      try FileManager.default.removeItem(at: path)
+    } catch CocoaError.fileNoSuchFile {
+      return
+    } catch {
+      Log.record.error("GIF 发布票据待清理：\(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  /// 依据原票据继续同一次移动，源被替换或成品卷离线时等待。
+  @concurrent static func reconcileRecordingMove(from source: URL, in directory: URL) async
+    -> RecordingMoveState
   {
     let path = recoveryFile(for: source, kind: "delivery", in: directory)
-    guard let data = try? Data(contentsOf: path),
-      let delivery = try? JSONDecoder().decode(RecordingDelivery.self, from: data),
-      delivery.source.standardizedFileURL == source.standardizedFileURL,
-      let expected = delivery.identity,
-      let actual = await RecordingFileIdentity.read(source), expected.matches(actual)
-    else { return nil }
+    var delivery: RecordingDelivery
+    do {
+      delivery = try JSONDecoder().decode(RecordingDelivery.self, from: Data(contentsOf: path))
+    } catch CocoaError.fileReadNoSuchFile {
+      return .new
+    } catch {
+      Log.record.error(
+        "录制恢复票据无法读取 id=\(path.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
+      )
+      return .deferred
+    }
+    guard delivery.source.standardizedFileURL == source.standardizedFileURL,
+      let expected = delivery.identity, let actual = await RecordingFileIdentity.read(source),
+      expected.matches(actual)
+    else {
+      Log.record.notice("录制恢复源身份未确认 id=\(path.lastPathComponent, privacy: .public)")
+      return .deferred
+    }
     let target = await ScreenRecorder.locateRecoverySource(
       delivery.destination, volume: delivery.destinationVolume)
+    guard target.url.standardizedFileURL != source.standardizedFileURL else { return .deferred }
+    if target.availability == .missing, !delivery.moved {
+      guard await RecordingFileIdentity.read(source) == actual else { return .deferred }
+      do {
+        try FileManager.default.moveItem(at: source, to: target.url)
+        delivery.moved = true
+        try await saveRecordingDelivery(delivery, in: directory)
+      } catch {
+        Log.record.error(
+          "录制原目标移动待重试 id=\(path.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
+        )
+        return .deferred
+      }
+      return .copied(target.url)
+    }
     guard target.availability == .present,
-      target.url.standardizedFileURL != source.standardizedFileURL,
       let destination = await RecordingFileIdentity.read(target.url),
       await verifiedDelivery(delivery, at: target.url),
       await RecordingFileIdentity.read(source) == actual,
       await RecordingFileIdentity.read(target.url) == destination
-    else { return nil }
+    else {
+      Log.record.notice("录制恢复等待原目标 id=\(path.lastPathComponent, privacy: .public)")
+      return .deferred
+    }
     do {
       try FileManager.default.removeItem(at: source)
-      return target.url
+      return .copied(target.url)
     } catch {
       Log.record.error("录制原文件待清理：\(error.localizedDescription, privacy: .public)")
       // 成品已经验证。保留原文件和队列，下次仍只补这次移动。
-      return target.url
+      return .copied(target.url)
     }
   }
 
@@ -263,7 +524,7 @@ nonisolated extension TranscriptFiles {
     in directory: URL,
     locating: @Sendable (URL, [String: String]?) async -> ScreenRecorder.RecoverySource =
       ScreenRecorder.locateRecoverySource,
-    register: @MainActor @Sendable (URL, Bool) async -> Bool
+    register: @MainActor @Sendable (URL, Bool, RecordingFileIdentity) async -> Bool
   ) async {
     let root = directory.appending(path: "recording-recovery", directoryHint: .isDirectory)
     guard let files = try? FileManager.default.contentsOfDirectory(
@@ -279,21 +540,33 @@ nonisolated extension TranscriptFiles {
         {
           continue
         }
-        guard await verifiedDelivery(delivery, at: target.url) else {
+        guard let identity = await RecordingFileIdentity.read(target.url),
+          await verifiedDelivery(delivery, at: target.url),
+          await RecordingFileIdentity.read(target.url) == identity
+        else {
           Log.record.notice("录制恢复目标身份未确认，保留交接 id=\(path.lastPathComponent, privacy: .public)")
           continue
         }
+        let key = identity.associationKey
         if var draft = try await recoveryDraft(for: delivery.source, in: directory),
-          await existing(for: target.url, dataDirectory: directory) == nil
+          existing(for: target.url, in: directory, key: key, allowsLegacy: false) == nil
         {
           draft.media = target.url.lastPathComponent
           let language = await TranscribeCenter.languageName(Locale(identifier: draft.locale))
           _ = try await write(
             draft.markdown(
               title: target.url.deletingPathExtension().lastPathComponent, language: language),
-            for: target.url, dataDirectory: directory)
+            for: target.url, dataDirectory: directory, recoveryKey: key)
         }
-        guard await register(target.url, delivery.audio) else { continue }
+        let markerKey = identity.lineageKey.map { "lineage-\($0)" } ?? key
+        let marker = recoveredMediaMarker(markerKey, in: directory)
+        if !FileManager.default.fileExists(atPath: marker.path) {
+          try FileManager.default.createDirectory(
+            at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
+          try Data().write(to: marker, options: .atomic)
+        }
+        guard await RecordingFileIdentity.read(target.url) == identity else { continue }
+        guard await register(target.url, delivery.audio, identity) else { continue }
         try FileManager.default.removeItem(at: path)
         await discardRecoveryDrafts([delivery.source], in: directory)
       } catch {

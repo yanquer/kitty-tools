@@ -154,6 +154,7 @@ struct AudioRecorderTests {
     defer { try? FileManager.default.removeItem(at: folder) }
     let broken = folder.appending(path: "录音 \(UUID()).m4a")
     try Data().write(to: broken)
+    ScreenRecorder.rememberRecordingIdentity(for: broken, defaults: defaults, medium: .audio)
     defaults.set(broken.path, forKey: Prefs.audioRecordingInProgress)
     // 录屏的键上没东西：录屏那一次不管它
     #expect(await ScreenRecorder.recover(into: folder, defaults: defaults) == nil)
@@ -392,6 +393,7 @@ struct AudioRecorderTests {
     let suite = "kitty-test-audio-mp4-\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
+    ScreenRecorder.rememberRecordingIdentity(for: broken, defaults: defaults, medium: .audio)
     defaults.set(broken.path, forKey: Prefs.audioRecordingInProgress)
     let found = try #require(
       await ScreenRecorder.recover(into: folder, defaults: defaults, medium: .audio))

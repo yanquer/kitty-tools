@@ -12,6 +12,68 @@ import Testing
 
 @MainActor
 struct VideoCardTests {
+  /// 同路径替换后，从已经打开的录制卡不能复制或拖出替换件。
+  @Test func recordingCardDoesNotExportAReplacedFile() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-card-media-\(UUID())")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let media = directory.appending(path: "same.mp4")
+    try Data("original recording".utf8).write(to: media)
+    let shelf = ShotShelf()
+    let original = card(media, shelf: shelf)
+    var copied: [URL] = []
+    shelf.copyFile = { copied.append($0) }
+    original.copyAgain()
+    #expect(copied == [media])
+    let promise = original.dragItem()
+    let type = try #require(promise.registeredTypeIdentifiers.first)
+    try Data("replacement recording".utf8).write(to: media, options: .atomic)
+    original.copyAgain()
+    #expect(copied == [media])
+    #expect(original.dragItem().registeredTypeIdentifiers.isEmpty)
+    let delivered = await withCheckedContinuation { continuation in
+      _ = promise.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+        continuation.resume(returning: url != nil)
+      }
+    }
+    #expect(!delivered)
+  }
+
+  /// 等待卡片动画或历史写入时发生的换件不得被后续入口接管。
+  @Test(arguments: [false, true])
+  func recordingDeliveryKeepsIdentityThroughCardAndHistory(_ replace: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "kitty-card-delivery-\(UUID())")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let media = root.appending(path: "recording.mp4")
+    try Data("original".utf8).write(to: media)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(media))
+    let suite = "kitty-card-history-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = defaults
+    let shelf = ShotShelf()
+    var copied: [URL] = []
+    shelf.copyFile = { copied.append($0) }
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let finish = Task {
+      for await _ in gate {}
+      _ = await app.shotHistory.record(file: media, poster: nil, kind: .video, expected: identity)
+      let card = ShelfCard(
+        recording: media, seconds: 1, poster: nil, source: Self.rect, rect: Self.rect,
+        screen: nil, panel: NSPanel(), shelf: shelf, identities: [media: identity])
+      card.copyAgain()
+    }
+    if replace { try Data("replacement".utf8).write(to: media, options: .atomic) }
+    release.finish()
+    await finish.value
+    #expect(copied == (replace ? [] : [media]))
+    #expect(try AppDelegate.Stores(in: root).shots.items.map(\.filePath) == (replace ? [] : [media.path]))
+  }
+
   private static let rect = CGRect(x: -20000, y: -20000, width: 200, height: 125)
 
   private func card(_ url: URL, shelf: ShotShelf = ShotShelf()) -> ShelfCard {

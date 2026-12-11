@@ -454,11 +454,18 @@ extension AppDelegate {
   }
 
   /// 有二维码 / 条码就复制它的内容，否则复制识别出的文字（设置里开了就把换行合成一段）；记进剪贴板历史
-  func copyRecognizedText(in image: CGImage) async {
+  func copyRecognizedText(
+    in image: CGImage, ticket: ScreenshotOutput.CopyToken? = nil,
+    pasteboard: NSPasteboard = .general,
+    recognizing: ((CGImage, Bool, Bool) async -> CopyResult)? = nil
+  ) async {
+    let ticket = ticket ?? nextCopy(pasteboard: pasteboard)
     let joined = UserDefaults.standard.bool(forKey: Prefs.ocrJoinLines)
-    let result = await recognizeForCopy(
-      image, joined: joined,
-      liveText: Self.usesLiveText(joined: joined, visionPrepared: OCR.isPrepared()))
+    let liveText = Self.usesLiveText(joined: joined, visionPrepared: OCR.isPrepared())
+    let result =
+      if let recognizing { await recognizing(image, joined, liveText) } else {
+        await recognizeForCopy(image, joined: joined, liveText: liveText)
+      }
     let text: String
     let isCode: Bool
     switch Task.isCancelled ? .cancelled : result {
@@ -471,11 +478,21 @@ extension AppDelegate {
     guard !text.isEmpty else {
       return island.show("没有识别到文字", tone: .warning)
     }
-    Paster.write(string: text, record: true)
+    guard writeRecognizedText(text, ticket: ticket, pasteboard: pasteboard),
+      pasteboard.name == .general
+    else { return }
     island.show(
       isCode ? "已复制二维码" : "已复制",
       detail: "\(Island.excerpt(text))",
       symbol: isCode ? "qrcode" : nil)
+  }
+
+  /// 识字与图片出图共用序号，同时检查用户从其他 App 写入的剪贴板代数。
+  private func writeRecognizedText(
+    _ text: String, ticket: ScreenshotOutput.CopyToken, pasteboard: NSPasteboard = .general
+  ) -> Bool {
+    guard ticket.isCurrent(sequence: copies, pasteboard: pasteboard) else { return false }
+    return Paster.write(string: text, record: true, to: pasteboard)
   }
 
   /// 访达右键「拷贝图中文字」（2026-11-17 拍板 C1）：一张张认，每张同截图识字（有二维码 / 条码拷它的内容，没有就识字、
@@ -483,6 +500,7 @@ extension AppDelegate {
   /// 超过 1 秒挂进度条「3/20」和「停止」，停了什么都不拷。一次最多 maxImageFiles 张；还没从 iCloud 下载下来的不读
   /// （一读就要整个下载，同解压不预读没下载的包）
   func copyRecognizedText(inFiles files: [URL]) {
+    let ticket = nextCopy()
     let urls = Array(files.prefix(Self.maxImageFiles))
     let joined = UserDefaults.standard.bool(forKey: Prefs.ocrJoinLines)
     FileMoves.enqueue("正在识别图里的文字…", detail: "0/\(urls.count)", island: island) {
@@ -543,7 +561,7 @@ extension AppDelegate {
           ? "没有识别到文字" : urls.count == 1 ? "没能读这张图" : "这几张图都没能读"
         return island.show(title, tone: .warning)
       }
-      Paster.write(string: text, record: true)
+      guard writeRecognizedText(text, ticket: ticket) else { return }
       let title: LocalizedStringResource =
         result.codesOnly
         ? "已复制二维码" : result.texts.count > 1 ? "已复制 \(result.texts.count) 张图里的文字" : "已复制"

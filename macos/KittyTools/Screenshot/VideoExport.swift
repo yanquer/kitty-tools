@@ -94,10 +94,13 @@ enum VideoExport {
   @concurrent nonisolated static func publishGIF(
     from video: URL, to target: URL, staging: URL? = nil,
     nextTarget: (@Sendable () -> URL)? = nil,
+    expectedRevision: String? = nil,
+    recordingDeliveryDirectory: URL? = nil,
     progress: @MainActor @Sendable (Int) -> Void = { _ in }
-  ) async throws -> (file: URL, poster: CGImage) {
+  ) async throws -> (file: URL, poster: CGImage, identity: TranscriptFiles.RecordingFileIdentity) {
     let partial = staging ?? gifStaging(for: target)
     do {
+      try await verifySource(video, expected: expectedRevision)
       let asset = AVURLAsset(url: video)
       guard let track = try await asset.loadTracks(withMediaType: .video).first else {
         throw Failure(String(localized: "视频里没有画面"))
@@ -141,13 +144,27 @@ enum VideoExport {
         throw Failure(String(localized: "没能写入 GIF 文件"))
       }
       try Task.checkCancellation()
+      guard let identity = TranscriptFiles.RecordingFileIdentity.readNow(partial) else {
+        throw CocoaError(.fileReadUnknown)
+      }
       let files = FileManager.default
       var outputURL = target
       while true {
+        try await verifySource(video, expected: expectedRevision)
         try Task.checkCancellation()
+        if let directory = recordingDeliveryDirectory, let revision = expectedRevision {
+          try await TranscriptFiles.prepareGIFPublication(
+            source: video, revision: revision, staging: partial, destination: outputURL,
+            in: directory)
+          try await verifySource(video, expected: revision)
+          try Task.checkCancellation()
+        }
+        guard TranscriptFiles.RecordingFileIdentity.readNow(partial) == identity else {
+          throw CocoaError(.fileReadUnknown)
+        }
         do {
           try files.moveItem(at: partial, to: outputURL)
-          return (outputURL, first)
+          return (outputURL, first, identity)
         } catch let error as NSError {
           let collision = (error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError)
             || (error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST))
@@ -214,12 +231,14 @@ enum VideoExport {
   @discardableResult
   static func compress(
     _ video: URL, to target: URL, defaults: UserDefaults = .standard,
+    expectedRevision: String? = nil,
     progress: @escaping (Int) -> Void
   ) async throws -> URL {
     let partial = target.deletingLastPathComponent().appending(path: partialName())
     noteCompressing(partial.path, true, in: defaults)
     defer { noteCompressing(partial.path, false, in: defaults) }
     do {
+      try await verifySource(video, expected: expectedRevision)
       let asset = AVURLAsset(url: video)
       guard let track = try await asset.loadTracks(withMediaType: .video).first else {
         throw Failure(String(localized: "视频里没有画面"))
@@ -245,6 +264,7 @@ enum VideoExport {
       }
       defer { updates.cancel() }
       try await session.export(to: partial, as: .mp4)
+      try await verifySource(video, expected: expectedRevision)
       try Task.checkCancellation()
       let saved =
         FileManager.default.fileExists(atPath: target.path)
@@ -254,6 +274,17 @@ enum VideoExport {
     } catch {
       try? FileManager.default.removeItem(at: partial)
       throw Task.isCancelled ? CancellationError() : error
+    }
+  }
+
+  /// 历史出图只接受用户发起时的媒体版本，转换过程换文件也不能发布成品。
+  @concurrent nonisolated private static func verifySource(_ video: URL, expected: String?)
+    async throws
+  {
+    if let expected,
+      await TranscriptFiles.RecordingFileIdentity.read(video)?.associationKey != expected
+    {
+      throw Failure(String(localized: "文件已经不在了"))
     }
   }
 
@@ -370,6 +401,13 @@ enum VideoJob: Equatable {
   struct Output {
     let file: URL
     let poster: CGImage?
+    let identity: TranscriptFiles.RecordingFileIdentity?
+
+    init(file: URL, poster: CGImage?, identity: TranscriptFiles.RecordingFileIdentity? = nil) {
+      self.file = file
+      self.poster = poster
+      self.identity = identity ?? TranscriptFiles.RecordingFileIdentity.readNow(file)
+    }
   }
 
   /// 正在做的（按录屏文件）
@@ -382,7 +420,9 @@ enum VideoJob: Equatable {
   @discardableResult
   func start(
     _ video: URL, seconds: Int? = nil, poster: CGImage? = nil, note: String? = nil,
-    island: Island?, finished: @escaping () -> Void = {}, done: @escaping (Output) -> Void
+    island: Island?, expectedRevision: String? = nil,
+    recordingDeliveryDirectory: URL? = nil,
+    finished: @escaping () -> Void = {}, done: @escaping (Output) -> Void
   ) -> Task<Void, Never>? {
     if let busy = Self.running[video] {
       island?.show(
@@ -414,11 +454,15 @@ enum VideoJob: Equatable {
           let target = VideoExport.target(for: video, in: directory)
           let staging = VideoExport.gifStaging(for: target)
           VideoExport.noteCompressing(staging.path, true, in: .standard)
-          let gif: (file: URL, poster: CGImage)
+          let gif: (file: URL, poster: CGImage, identity: TranscriptFiles.RecordingFileIdentity)
           do {
             gif = try await VideoExport.publishGIF(
               from: video, to: target, staging: staging,
-              nextTarget: { ScreenRecorder.savedURL(for: video, in: directory, prefix: prefix, ext: "gif") }
+              nextTarget: {
+                ScreenRecorder.savedURL(for: video, in: directory, prefix: prefix, ext: "gif")
+              },
+              expectedRevision: expectedRevision,
+              recordingDeliveryDirectory: recordingDeliveryDirectory
             ) { percent in
               island?.progress(
                 progress, detail: "\(ShelfCard.progressDetail(percent, note: detail))",
@@ -436,11 +480,12 @@ enum VideoJob: Equatable {
           island?.show(
             "已存成 GIF", detail: "\([note, size].compactMap { $0 }.joined(separator: " · "))",
             leading: Island.thumbnail(of: gif.poster), actions: .file(gif.file))
-          output = Output(file: gif.file, poster: gif.poster)
+          output = Output(file: gif.file, poster: gif.poster, identity: gif.identity)
         case .compress:
           let saved = try await VideoExport.compress(
             video,
-            to: VideoExport.compressedTarget(for: video, in: video.deletingLastPathComponent())
+            to: VideoExport.compressedTarget(for: video, in: video.deletingLastPathComponent()),
+            expectedRevision: expectedRevision
           ) { percent in
             island?.progress(
               progress, detail: "\(ShelfCard.progressDetail(percent))",

@@ -50,6 +50,8 @@ nonisolated struct Transcript: Codable, Equatable, Sendable {
   var summary: String?
   /// 转的是哪个文件（文件名）：录音旁边的 .md 认它，a.mp4 和 a.m4a 不会互相当成自己的；读回来没有这一项是空的
   var media = ""
+  /// 可验证的媒体关联键。旧文字稿无此字段。
+  var mediaKey: String?
 
   /// 全文（段与段空一行；分了说话人的段前面带「我：」），拷贝全文、纯文本导出用
   var plainText: String {
@@ -147,7 +149,8 @@ nonisolated extension Transcript {
   func markdown(title: String, language: String) -> String {
     var lines = [
       "\(Self.marker) locale=\(locale) duration=\(String(format: "%.1f", duration)) "
-        + "created=\(Int(created.timeIntervalSince1970)) media=\(Self.encode(media)) -->",
+        + "created=\(Int(created.timeIntervalSince1970)) media=\(Self.encode(media))"
+        + (mediaKey.map { " mediaKey=\($0)" } ?? "") + " -->",
       "# \(title)",
       "",
       String(localized: "> 转文字：\(language) · 本机识别 · \(Self.stamp(duration))"),
@@ -199,6 +202,7 @@ nonisolated extension Transcript {
     duration = number("duration", in: 0...10_000_000)
     created = Date(timeIntervalSince1970: number("created", in: 0...4_000_000_000))
     media = field("media").flatMap { $0.removingPercentEncoding } ?? ""
+    mediaKey = field("mediaKey")
     var summaryLines = 0..<0
     if let a = lines.firstIndex(of: Self.summaryStart),
       let b = lines.firstIndex(of: Self.summaryEnd),

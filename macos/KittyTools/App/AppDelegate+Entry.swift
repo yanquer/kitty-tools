@@ -583,10 +583,15 @@ extension AppDelegate {
       return
     }
     // 刚录完、边录边转的文字稿还在收尾（最多十几秒）：等它写好再开，直接打开它、不整篇重转
-    guard let pending = liveFinishing else { return transcribeCenter.open(media) }
-    Task {
-      await pending.value
-      transcribeCenter.open(media)
+    if media.count == 1, let file = media.first {
+      guard let revision = TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey
+      else {
+        island.show("文件已经不在了", tone: .warning, symbol: TranscribeCenter.symbol)
+        return
+      }
+      transcribeCenter.open(file, expectedRevision: revision, after: liveFinishing)
+      return
     }
+    transcribeCenter.open(media, after: liveFinishing)
   }
 }
