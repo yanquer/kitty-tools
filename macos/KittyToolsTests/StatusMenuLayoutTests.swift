@@ -65,7 +65,9 @@ struct StatusMenuLayoutTests {
     let shots = submenu(list, "截图与录制")?.children ?? []
     #expect(submenu(shots, "快捷截图")?.actions == QuickScreenshot.Action.allCases.map(HotKeyAction.quickScreenshot))
     #expect(submenu(shots, "图片处理")?.actions == [.imageEditFile, .imageEditClipboard, .imageCompose])
-    let windows = submenu(list, "窗口与演示")?.children ?? []
+    let windows = submenu(list, "桌面工具")?.children ?? []
+    #expect(windows.contains(.action(.appUninstaller)))
+    #expect(submenu(entries(all.subtracting([.appUninstaller])), "窗口与演示") != nil)
     #expect(windows.contains(.action(.launchpad)) && windows.contains(.action(.presentation)))
     #expect(submenu(windows, "窗口切换")?.actions == [
       .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,

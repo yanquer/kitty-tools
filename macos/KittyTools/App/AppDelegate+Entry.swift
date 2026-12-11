@@ -266,6 +266,7 @@ extension AppDelegate {
     case .windowLayout(let layout):
       windowLayout.run(layout, cycle: byKey ? hotKeys.layoutCycle(for: layout) : [])
     case .windowLayoutPicker: windowLayout.showPicker()
+    case .appUninstaller: showSettings(page: .appUninstaller)
     case .presentation: presentation.toggle()
     case .quickScreenshot(let action): quickScreenshot(action)
     case .imageEditFile: editExternalImage(fromClipboard: false)

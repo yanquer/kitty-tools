@@ -53,7 +53,9 @@ extension Feature {
   var pluginGroup: PluginGroup? {
     switch self {
     case .notes, .reminders, .transcribe: .notesAndReminders
-    case .launchpad, .dockPreview, .finderMenu, .island, .windowSwitcher, .windowLayout, .presentation: .desktop
+    case .launchpad, .dockPreview, .finderMenu, .island, .windowSwitcher, .windowLayout,
+      .presentation, .appUninstaller:
+      .desktop
     case .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures: .keyboardAndMouse
     case .statusScreen, .keepAwake, .bluetoothSnooze: .sleepAndScreen
     default: nil
@@ -150,6 +152,8 @@ extension Feature {
       Self.points("按最近使用顺序切换窗口", "搜索、关闭或最小化窗口")
     case .windowLayout:
       Self.points("分屏、平铺和跨屏移动", "拖到屏幕边缘吸附")
+    case .appUninstaller:
+      Self.points("搜索已安装的 App，逐项预览并选择要清理的文件", "查看启动项和特权辅助程序，逐项在访达中定位")
     case .presentation:
       Self.points("在桌面标记重点", "使用光圈、聚光灯和白板演示")
     case .finderMenu:
@@ -197,6 +201,7 @@ extension Feature {
     case .launchpad: "触控板捏合、触发角，或从菜单栏、启动器打开"
     case .windowSwitcher: "按快捷键打开窗口切换器"
     case .windowLayout: "从主界面打开窗口管理，或使用布局快捷键"
+    case .appUninstaller: "从主界面、菜单栏或启动器打开应用卸载"
     case .presentation: "从主界面打开演示画布"
     case .dockPreview: "添加后自己工作：鼠标停在程序坞的图标上"
     case .finderMenu: "添加后在访达里右键；第一次要在系统设置里打开访达扩展"
@@ -221,6 +226,7 @@ extension Feature {
     case .launchpad: "看着触控板捏合和触发角，装卸 App 时重扫一遍"
     case .windowSwitcher: "跟踪窗口焦点，按需生成窗口缩略图"
     case .windowLayout: "监听配置的窗口拖动和自动布局动作"
+    case .appUninstaller: "打开应用卸载时才扫描这台 Mac"
     case .presentation: "画布打开时才接收演示输入"
     case .dockPreview: "看着程序坞；鼠标停在图标上才截缩略图；打开了「点图标收起前台 App」才看着鼠标点在哪个图标上"
     case .finderMenu: "只在你右键时动；打开了「⌘X 剪切、⌘V 移动」才看着按给访达的这两个键，别的键不看、不记"

@@ -31,7 +31,7 @@ nonisolated enum Feature: String, CaseIterable {
   // 2026-11-13 起便签之后这几个都是插件（isPlugin），保持唤醒、睡眠关蓝牙、平滑滚动（2026-11-17）、触控板手势（2026-11-28）新加在
   // 刘海岛前面（刘海岛那一节一直排在菜单栏、快捷键页最后）
   case keepAwake, bluetoothSnooze, smoothScroll, appShortcuts, keyRemapping, trackpadGestures,
-    transcribe, island, presentation
+    transcribe, island, presentation, appUninstaller
 
   /// 同名的设置页（名字、符号、家族色从它取）
   @MainActor var page: SettingsPage { SettingsPage(rawValue: rawValue) ?? .general }
@@ -67,15 +67,17 @@ nonisolated enum Feature: String, CaseIterable {
     case .transcribe: "录音、录屏和音视频文件转成文字，能导出字幕"
     case .trackpadGestures: "三到五根手指轻点、双击、长按，单指点四个角，打开 Kitty 的功能和启动器命令"
     case .island: "点刘海叫出快捷动作，录屏计时、提醒倒数、正在播放挂在刘海两边、点开是卡片"
+    case .appUninstaller: "查看已安装的 App，预览关联文件后移到废纸篓"
     case .presentation: "在桌面画箭头、圈重点、使用激光笔和白板讲解"
     }
   }
 
   /// 插件（2026-11-12 起新的大模块；2026-11-13 起除了核心五个都是，2026-12-05 片段成了第六个核心功能）
   static let plugins: Set<Feature> = [
-    .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout, .finderMenu, .keepAwake,
+    .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout,
+    .finderMenu, .keepAwake,
     .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .transcribe,
-    .island, .presentation,
+    .island, .presentation, .appUninstaller,
   ]
   var isPlugin: Bool { Self.plugins.contains(self) }
 
@@ -120,6 +122,7 @@ nonisolated enum Feature: String, CaseIterable {
     case .island: ["刘海岛", "刘海", "灵动岛", "island", "notch", "dynamic island"]
     case .windowSwitcher: ["窗口切换", "切换窗口", "window switcher", "alt tab"]
     case .windowLayout: ["窗口管理", "窗口布局", "分屏", "window layout", "tiling"]
+    case .appUninstaller: ["应用卸载", "卸载", "软件卸载", "残留", "uninstall", "app uninstaller", "leftovers"]
     case .presentation: ["演示", "画布", "白板", "讲解", "presentation", "whiteboard"]
     default: []
     }
@@ -135,8 +138,9 @@ nonisolated enum Feature: String, CaseIterable {
   /// 点刘海，升级上来照旧能用。新装照样一个插件都没添加：seedNewInstall 把核心以外的都明写成关
   var defaultOn: Bool {
     ![
-      .windowSwitcher, .windowLayout, .presentation, .dockPreview, .finderMenu, .keepAwake, .bluetoothSnooze, .smoothScroll, .appShortcuts,
-      .keyRemapping, .trackpadGestures, .transcribe,
+      .windowSwitcher, .windowLayout, .presentation, .dockPreview, .finderMenu, .keepAwake,
+      .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .transcribe,
+      .appUninstaller,
     ]
     .contains(self)
   }

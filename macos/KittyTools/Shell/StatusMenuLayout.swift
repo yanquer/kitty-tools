@@ -60,7 +60,9 @@ enum StatusMenuLayout {
     // ③ 每一族一行
     var families: [Entry] = []
     var windowTools: [Entry] = []
-    let windowActions: Set<HotKeyAction> = [.launchpad, .windowSwitch, .windowLayoutPicker, .presentation]
+    let windowActions: Set<HotKeyAction> = [
+      .launchpad, .windowSwitch, .windowLayoutPicker, .presentation, .appUninstaller,
+    ]
     for section in sections {
       switch section.actions {
       case [.reminderNew]: families.append(.reminders)
@@ -96,7 +98,14 @@ enum StatusMenuLayout {
       families.removeAll(where: children.contains)
     }
     if windowTools.count > 1 {
-      let title = state.features.contains(.presentation) ? String(localized: "窗口与演示") : String(localized: "窗口工具")
+      let title: String
+      if state.features.contains(.appUninstaller) {
+        title = String(localized: "桌面工具")
+      } else if state.features.contains(.presentation) {
+        title = String(localized: "窗口与演示")
+      } else {
+        title = String(localized: "窗口工具")
+      }
       families.append(.submenu(title: title, actions: [], extras: [], children: windowTools))
     } else {
       families += windowTools

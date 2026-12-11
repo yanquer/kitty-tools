@@ -14,6 +14,8 @@ nonisolated enum Log {
   static let record = Logger(subsystem: subsystem, category: "record")
   /// 访达右键（FinderLink）：交给别的 App 打开没成
   static let finder = Logger(subsystem: subsystem, category: "finder")
+  /// 应用卸载的扫描范围与废纸篓操作结果。
+  static let uninstall = Logger(subsystem: subsystem, category: "uninstall")
   /// 刘海岛（Island）：每块屏认成刘海 / 胶囊 / 系统灵动岛和它的几何（屏幕变了时写一次）
   static let island = Logger(subsystem: subsystem, category: "island")
   /// 刘海岛的正在播放（NowPlaying）：连不上服务、服务说 MediaRemote 不能用

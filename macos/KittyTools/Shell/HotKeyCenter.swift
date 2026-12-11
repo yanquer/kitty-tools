@@ -405,7 +405,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     noteFromSelection, snippets, transcribe, windowSwitch, windowSwitchPrevious, appWindowSwitch, appWindowSwitchPrevious
   case windowLayoutPicker
   case windowLayout(WindowLayoutAction)
-  case presentation
+  case presentation, appUninstaller
   case quickScreenshot(QuickScreenshot.Action)
   case imageEditFile, imageEditClipboard, imageCompose
 
@@ -421,7 +421,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
       .windowLayoutPicker,
     ] + WindowLayoutAction.allCases.map(Self.windowLayout) + [.presentation]
     + QuickScreenshot.Action.allCases.map(Self.quickScreenshot)
-    + [.imageEditFile, .imageEditClipboard, .imageCompose]
+    + [.imageEditFile, .imageEditClipboard, .imageCompose, .appUninstaller]
 
   /// 稳定存储名兼容已有快捷键、命令别名和设置文件。
   var rawValue: String {
@@ -450,6 +450,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .imageEditFile: "imageEditFile"
     case .imageEditClipboard: "imageEditClipboard"
     case .imageCompose: "imageCompose"
+    case .appUninstaller: "appUninstaller"
     case .presentation: "presentation"
     case .quickScreenshot(let action): "quickScreenshot." + action.rawValue
     case .reminderNew: "reminderNew"
@@ -525,6 +526,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .imageEditFile: "标注图片…"
     case .imageEditClipboard: "标注剪贴板图片"
     case .imageCompose: "拼图与 PDF"
+    case .appUninstaller: "应用卸载"
     case .presentation: "演示画布"
     case .quickScreenshot(let action): action.titleResource
     case .reminderNew: "新建提醒"
@@ -630,7 +632,9 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .appShortcuts: nil
     // 延时截图（第五轮体检 N2）不设默认键：要的人到 设置 › 快捷键 里自己设
     case .delayedScreenshot: nil
-    case .presentation, .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose: nil
+    case .appUninstaller, .presentation, .quickScreenshot, .imageEditFile, .imageEditClipboard,
+      .imageCompose:
+      nil
     case .windowSwitch: HotKey(keyCode: kVK_Tab, modifiers: optionKey)
     case .windowSwitchPrevious: HotKey(keyCode: kVK_Tab, modifiers: optionKey | shiftKey)
     case .appWindowSwitch: HotKey(keyCode: kVK_ANSI_Grave, modifiers: optionKey)
@@ -820,6 +824,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     // 「打开刘海岛」2026-11-13 起归刘海岛插件（原来 nil、一直在）；岛上的提示不归它
     case .island: .island
     case .home: nil
+    case .appUninstaller: .appUninstaller
     case .presentation: .presentation
     case .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose: .screenshot
     }
@@ -873,6 +878,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     // 刘海岛（2026-10-26）：2026-11-13 起归刘海岛插件，没添加时不列
     ("刘海岛", [.island]),
     ("演示画布", [.presentation]),
+    ("应用卸载", [.appUninstaller]),
     // 主界面（2026-10-29）：不属于哪个功能、一直在；菜单栏菜单里不列（菜单就是图标的另一半），主界面里也不列它自己
     ("主界面", [.home]),
   ]
@@ -943,6 +949,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .imageEditFile: "photo.badge.plus"
     case .imageEditClipboard: "clipboard"
     case .imageCompose: "square.grid.2x2"
+    case .appUninstaller: SettingsPage.appUninstaller.symbol
     case .presentation: "pencil.and.outline"
     case .quickScreenshot(let action): action.saves ? "square.and.arrow.down" : "camera"
     case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
@@ -976,6 +983,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .appShortcuts: Style.Family.keyboard
     case .windowLayoutPicker, .windowLayout: Style.Family.dockPreview
     case .island, .home: Style.Family.general
+    case .appUninstaller: SettingsPage.appUninstaller.color
     case .presentation, .quickScreenshot, .imageEditFile, .imageEditClipboard, .imageCompose:
       Style.Family.screenshot
     }

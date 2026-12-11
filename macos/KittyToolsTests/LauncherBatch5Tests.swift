@@ -293,7 +293,7 @@ struct LauncherBatch5Tests {
       "windowLayoutPicker",
     ] + WindowLayoutAction.allCases.map { "windowLayout.\($0.rawValue)" }
     let end = [
-      "keepAwake", "appShortcuts", "transcribe", "island", "presentation", "home",
+      "keepAwake", "appShortcuts", "transcribe", "island", "presentation", "appUninstaller", "home",
       "settings", "shortcuts", "about", "quit",
     ]
     #expect(plain.map(\.target) == base + screenshots + plugins + end)

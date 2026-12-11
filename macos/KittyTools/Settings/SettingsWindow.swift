@@ -23,7 +23,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   case general, clipboard, snippets, launcher, translate, screenshot, record, plugins, notes,
     reminders, statusScreen, launchpad, dockPreview, windowSwitcher, windowLayout, finderMenu, keepAwake, bluetoothSnooze,
     smoothScroll, appShortcuts, keyRemapping, trackpadGestures, transcribe,
-    island, presentation,
+    island, presentation, appUninstaller,
     hotkeys, about
 
   var id: String { rawValue }
@@ -131,6 +131,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .reminders: "提醒"
     case .windowSwitcher: "窗口切换"
     case .windowLayout: "窗口管理"
+    case .appUninstaller: "应用卸载"
     case .presentation: "演示画布"
     case .dockPreview: "程序坞预览"
     case .finderMenu: "访达右键"
@@ -168,6 +169,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .reminders: "kitty.reminders"
     case .windowSwitcher: "rectangle.on.rectangle"
     case .windowLayout: "rectangle.split.2x2"
+    case .appUninstaller: "trash"
     case .presentation: "pencil.and.outline"
     case .dockPreview: "kitty.dock.preview"
     case .finderMenu: "kitty.finder.menu"
@@ -203,7 +205,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .windowLayout: Style.Family.dockPreview
     case .presentation: Style.Family.screenshot
     case .dockPreview: Style.Family.dockPreview
-    case .finderMenu: Style.Family.finderMenu
+    case .finderMenu, .appUninstaller: Style.Family.finderMenu
     case .keepAwake: Style.Family.keepAwake
     case .bluetoothSnooze: Style.Family.bluetoothSnooze
     // 触控板手势和平滑滚动同是指点设备
@@ -265,6 +267,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
       "窗口,切换,搜索,最小化,window switcher,alt tab"
     case .windowLayout:
       "窗口,布局,分屏,吸附,window layout,tiling"
+    case .appUninstaller:
+      "应用卸载,卸载,软件,残留,废纸篓,启动项,辅助程序,uninstall,leftovers,trash"
     case .presentation:
       "演示,画板,鼠标焦点,presentation"
     case .dockPreview:

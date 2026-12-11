@@ -14,6 +14,58 @@ import UniformTypeIdentifiers
 //   TEST_RUNNER_KITTY_SNAPSHOT_ONLY=clip-,launcher-
 // 只出文件名以这些前缀开头的图（逗号分隔；别的图跳过渲染，各种摆设照做）。
 struct SnapshotProbeTests {
+  /// 用固定样例在屏外检查应用列表、后台项目和卸载清单。
+  @Test(.enabled(if: directory != nil)) func appUninstaller() throws {
+    guard let out = Self.directory else { return }
+    try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let item = LauncherItem(
+      kind: .app, target: "/Applications/Orchard Studio.app", title: "Orchard Studio",
+      subtitle: "", appBundleID: "com.example.orchard.studio")
+    let app = AppUninstaller.App(item: item, ownBundleID: nil)
+    let agent = AppUninstaller.File(
+      url: URL(filePath: "/Library/LaunchDaemons/com.example.orchard.service.plist"), kind: .background)
+    let left = AppUninstaller.File(
+      url: URL(filePath: "/Library/PrivilegedHelperTools/com.example.old-editor.helper"), kind: .helper)
+    let inventory = UninstallInventory(
+      apps: [app], background: [
+        .init(file: agent, label: "com.example.orchard.service", executable: nil, appIDs: [app.id]),
+        .init(file: left, label: "com.example.old-editor.helper", executable: nil),
+      ], unreadable: [])
+    let identity = try #require(AppUninstaller.Identity(URL(filePath: "/bin/ls")))
+    let cache = AppUninstaller.File(
+      url: URL(filePath: "/Users/demo/Library/Caches/com.example.orchard.studio"), kind: .cache, identity: identity)
+    let preview = AppUninstaller.Preview(
+      app: app, bundle: .init(url: app.url, kind: .app, identity: identity),
+      data: [cache], background: [agent], sharedData: false)
+    let residue = UninstallResidues.Group(
+      id: "com.example.old-editor",
+      data: [.init(
+        url: URL(filePath: "/Users/demo/Library/Containers/com.example.old-editor"), kind: .container, identity: identity)],
+      background: [left])
+    let residues = UninstallResidues.Scan(groups: [residue], unreadable: [])
+    let size = NSSize(width: 620, height: 490)
+    for dark in [false, true] {
+      let suffix = dark ? "-dark" : ""
+      try snapshot(
+        AppUninstallerTab(inventory: inventory), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-list\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, showBackground: true), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-background\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, residues: residues), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-residues\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .residue(residue)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-residue-detail\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(preview), selected: [cache.id]),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-preview\(suffix).png")
+    }
+  }
+
   /// 窗口管理的设置和动作选择器只在屏外渲染，使用临时偏好，禁止操作真实窗口。
   @Test(.enabled(if: directory != nil)) func windowLayout() throws {
     guard let out = Self.directory else { return }
@@ -736,6 +788,8 @@ struct SnapshotProbeTests {
       // 没 start()：不列键盘、不碰系统的键位
       case .keyRemapping: AnyView(KeyRemappingTab(remapping: KeyRemapping(rulesKey: "unused")))
       case .transcribe: AnyView(EmptyView())
+      case .appUninstaller:
+        AnyView(AppUninstallerTab(inventory: UninstallInventory(apps: [], background: [], unreadable: [])))
       case .windowSwitcher: AnyView(WindowSwitcherTab())
       case .windowLayout: AnyView(WindowLayoutTab(center: hotKeys))
       case .presentation: AnyView(PresentationTab(canvas: PresentationCanvas(), toggle: {}))

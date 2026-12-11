@@ -33,7 +33,7 @@ struct HomeTests {
         .action(.statusScreen), .action(.launchpad), .action(.windowSwitch),
         .action(.windowSwitchPrevious), .action(.appWindowSwitch), .action(.appWindowSwitchPrevious),
         .action(.windowLayoutPicker), .action(.keepAwake), .action(.appShortcuts),
-        .action(.island), .action(.presentation),
+        .action(.island), .action(.presentation), .action(.appUninstaller),
       ])
     #expect(tiles.first { $0.target == .action(.screenshot) }?.key == "⌥A")
     #expect(tiles.first { $0.target == .action(.clipboard) }?.key == nil)
@@ -133,8 +133,8 @@ struct HomeTests {
     var state = LauncherItem.ActionState()
     state.features = all
     let sections = Home.sections(state: state, keys: [:])
-    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 1, 3, 5, 5, 5, 1])
-    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<40))
+    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 1, 3, 5, 5, 5, 2])
+    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<41))
     // 没传快捷键：每一行都不留快捷键那行小字（产品体检 V4）
     let rows: CGFloat = 11
     let titles: CGFloat = 6

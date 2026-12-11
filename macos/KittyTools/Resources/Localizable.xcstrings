@@ -1,6 +1,570 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "疑似残留" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possible Leftovers"
+          }
+        }
+      }
+    },
+    "这些文件未匹配到已安装的 App。请先核对来源，再选择要移到废纸篓的文件。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No installed app matched these files. Review them before selecting what to move to the Trash."
+          }
+        }
+      }
+    },
+    "部分残留扫描目录无法读取。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some folders couldn’t be scanned for leftovers."
+          }
+        }
+      }
+    },
+    "未发现疑似残留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible leftovers were found."
+          }
+        }
+      }
+    },
+    "在可读取的目录中未发现疑似残留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No possible leftovers were found in the folders that could be read."
+          }
+        }
+      }
+    },
+    "没有符合搜索条件的残留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No leftovers match your search."
+          }
+        }
+      }
+    },
+    "检测到可能仍在使用这些文件的 App，请重新扫描。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "An app may still use these files. Scan again to review them."
+          }
+        }
+      }
+    },
+    "桌面工具" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Desktop Tools"
+          }
+        }
+      }
+    },
+    "主程序" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Bundle"
+          }
+        }
+      }
+    },
+    "主程序尚未移到废纸篓。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app bundle is still in place."
+          }
+        }
+      }
+    },
+    "仅查看" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "View Only"
+          }
+        }
+      }
+    },
+    "仍在原处或未能确认" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Items Requiring Review"
+          }
+        }
+      }
+    },
+    "从主界面、菜单栏或启动器打开应用卸载" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open App Uninstaller from Home, the menu bar, or the Launcher"
+          }
+        }
+      }
+    },
+    "偏好设置文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preferences"
+          }
+        }
+      }
+    },
+    "关联文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Associated Files"
+          }
+        }
+      }
+    },
+    "另一份同标识符的应用可能还在使用这些数据。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another copy of the app may still use this data."
+          }
+        }
+      }
+    },
+    "另一份应用正在共用这些数据。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Another copy of the app shares this data."
+          }
+        }
+      }
+    },
+    "后台组件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Background Components"
+          }
+        }
+      }
+    },
+    "启动配置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch Configuration"
+          }
+        }
+      }
+    },
+    "启动配置和特权辅助程序需要单独处理。可用原厂卸载器，或在访达中检查文件。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch configurations and privileged helper tools need separate handling. Use the vendor’s uninstaller or inspect the files in Finder."
+          }
+        }
+      }
+    },
+    "将移动 %lld 项" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Move %lld item"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Move %lld items"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "已安装的 App" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed Apps"
+          }
+        }
+      }
+    },
+    "已将 %lld 项移到废纸篓" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Moved %lld item to the Trash"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "Moved %lld items to the Trash"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "应用卸载" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Uninstaller"
+          }
+        }
+      }
+    },
+    "应用卸载,卸载,软件,残留,废纸篓,启动项,辅助程序,uninstall,leftovers,trash" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "app,uninstall,software,leftovers,trash,launch agents,helper tools"
+          }
+        }
+      }
+    },
+    "应用容器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Container"
+          }
+        }
+      }
+    },
+    "应用已变更，请重新扫描。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The app has changed. Scan again to review it."
+          }
+        }
+      }
+    },
+    "应用支持文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Application Support"
+          }
+        }
+      }
+    },
+    "应用程序目录中没有找到 App。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No apps were found in the Applications folders."
+          }
+        }
+      }
+    },
+    "打开应用卸载时才扫描这台 Mac" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scans this Mac when you open App Uninstaller"
+          }
+        }
+      }
+    },
+    "搜索名称或标识符" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search names or identifiers"
+          }
+        }
+      }
+    },
+    "搜索已安装的 App，逐项预览并选择要清理的文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find installed apps and choose which associated files to move to the Trash"
+          }
+        }
+      }
+    },
+    "文件已移动或替换，请重新扫描。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The file was moved or replaced. Scan again to review it."
+          }
+        }
+      }
+    },
+    "未关联的后台项目" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unlinked Background Items"
+          }
+        }
+      }
+    },
+    "未发现未关联的后台项目。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No unlinked background items were found."
+          }
+        }
+      }
+    },
+    "查看「%@」的清单" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review files for “%@”"
+          }
+        }
+      }
+    },
+    "查看启动项和特权辅助程序，逐项在访达中定位" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Find launch items and privileged helper tools in Finder"
+          }
+        }
+      }
+    },
+    "查看已安装的 App，预览关联文件后移到废纸篓" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "See installed apps and review their files before moving them to the Trash"
+          }
+        }
+      }
+    },
+    "查看清单…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review Files…"
+          }
+        }
+      }
+    },
+    "正在扫描…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scanning…"
+          }
+        }
+      }
+    },
+    "正在移到废纸篓…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Moving to the Trash…"
+          }
+        }
+      }
+    },
+    "没有符合搜索条件的 App。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No apps match your search."
+          }
+        }
+      }
+    },
+    "没有符合搜索条件的后台项目。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No background items match your search."
+          }
+        }
+      }
+    },
+    "没有项目移到废纸篓。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No items were moved to the Trash."
+          }
+        }
+      }
+    },
+    "特权辅助程序" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Privileged Helper Tool"
+          }
+        }
+      }
+    },
+    "将移到废纸篓" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Will Move to the Trash"
+          }
+        }
+      }
+    },
+    "窗口状态" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saved Window State"
+          }
+        }
+      }
+    },
+    "缓存文件" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Caches"
+          }
+        }
+      }
+    },
+    "请先退出这个 App" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit the App First"
+          }
+        }
+      }
+    },
+    "这个应用无法从此处卸载。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This app can’t be uninstalled here."
+          }
+        }
+      }
+    },
+    "这些项目尚未关联到列表中的 App。确认来源后，可用原厂卸载器或在访达中检查。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No app in the list is linked to these items. Verify where they came from before using the vendor’s uninstaller or inspecting them in Finder."
+          }
+        }
+      }
+    },
+    "退出后再移到废纸篓。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Quit the app before moving it to the Trash."
+          }
+        }
+      }
+    },
+    "部分启动目录无法读取。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some launch folders couldn’t be read."
+          }
+        }
+      }
+    },
+    "重新扫描" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Scan Again"
+          }
+        }
+      }
+    },
     "无法保留可编辑标注，请重试" : {
       "localizations" : {
         "en" : {
