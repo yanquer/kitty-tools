@@ -23,9 +23,23 @@ nonisolated enum AppUninstaller {
       let stem = url.deletingPathExtension().lastPathComponent
       return bundleName?.caseInsensitiveCompare(stem) == .orderedSame
     }
+    /// 系统卷与受保护的 Apple 目录都算系统应用。应用程序目录里的 Safari 可能是指向系统卷的链接。
+    var isSystemApplication: Bool {
+      Self.isSystemLocation(url.standardizedFileURL.path)
+        || Self.isSystemLocation(url.resolvingSymlinksInPath().standardizedFileURL.path)
+    }
+
     var canRemove: Bool {
-      bundleKey != nil && bundleKey != ownBundleID?.lowercased()
-        && !id.hasPrefix("/System/") && !id.hasPrefix("/Library/Apple/")
+      bundleKey != nil && bundleKey != ownBundleID?.lowercased() && !isSystemApplication
+    }
+
+    /// APFS 数据卷也可通过挂载路径访问，先还原为正常路径，再判断受保护的目录。
+    private static func isSystemLocation(_ path: String) -> Bool {
+      let dataVolume = "/System/Volumes/Data"
+      let location =
+        path.hasPrefix(dataVolume + "/") ? String(path.dropFirst(dataVolume.count)) : path
+      return location.hasPrefix("/System/") || location.hasPrefix("/Library/Apple/")
+        || location.hasPrefix("/private/preboot/Cryptexes/")
     }
 
     /// 找运行中的具体包；系统未返回路径时按 ID 保守拦截。

@@ -27,12 +27,16 @@ struct SnapshotProbeTests {
         kind: .app, target: "/Applications/.Orchard-before-update.app", title: ".Orchard-before-update",
         subtitle: "", appBundleID: item.appBundleID),
       ownBundleID: nil, bundleName: "Orchard Studio", version: "3.0.17")
+    let system = AppUninstaller.App(
+      item: .init(kind: .app, target: "/System/Applications/Calculator.app", title: "Calculator",
+        subtitle: "", appBundleID: "com.apple.calculator"),
+      ownBundleID: nil)
     let agent = AppUninstaller.File(
       url: URL(filePath: "/Library/LaunchDaemons/com.example.orchard.service.plist"), kind: .background)
     let left = AppUninstaller.File(
       url: URL(filePath: "/Library/PrivilegedHelperTools/com.example.old-editor.helper"), kind: .helper)
     let inventory = UninstallInventory(
-      apps: [copy, app], background: [
+      apps: [copy, app, system], background: [
         .init(file: agent, label: "com.example.orchard.service", executable: nil, appIDs: [app.id]),
         .init(file: left, label: "com.example.old-editor.helper", executable: nil),
         .init(
@@ -72,6 +76,9 @@ struct SnapshotProbeTests {
       try snapshot(
         AppUninstallerTab(inventory: inventory, initialQuery: "before-update"), size: size, dark: dark,
         to: "\(out)/app-uninstaller-copies\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, initialQuery: "calculator"), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-system-apps\(suffix).png")
       try snapshot(
         AppUninstallerTab(inventory: inventory, showBackground: true), size: size, dark: dark,
         to: "\(out)/app-uninstaller-background\(suffix).png")

@@ -365,6 +365,50 @@ struct AppUninstallerTests {
     #expect(FileManager.default.fileExists(atPath: scripts.path))
   }
 
+  /// 系统应用的链接与副本走各自路径，单独安装的 Apple 应用仍可卸载。
+  @Test func separatesProtectedSystemAppsFromIndependentlyInstalledApps() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let system = URL(filePath: "/System/Applications/Calculator.app")
+    let alias = fixture.root.appending(path: "Calculator Alias.app")
+    try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: system)
+    let calculatorID = "com.apple.calculator"
+    let builtIn = AppUninstaller.App(
+      item: .init(
+        kind: .app, target: alias.path, title: "Calculator", subtitle: "", appBundleID: calculatorID
+      ),
+      ownBundleID: nil)
+    let copy = try fixture.app("Calculator Copy", bundleID: calculatorID)
+    let pages = try fixture.app("Pages", bundleID: "com.apple.iWork.Pages")
+    let dataVolume = AppUninstaller.App(
+      item: .init(
+        kind: .app, target: "/System/Volumes/Data/Applications/Synthetic Pages.app",
+        title: "Synthetic Pages", subtitle: "", appBundleID: "com.apple.iWork.Pages"),
+      ownBundleID: nil)
+    let appleSupport = AppUninstaller.App(
+      item: .init(
+        kind: .app, target: "/Library/Apple/System Helper.app",
+        title: "System Helper", subtitle: "", appBundleID: "org.example.systemhelper"),
+      ownBundleID: nil)
+    let inventory = UninstallInventory(
+      apps: [builtIn, copy, pages, dataVolume, appleSupport], background: [], unreadable: [])
+    #expect(builtIn.isSystemApplication && !builtIn.canRemove)
+    #expect(appleSupport.isSystemApplication && !appleSupport.canRemove)
+    #expect(pages.canRemove && !pages.isSystemApplication)
+    #expect(dataVolume.canRemove && !dataVolume.isSystemApplication)
+    #expect(inventory.systemAppGroups.count == 2)
+    #expect(
+      inventory.appGroups.first { $0.primary.bundleID == calculatorID }?.primary.id == copy.id)
+    #expect(
+      inventory.systemAppGroups.first { $0.primary.bundleID == calculatorID }?.primary.id
+        == builtIn.id)
+    #expect(
+      Set(inventory.appGroups.map(\.id)).isDisjoint(with: Set(inventory.systemAppGroups.map(\.id))))
+    let plan = await AppUninstaller.preview(
+      builtIn, inventory: inventory, registeredCopies: [copy.url], userLibrary: fixture.library)
+    #expect(!plan.bundle.canRemove)
+  }
+
   /// 隐藏的历史包和正常安装按 Bundle ID 归入一组，仍能用原路径搜到指定副本。
   @Test func groupsHiddenCopiesUnderTheirInstalledApplication() {
     let installed = listedApp("Stats", version: "3.0.22")
