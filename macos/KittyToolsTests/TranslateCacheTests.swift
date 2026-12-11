@@ -40,6 +40,48 @@ struct TranslateCacheTests {
     #expect(cache.text(for: key("new"), now: start + .seconds(62)) == "新")
   }
 
+  /// 从在线切到仅离线时，同一句必须重新走服务入口；原模式可独立命中缓存。
+  @Test func systemTranslationCachesEachModeSeparately() async throws {
+    var system = TranslateService.builtin(.apple)
+    system.isEnabled = true
+    let coordinator = TranslateCoordinator(
+      services: TranslateServiceStore(services: [system]),
+      history: try HistoryStore(db: Database(path: ":memory:")))
+    var mode = AppleTranslation.Mode.online
+    var route = AppleTranslation.Mode.online
+    var calls = 0
+    coordinator.appleMode = { mode }
+    coordinator.appleAutomaticRoute = { _ in route }
+    coordinator.collapsed = { [] }
+    coordinator.stream = { _, _ in
+      calls += 1
+      let text = (mode == .automatic ? route : mode).rawValue
+      return AsyncThrowingStream { $0.yield(text); $0.finish() }
+    }
+    func translate() async throws {
+      coordinator.translate("A sentence to translate", fromCopy: true)
+      for _ in 0..<2000 where coordinator.isRunning {
+        try await Task.sleep(for: .milliseconds(2))
+      }
+    }
+    try await translate()
+    #expect(calls == 1 && coordinator.cards.map(\.state) == [.done("online")])
+    mode = .offline
+    try await translate()
+    #expect(calls == 2 && coordinator.cards.map(\.state) == [.done("offline")])
+    mode = .online
+    try await translate()
+    #expect(calls == 2 && coordinator.cards.map(\.state) == [.done("online")])
+    mode = .automatic
+    try await translate()
+    #expect(calls == 3 && coordinator.cards.map(\.state) == [.done("online")])
+    route = .offline
+    try await translate()
+    #expect(calls == 4 && coordinator.cards.map(\.state) == [.done("offline")])
+    try await translate()
+    #expect(calls == 4)
+  }
+
   @Test func panelReusesFinishedResults() async throws {
     var ai = TranslateService.newAI()
     ai.isEnabled = true

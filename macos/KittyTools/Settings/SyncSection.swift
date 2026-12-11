@@ -47,6 +47,7 @@ struct SyncSection: View {
   @State private var stopping = false
   /// 「更新密码…」的表单开着
   @State private var updatingPassword = false
+  @State private var switchingToICloud = false
 
   /// 连服务器时「停止同步…」的确认框（截图自检照同样的字画一个系统确认框）
   static let stopTitle: LocalizedStringResource = "停止和服务器同步？"
@@ -64,13 +65,47 @@ struct SyncSection: View {
     Section {
       Toggle(
         isOn: Binding { syncer.iCloudEnabled } set: { enabled in
-          if enabled { syncer.enableICloud() } else { syncer.disable() }
+          if !enabled {
+            syncer.disableICloud()
+          } else if syncer.isEnabled || syncer.server != nil {
+            switchingToICloud = true
+          } else {
+            syncer.enableICloud()
+          }
         }
       ) {
         Text("iCloud 同步")
-        Text("使用同一 Apple 账户的 Mac 通过 iCloud 云盘同步")
-        if syncer.iCloudEnabled, syncer.folder == nil, let trouble {
-          Text(trouble).foregroundStyle(.orange)
+        if syncer.isSwitchingToICloud {
+          if syncer.folder != nil || syncer.server != nil {
+            Text("正在检查 iCloud，同步继续使用原连接…")
+          } else {
+            Text("正在检查 iCloud 同步库…")
+          }
+        } else if let problem = syncer.iCloudSwitchProblem {
+          if syncer.folder != nil || syncer.server != nil {
+            Text("iCloud 切换失败，已保留原连接。\(problem)").foregroundStyle(.orange)
+          } else {
+            Text("暂时无法加入 iCloud 同步。\(problem)").foregroundStyle(.orange)
+          }
+        } else if !syncer.iCloudEnabled, syncer.isEnabled || syncer.server != nil {
+          Text("开启后将替换当前同步方式")
+        } else {
+          Text("使用同一 Apple 账户的 Mac 通过 iCloud 云盘同步")
+        }
+        if syncer.iCloudEnabled, syncer.folder == nil, syncer.pendingICloudJoin == nil {
+          Text(statusLine)
+          if let trouble { Text(trouble).foregroundStyle(.orange) }
+        }
+      }
+      .disabled(syncer.isSwitchingToICloud || syncer.pendingICloudJoin != nil)
+      .confirmationDialog("切换到 iCloud 同步？", isPresented: $switchingToICloud) {
+        Button("切换到 iCloud") { syncer.enableICloud() }
+        Button("取消", role: .cancel) {}
+      } message: {
+        if syncer.server != nil {
+          Text("将停止 WebDAV 同步并移除本机保存的服务器密码和镜像。服务器和这台 Mac 上的数据会保留。")
+        } else {
+          Text("将停止使用当前同步文件夹，改用 iCloud 云盘中的固定目录。原文件夹和这台 Mac 上的数据会保留。")
         }
       }
       if let folder = syncer.folder {
@@ -152,6 +187,20 @@ struct SyncSection: View {
       SectionFootnote(
         "勾上的几类在几台电脑之间保持一样，取消一类只是不再同步它。翻译密钥使用随机密钥加密，解密密钥由同一 Apple 账户的 iCloud 钥匙串传递；其他内容以文本文件和图片保存在同步文件夹（连服务器时是服务器上那个文件夹）里，能打开这个文件夹的人都看得到。每台电脑只往自己的那份里写、读所有电脑的，改动一般几十秒到几分钟传过去（看同步盘多快；连服务器时大约一分钟一轮）。两台都改了同一条时，后改的留下（便签的另一版放进「最近删除」）；别处删掉的片段、收藏和生词，这台 Mac 上只是不再收藏；一轮要删的太多会先停下来问。停止同步后，文件夹里的东西留着，这台 Mac 上的也不动。"
       )
+    }
+    .confirmationDialog(
+      "和 iCloud 上已经在同步的电脑合在一起？",
+      isPresented: Binding {
+        syncer.pendingICloudJoin != nil
+      } set: {
+        if !$0 { Task { @MainActor in syncer.dismissICloudJoin() } }
+      },
+      presenting: syncer.pendingICloudJoin
+    ) { joining in
+      Button("合在一起") { syncer.confirmICloudJoin(joining) }
+      Button("取消", role: .cancel) {}
+    } message: { joining in
+      Text(Self.joinMessage(devices: joining.devices, notes: joining.notes))
     }
   }
 
@@ -427,6 +476,8 @@ struct SyncSection: View {
         syncer.server == nil
           ? String(localized: "找不到同步文件夹：没接上、被挪走或删了，找到了自己接着同步")
           : String(localized: "服务器上找不到同步的那个文件夹：被挪走或删了，找到了自己接着同步")
+      case .notTheFolder where syncer.iCloudEnabled:
+        String(localized: "iCloud 同步记录缺失或已变更。请等待云盘下载完成，或从云盘历史版本恢复同步记录。")
       case .notTheFolder:
         syncer.server == nil
           ? String(localized: "同步文件夹里的同步记录被换掉或删了：先停止同步，再选一个新的空文件夹（每台电脑都换过去）")

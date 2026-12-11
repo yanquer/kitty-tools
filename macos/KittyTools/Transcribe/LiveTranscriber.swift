@@ -193,17 +193,30 @@ nonisolated struct LiveTimeline: Equatable, Sendable {
     return before
   }
 
+  /// 各次开录在连续文字稿中的区间。未显式结束的最后一段使用录制时长。
+  func fileRanges(duration: Double) -> [Range<Double>] {
+    var offset = 0.0
+    return spans.map { span in
+      let end = min(duration, offset + max(0, span.end.map { $0 - span.start } ?? duration))
+      let range = offset..<max(offset, end)
+      offset = range.upperBound
+      return range
+    }
+  }
+
   /// 一段文字稿（连同逐字时间）换到文件的时间上
   func mapped(_ segment: Transcript.Segment) -> Transcript.Segment {
     var out = segment
     out.start = fileTime(segment.start)
     out.end = max(out.start, fileTime(segment.end))
-    out.words = segment.words.map {
-      var word = $0
-      word.start = fileTime($0.start)
-      word.end = max(word.start, fileTime($0.end))
+    func mappedWord(_ source: Transcript.Word) -> Transcript.Word {
+      var word = source
+      word.start = fileTime(source.start)
+      word.end = max(word.start, fileTime(source.end))
       return word
     }
+    out.words = segment.words.map(mappedWord)
+    out.originalWords = segment.originalWords.map(mappedWord)
     return out
   }
 
@@ -487,6 +500,7 @@ struct LiveHooks {
         fixed != target.text, TranscriptAI.accepts(target.text, fixed)
       else { continue }
       finals[i].original = target.text
+      finals[i].originalWords = target.words
       finals[i].text = fixed
       finals[i].words = []
     }

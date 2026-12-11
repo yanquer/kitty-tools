@@ -571,7 +571,11 @@ struct SelectionInteractionTests {
     #expect(toolbar.frame.origin == CGPoint(x: auto.x, y: auto.y + 300))
     // 双击把手：回到贴着（挪过的）选区
     try Self.forwardDrag(h, from: try Self.gripCenter(h), clicks: 2)
-    #expect(toolbar.frame.origin == CGPoint(x: auto.x + 20, y: auto.y + 10))
+    let newSelection = try #require(h.view.selection)
+    let automatic = SelectionView.toolbarPlacement(
+      size: toolbar.frame.size, selection: newSelection, in: h.view.bounds,
+      alignRight: Prefs.toolbarAlignsRight(h.styles))
+    #expect(toolbar.frame.origin == automatic.origin && toolbar.frame.minY == auto.y + 10)
     // 拖出屏幕：夹回屏内 10
     try Self.forwardDrag(h, from: try Self.gripCenter(h), by: CGVector(dx: -2000, dy: -2000))
     #expect(toolbar.frame.origin == CGPoint(x: 10, y: 10))
@@ -1465,8 +1469,8 @@ struct SelectionInteractionTests {
     }
   }
 
-  // 截图里按 R 切到录屏（评审）：吸管不取了、放大镜不再挂着截图的色值卡
-  @Test func switchingToRecordDropsColorCard() throws {
+  // 截图切录屏会结束标注吸管；录屏框选仍支持本地的放大镜取色。
+  @Test func switchingToRecordEndsAnnotationEyedropper() throws {
     let h = Harness()
     h.makeSelection()
     h.view.tool = .rectangle
@@ -1475,7 +1479,11 @@ struct SelectionInteractionTests {
     #expect(h.view.magnifierHeight > SelectionView.loupeSide)
     h.key(kVK_ANSI_R, "r")
     #expect(h.recordBar != nil)
-    #expect(h.view.magnifierHeight == SelectionView.loupeSide && !h.view.showsMagnifier)
+    #expect(!h.view.pickingColor && !h.view.showsMagnifier)
+    #expect(h.view.showsColorCard && h.view.magnifierHeight > SelectionView.loupeSide)
+    h.rightClick(CGPoint(x: 950, y: 650))
+    h.move(CGPoint(x: 500, y: 450))
+    #expect(h.view.showsMagnifier && h.view.showsColorCard)
   }
 
   // 第五轮体检 N1：单击选中整扇窗口、开着「窗口截图带阴影」时出图带上窗口号（WindowShot 换成单独截的那张）；
@@ -1509,6 +1517,32 @@ struct SelectionInteractionTests {
     bar.styles.set(true, forKey: Prefs.screenshotWindowShadow)
     bar.click(CGPoint(x: 600, y: 785))
     #expect(bar.view.clickedWindow == nil)
+  }
+
+  /// 普通框选的命令在结果交回前就固定代数。出图流程读到的是动作当时的票号。
+  @Test(arguments: [RegionSelector.Action.copy, .save, .saveAs])
+  func selectionKeepsClipboardTicketAcrossItsContinuation(_ action: RegionSelector.Action)
+    async throws
+  {
+    let board = NSPasteboard(name: .init("kitty-selection-ticket-\(UUID())"))
+    defer { board.releaseGlobally() }
+    let harness = Harness()
+    harness.makeSelection()
+    harness.session.prepareClipboard = { capture in
+      #expect(capture.action == action)
+      return (.init(sequence: 1, pasteboard: board), nil)
+    }
+    let outcome = await harness.outcome(of: {
+      harness.view.output(action)
+      board.clearContents()
+      board.setString("另一个 App 的新内容", forType: .string)
+    })
+    guard case .capture(let captured)? = outcome else {
+      Issue.record("截图命令没有交回图")
+      return
+    }
+    #expect(captured.clipboard?.ticket.isCurrent(sequence: 1, pasteboard: board) == false)
+    #expect(board.string(forType: .string) == "另一个 App 的新内容")
   }
 
   // 2026-11-20 用户：悬停时是圆角、单击选中后变直角。框的形状就是出图的形状：开着「窗口截图带阴影」时整扇窗口悬停和

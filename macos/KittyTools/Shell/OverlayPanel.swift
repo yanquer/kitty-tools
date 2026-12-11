@@ -99,11 +99,17 @@ final class OverlayPanel: NSPanel {
     self.frameName = frameName
     self.topAnchored = topAnchored
     // 要第一下点击的才换成子类（别的面板照旧是系统的宿主，StyleTests 按类型数）
-    let hosting: NSHostingView<PanelRoot<Content>> =
-      firstMouse
-      ? FirstMouseHost(rootView: PanelRoot(content: content))
-      : NSHostingView(rootView: PanelRoot(content: content))
-    hosting.sizingOptions = []  // 窗口大小由这里定，不让 SwiftUI 的理想尺寸反推窗口
+    let contentRoot = PanelRoot(content: content)
+    let hosting: NSView
+    if firstMouse {
+      let host = FirstMouseHost(rootView: AnyView(contentRoot))
+      host.sizingOptions = []
+      hosting = host
+    } else {
+      let host = NSHostingView(rootView: contentRoot)
+      host.sizingOptions = []
+      hosting = host
+    }
     hosting.wantsLayer = true
     host = hosting
     // styleMask 必须在 init 里一次写全：.nonactivatingPanel 初始化后再加不生效
@@ -903,7 +909,8 @@ final class PanelStandIn: NSPanel {
 }
 
 /// 面板不是 key 时第一下点击也交给内容的宿主（同程序坞预览的 PreviewHost）
-private final class FirstMouseHost<Content: View>: NSHostingView<PanelRoot<Content>> {
+/// 和录屏的 PassiveHost 一样，用具体的根视图类型避开 Xcode 26 优化泛型宿主析构时的崩溃。
+private final class FirstMouseHost: NSHostingView<AnyView> {
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 

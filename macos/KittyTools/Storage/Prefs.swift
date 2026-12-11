@@ -448,6 +448,8 @@ enum Prefs {
   /// 用户选择的 iCloud 同步开关及本机账户标识，只留本机，不注册默认值。
   nonisolated static let syncICloudEnabled = "syncICloudEnabled"
   nonisolated static let syncICloudAccount = "syncICloudAccount"
+  /// 新库完成首轮前核对实际读到的设备，跨重启保留这次确认状态。
+  nonisolated static let syncICloudUnconfirmedLibrary = "syncICloudUnconfirmedLibrary"
   /// 这台电脑上不同步的几部分（全局同步 A3：设置页每类一个勾；"notes" 和 SyncRecords.Kind 的名字），同样是这台电脑自己的
   /// 状态、不注册默认值（没有 = 都同步）
   nonisolated static let syncSkipped = "syncSkipped"
@@ -655,6 +657,8 @@ enum Prefs {
   /// 新装时按这台的键盘布局替用户空着的默认快捷键（HotKeyAction 的 rawValue 列表；第五轮体检 E9，HotKeyAction.seedNewInstall）：
   /// 没存过 `hotkey.<动作>` 的当没设。跟着这台 Mac 的布局走：不注册默认值（不导出、不同步）
   nonisolated static let hotkeysWithheld = "hotkeysWithheld"
+  /// 本机根据新默认键重算布局保护的版本标记。
+  nonisolated static let hotkeysWithheldMacOSBaseline = "hotkeysWithheldMacOSBaseline"
   /// 欢迎引导做到了第几屏（OnboardingView.Screen 的 rawValue）：没走完就退出、下次接着开时从哪一屏起（E1）；走完删掉。
   /// 这台电脑自己的状态，不注册默认值
   nonisolated static let onboardingScreen = "onboardingScreen"
@@ -914,7 +918,7 @@ enum Prefs {
       translateCopyToTranslate: false,
       translateCopyTwice: false,
       translateSystemDictionary: true,
-      translateAppleMode: AppleTranslation.Mode.automatic.rawValue,
+      translateAppleMode: AppleTranslation.defaultMode.rawValue,
       translateWordMode: true,
       translateWordRecording: true,
       translateWordAccent: "us",
@@ -1133,8 +1137,9 @@ enum Prefs {
   ) {
     // 只看用户自己存过的值（registerDefaults 给的默认不在持久域里）
     let domain = domainName.flatMap(defaults.persistentDomain(forName:)) ?? [:]
-    if domain[screenshotCursor] == nil, let previous = domain[screenshotShowsCursorLegacy] as? Bool {
-      defaults.set(previous, forKey: screenshotCursor)
+    if let previous = domain[screenshotShowsCursorLegacy] as? Bool {
+      if domain[screenshotCursor] == nil { defaults.set(previous, forKey: screenshotCursor) }
+      defaults.removeObject(forKey: screenshotShowsCursorLegacy)
     }
     if domain[clipboardExcludedBundleIDs] == nil,
       let old = domain[clipboardExcludedAppsLegacy] as? [String]

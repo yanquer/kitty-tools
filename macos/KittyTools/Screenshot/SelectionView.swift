@@ -41,6 +41,8 @@ final class SelectionView: NSView, NSTextViewDelegate {
   /// 和 windows 一一对应：窗口号（单击选中整扇窗口、出图时单独截它带透明圆角和阴影，WindowShot）；没有的 nil。
   /// 空的 = 都没有（单测、截图自检的默认）
   let windowIDs: [CGWindowID?]
+  /// 冻结时的指针区域，以本屏视图坐标保存。
+  let cursor: ScreenshotCursor?
   /// 单击选中的那扇窗口（第五轮体检 N1）：窗口号和当时的选区。选区之后再动过（拖边、挪、方向键）就和它对不上，
   /// 出图照旧按矩形裁
   var clickedWindow: (id: CGWindowID, frame: CGRect, index: Int)?
@@ -313,13 +315,14 @@ final class SelectionView: NSView, NSTextViewDelegate {
 
   init(
     image: CGImage, windows: [CGRect] = [], owners: [[pid_t]] = [],
-    windowIDs: [CGWindowID?] = [], session: SelectionSession,
+    windowIDs: [CGWindowID?] = [], cursor: ScreenshotCursor? = nil, session: SelectionSession,
     keepsColors keeps: Bool? = nil, showsHint shows: Bool? = nil, loupe: Prefs.Loupe? = nil
   ) {
     self.image = image
     self.windows = windows
     self.owners = owners
     self.windowIDs = windowIDs
+    self.cursor = cursor
     self.session = session
     keepsColors = keeps ?? UserDefaults.standard.bool(forKey: Prefs.screenshotKeepsColors)
     showsHint = shows ?? UserDefaults.standard.bool(forKey: Prefs.screenshotShowsHint)
@@ -513,7 +516,7 @@ final class SelectionView: NSView, NSTextViewDelegate {
   var hintLayout: (frame: CGRect, text: String) { (hint.frame, hint.text) }
   /// 按住 ⌘ 的十字准线画着没有（交互测试读它）
   var showsCrosshair: Bool { crossLight.path != nil }
-  /// 放大镜下面贴不贴色值卡：截图时按设置（放大镜和色值）；吸管取色时一定贴。录屏、截图翻译 / 识字没有
+  /// 截图和录屏按放大镜设置显示色值卡；吸管取色时一定显示。截图翻译和识字不显示。
   var showsColorCard: Bool { adjusts && (loupeStyle == .full || pickingColor) }
   var magnifierFrame: CGRect { magnifier.frame }
 

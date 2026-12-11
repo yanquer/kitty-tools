@@ -14,6 +14,7 @@
 
 import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import OSLog
 import UniformTypeIdentifiers
@@ -91,6 +92,8 @@ import UniformTypeIdentifiers
     var bytes: Int = 0
     /// 透明圆角带阴影的窗口截图（第五轮体检 N1）：再钉出来时不套圆角和描边、圆钮放在窗口里；裁过就不算了
     var isWindow = false
+    /// 窗口留边随转向变化，只存正交变换的线性部分。
+    var windowPose: ImageTransform.Pose?
     /// 本机标签跟着历史编号和清理策略，与文件路径无关。
     var tags: [String] = []
 
@@ -131,7 +134,7 @@ import UniformTypeIdentifiers
         annotations TEXT, -- [Annotation] 的 JSON（拍板 A1）
         pinned_at REAL, bytes INTEGER NOT NULL DEFAULT 0,
         frame TEXT, -- 当初框的那一块（NSStringFromRect），钉回原位用
-        window INTEGER, tags TEXT) -- 1 = 透明圆角带阴影的窗口截图（第五轮体检 N1）
+        window INTEGER, tags TEXT, window_pose TEXT) -- 1 = 透明圆角带阴影的窗口截图（第五轮体检 N1）
       """)
     // 旧库补列（幂等，每次启动都跑；旧版本读写都写明列名，碰不到新加的列）
     let columns = try db.query("PRAGMA table_info(shots)", row: { $0.text(1) })
@@ -142,9 +145,14 @@ import UniformTypeIdentifiers
     if !columns.contains("window") {
       try db.execute("ALTER TABLE shots ADD COLUMN window INTEGER")
     }
+    if !columns.contains("window_pose") { try db.execute("ALTER TABLE shots ADD COLUMN window_pose TEXT") }
     try db.execute("CREATE INDEX IF NOT EXISTS shots_created_at ON shots(created_at DESC)")
+    try db.execute("CREATE TABLE IF NOT EXISTS shot_edit_commits (token TEXT PRIMARY KEY)")
+    try db.execute("CREATE TABLE IF NOT EXISTS shot_file_deletions (id TEXT PRIMARY KEY)")
+    recoverEdits()
     try reload()
     prune()  // 关了几天再开：过期的这时就清掉，不等下一次截图
+    scheduleFileDeletion()
   }
 
   /// 记不记（功能关着、「保留截图历史」关掉时整个不记）
@@ -166,8 +174,12 @@ import UniformTypeIdentifiers
   ) async -> UUID? {
     guard isOn else { return nil }
     let id = UUID()
-    let shown = composed ?? Self.compose(image, annotations: annotations, scale: scale)
-    let (stored, kept) = Self.bakingMosaics(image, annotations: annotations, scale: scale)
+    guard let (stored, kept) = Self.bakingMosaics(image, annotations: annotations, scale: scale),
+      let shown = composed ?? Self.composeStrictly(image, annotations: annotations, scale: scale)
+    else {
+      Log.storage.error("截图历史合成失败，未写入图片 id=\(id.uuidString, privacy: .public)")
+      return nil
+    }
     guard
       let bytes = await write(
         stored, png: stored === image ? png : nil, thumbnailOf: shown, scale: scale, id: id)
@@ -187,13 +199,13 @@ import UniformTypeIdentifiers
   /// 先打进原图再画其余标注，和一起画出来的成品一样。纯函数，配单测
   static func bakingMosaics(_ original: CGImage, annotations: [Annotation], scale: CGFloat) -> (
     image: CGImage, annotations: [Annotation]
-  ) {
+  )? {
     let mosaics = annotations.filter { $0.tool == .mosaic }
     guard !mosaics.isEmpty else { return (original, annotations) }
-    return (
-      compose(original, annotations: mosaics, scale: scale),
-      annotations.filter { $0.tool != .mosaic }
-    )
+    guard let masked = composeStrictly(original, annotations: mosaics, scale: scale) else {
+      return nil
+    }
+    return (masked, annotations.filter { $0.tool != .mosaic })
   }
 
   /// 录屏 / 录音 / GIF：文件归快速保存的文件夹管，这里只记路径和一张封面（拍板 B1）
@@ -211,137 +223,305 @@ import UniformTypeIdentifiers
     return id
   }
 
-  /// 改完标注回写（拍板 C4：更新同一条，原图不动）。
-  /// **缩略图跟着重做**：它画的是成品（原图 + 标注），不重做的话历史里看着像没改过
-  /// （2026-10-26 用户手测报的）。composed 是标注窗口出图时那张成品，缩略图直接照它缩——原来在主线程上读整张原图、
-  /// 全分辨率再合成一遍（长截图 3000 × 30000 时内存翻几倍，第三轮体检 R6）。标注没变就什么都不做。
-  /// 拖出去的那份旧的不再用（R2：原来照旧拖它，改完标注拖出去的还是旧图）。
-  /// 新画的马赛克打进原图、不进标注（第四轮体检 E6，同 record）：original 是标注遮罩里那张没画标注的图（不给就读盘），
-  /// 只有画了马赛克时才重渲、重写一遍原图（长截图整张重渲，内存翻倍，只在这时付）。
-  /// **先写原图、再改标注**：马赛克先原样留在标注里（内存和库），原图打好码写完盘、而且仍是最后一次改的，才把它从标注里
-  /// 拿掉、占用跟着改（同一条 UPDATE）。这中间拷贝 / 钉图 / 拖出去合成的都带着码；中途闪退、写盘失败，码还在标注里——
-  /// 最多是盘上的图已经打过码、标注里又叠一层，不会露出明文。
-  /// 同一扇遮罩里拷贝过带马赛克的、再删掉马赛克拷贝：标注和上次一样（码已经不在标注里），什么都不做，历史里照样有码——
-  /// 往多打码的方向错，留着
-  /// cropped（第四轮体检 X17）：original 是裁好的原图、标注已经平移到它的坐标里——这时一定重写原图（马赛克照样打进去），
-  /// 写完盘才连同标注、尺寸一起换（同上「先写原图、再改标注」：换之前读到的还是旧原图 + 旧标注，对得上）；当初框的那一块
-  /// （钉回原位用）裁过就不对了，清掉
+  /// 先准备原图和缩略图，再一起发布。只有坐标未变的打码立即登记遮挡，写图失败仍然保住遮挡。
+  @discardableResult
   func update(
     _ id: UUID, annotations: [Annotation], composed: CGImage, original: CGImage? = nil,
-    cropped: Bool = false
-  ) {
-    if cropped, let original {
-      return updateCropped(id, annotations: annotations, composed: composed, original: original)
-    }
+    cropped: Bool = false, transform: CGAffineTransform? = nil, expectedVersion: Int? = nil
+  ) -> Task<Bool, Never> {
+    guard var previous = item(id),
+      !unrestoredEdits.contains(id),
+      expectedVersion == nil || expectedVersion == (savedVersions[id] ?? 0)
+    else { return Task { false } }
+    let replacesOriginal = cropped || transform != nil
     let hasMosaic = annotations.contains { $0.tool == .mosaic }
-    guard let index = items.firstIndex(where: { $0.id == id }),
-      hasMosaic || items[index].annotations != annotations
-    else { return }
-    let scale = items[index].scale
-    store(id, annotations: annotations)
-    // 这几步之间可能又改了一回（识字不关窗口，接着改再拷贝）、或者整条删了：只认最后那次，删了的别留孤儿文件
+    guard replacesOriginal || hasMosaic || previous.annotations != annotations else {
+      edits[id] = nil
+      return Task { true }
+    }
+    guard !replacesOriginal || original != nil else { return Task { false } }
+
     let edit = UUID()
     edits[id] = edit
-    let isLatest = { [weak self] in self?.edits[id] == edit && self?.item(id) != nil }
-    Task {
-      defer { if edits[id] == edit { edits[id] = nil } }
-      var baked: Data?
-      if hasMosaic {
-        guard let base = await resolved(original, id),
-          let png = await ScreenshotOutput.png(
-            Self.bakingMosaics(base, annotations: annotations, scale: scale).image, scale: scale),
-          isLatest(), await Self.write(png, to: url(for: id))
-        else { return }
-        // 写的这一会儿整条删了：删文件的那一下可能比这次写早，别留孤儿原图
-        guard item(id) != nil else {
-          try? FileManager.default.removeItem(at: url(for: id))
-          return
+    if hasMosaic, !replacesOriginal {
+      previous.annotations = annotations
+      do {
+        try persistEdit(previous)
+        publishEdit(previous, saved: false)
+        onThumbnailChanged(id)
+      } catch {
+        edits[id] = nil
+        Log.storage.error("历史打码登记失败 id=\(id.uuidString, privacy: .public)：\(error)")
+        return Task { false }
+      }
+    }
+
+    return Task {
+      let staging = directory.appending(
+        path: ".staged-edit-\(id.uuidString)-\(edit.uuidString)", directoryHint: .isDirectory)
+      var keepStaging = false
+      defer {
+        if !keepStaging { tidyEdit(staging, token: edit) }
+        if edits[id] == edit { edits[id] = nil }
+      }
+      guard edits[id] == edit else { return false }
+      do {
+        let baked: (image: CGImage, annotations: [Annotation])?
+        let png: Data?
+        if replacesOriginal || hasMosaic {
+          let base: CGImage
+          if let original {
+            base = original
+          } else {
+            guard let stored = await image(for: id) else { return false }
+            base = stored
+          }
+          guard let result = Self.bakingMosaics(base, annotations: annotations, scale: previous.scale)
+          else {
+            Log.storage.error("截图历史打码合成失败 id=\(id.uuidString, privacy: .public)")
+            return false
+          }
+          guard let encoded = await ScreenshotOutput.png(result.image, scale: previous.scale)
+          else { return false }
+          baked = result
+          png = encoded
+        } else {
+          baked = nil
+          png = nil
         }
-        baked = png
-      }
-      guard let small = await Self.thumbnail(of: composed), isLatest(),
-        await Self.write(small, to: thumbnailURL(for: id))
-      else {
-        // 缩略图没写成：原图已经打好码的照样把码从标注里拿掉（仍是最后一次改的话）
-        if let baked, isLatest() {
-          let thumbnail = (try? thumbnailURL(for: id).resourceValues(forKeys: [.fileSizeKey]))?
-            .fileSize
-          commitBaked(id, annotations, bytes: baked.count + (thumbnail ?? 0))
+        guard let small = await Self.thumbnail(of: composed), edits[id] == edit else { return false }
+        try await Self.stageEdit(png: png, thumbnail: small, in: staging)
+        guard edits[id] == edit, var item = item(id) else { return false }
+
+        if replacesOriginal, let baked {
+          item.pixelSize = CGSize(width: baked.image.width, height: baked.image.height)
+          if cropped {
+            item.frame = nil
+            item.isWindow = false
+            item.windowPose = nil
+          } else {
+            if let frame = item.frame, item.scale > 0 {
+              let width = item.pixelSize.width / item.scale
+              let height = item.pixelSize.height / item.scale
+              item.frame = CGRect(
+                x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
+            }
+            if item.isWindow, let transform {
+              let directional = CGAffineTransform(
+                a: transform.a, b: transform.b, c: transform.c, d: transform.d, tx: 0, ty: 0)
+              let orientation = (item.windowPose?.affine ?? .identity).concatenating(directional)
+              item.windowPose = orientation.isIdentity ? nil : ImageTransform.Pose(orientation)
+            }
+          }
         }
-        return
+        item.annotations = baked?.annotations ?? annotations
+        let originalURL = url(for: id)
+        let originalBytes = (try? originalURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        item.bytes = (png?.count ?? originalBytes ?? 0) + small.count
+        try installEdit(
+          item, token: edit, in: staging, replacesImage: png != nil, keepStaging: &keepStaging)
+        publishEdit(item)
+        onThumbnailChanged(id)
+        return true
+      } catch {
+        Log.storage.error("截图历史保存失败 id=\(id.uuidString, privacy: .public)：\(error)")
+        return false
       }
-      guard item(id) != nil else {
-        try? FileManager.default.removeItem(at: thumbnailURL(for: id))
-        return
-      }
-      guard edits[id] == edit else { return }
-      if let baked { commitBaked(id, annotations, bytes: baked.count + small.count) }
-      onThumbnailChanged(id)
     }
   }
 
-  /// 裁过的回写（update 的 cropped）：原图（打好码）→ 缩略图 → 一条 UPDATE 换标注、尺寸、占用，清掉框
-  private func updateCropped(
-    _ id: UUID, annotations: [Annotation], composed: CGImage, original: CGImage
-  ) {
-    guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-    let scale = items[index].scale
-    let edit = UUID()
-    edits[id] = edit
-    let isLatest = { [weak self] in self?.edits[id] == edit && self?.item(id) != nil }
-    Task {
-      defer { if edits[id] == edit { edits[id] = nil } }
-      let baked = Self.bakingMosaics(original, annotations: annotations, scale: scale)
-      guard let png = await ScreenshotOutput.png(baked.image, scale: scale), isLatest(),
-        await Self.write(png, to: url(for: id))
-      else { return }
-      guard item(id) != nil else {
-        try? FileManager.default.removeItem(at: url(for: id))
-        return
-      }
-      let small = await Self.thumbnail(of: composed)
-      if let small { _ = await Self.write(small, to: thumbnailURL(for: id)) }
-      guard isLatest(), let index = items.firstIndex(where: { $0.id == id }) else { return }
-      let size = CGSize(width: baked.image.width, height: baked.image.height)
-      items[index].pixelSize = size
-      items[index].frame = nil
-      items[index].isWindow = false  // 裁过：四周的阴影留边不在了
-      try? db.execute(
-        "UPDATE shots SET pixel_width = ?, pixel_height = ?, frame = NULL, window = NULL WHERE id = ?",
-        [Int(size.width), Int(size.height), id.uuidString])
-      store(id, annotations: baked.annotations, bytes: png.count + (small?.count ?? 0))
-      onThumbnailChanged(id)
-    }
-  }
-
-  /// 改标注时排着的最后那一次（按编号；update 的几步异步写盘只认它，做完清掉——单测等它清掉）
+  /// 当前编辑标识；后发的保存使旧任务无法发布已准备的文件。
   @ObservationIgnored private(set) var edits: [UUID: UUID] = [:]
-  /// 每一条的标注改过几回（拖出去的那份做到一半标注变了，按它认，不按标注比：打完码又拿掉马赛克，标注会变回原样）
   @ObservationIgnored private var versions: [UUID: Int] = [:]
+  // 提前登记马赛克会刷新读取版本，但同一次失败后的草稿仍可按上一个已保存版本重试。
+  @ObservationIgnored private var savedVersions: [UUID: Int] = [:]
+  @ObservationIgnored private var unrestoredEdits: Set<UUID> = []
 
-  /// 记下新标注：内存、库，拖出去的那份不再用（下次重做；文件不删，见 dragFile）
-  private func store(_ id: UUID, annotations: [Annotation], bytes: Int? = nil) {
-    guard let index = items.firstIndex(where: { $0.id == id }) else { return }
-    var item = items[index]
-    item.annotations = annotations
-    item.bytes = bytes ?? item.bytes
+  /// 日志写成功才换图。nil 表示本次不改原图，false 表示更换前没有该文件。
+  private struct EditJournal: Codable {
+    let id: UUID
+    let original: Bool?
+    let thumbnail: Bool
+
+    var files: [(name: String, hadFile: Bool)] {
+      let preview = ("thumbnail.png", thumbnail)
+      guard let original else { return [preview] }
+      return [("original.png", original), preview]
+    }
+  }
+
+  @concurrent nonisolated private static func stageEdit(
+    png: Data?, thumbnail: Data, in folder: URL
+  ) async throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    try png?.write(to: folder.appending(path: "original.png"), options: .atomic)
+    try thumbnail.write(to: folder.appending(path: "thumbnail.png"), options: .atomic)
+  }
+
+  /// 先保留文件和恢复日志，再换图。库内提交凭据和元数据同一次事务写入。
+  private func installEdit(
+    _ item: Item, token: UUID, in staging: URL, replacesImage: Bool, keepStaging: inout Bool
+  ) throws {
+    let files = FileManager.default
+    let journal = EditJournal(
+      id: item.id,
+      original: replacesImage ? files.fileExists(atPath: url(for: item.id).path) : nil,
+      thumbnail: files.fileExists(atPath: thumbnailURL(for: item.id).path))
+    for (name, hadFile) in journal.files where hadFile {
+      try files.linkItem(
+        at: editURL(named: name, id: item.id), to: staging.appending(path: "previous-" + name))
+    }
+    try JSONEncoder().encode(journal).write(to: staging.appending(path: "journal.json"), options: .atomic)
+    do {
+      for (name, _) in journal.files {
+        try replaceEditFile(editURL(named: name, id: item.id), with: staging.appending(path: name))
+      }
+      try db.transaction {
+        try persistEdit(item)
+        try db.execute("INSERT INTO shot_edit_commits (token) VALUES (?)", [token.uuidString])
+      }
+    } catch {
+      // 后台解码可能已经碰到过临时切换的文件，回滚也要让这些读取重新认版本。
+      versions[item.id, default: 0] += 1
+      do {
+        try restoreEdit(journal, in: staging)
+        try discardEdit(staging, token: token)
+      } catch {
+        keepStaging = true
+        unrestoredEdits.insert(item.id)
+        dragFiles[item.id] = nil
+        onThumbnailChanged(item.id)
+        Log.storage.fault(
+          "截图历史回滚失败 id=\(item.id.uuidString, privacy: .public) stage=\(staging.lastPathComponent, privacy: .public)：\(error)")
+      }
+      throw error
+    }
+  }
+
+  /// 日志使用固定文件名，不把任意路径交给恢复逻辑。
+  private func editURL(named name: String, id: UUID) -> URL {
+    name == "original.png" ? url(for: id) : thumbnailURL(for: id)
+  }
+
+  /// 暂存和历史文件在同一卷，用 rename 原子更新路径。同一 inode 时允许空操作。
+  private func replaceEditFile(_ live: URL, with staged: URL) throws {
+    try staged.withUnsafeFileSystemRepresentation { source in
+      try live.withUnsafeFileSystemRepresentation { destination in
+        guard let source, let destination else { throw CocoaError(.fileWriteInvalidFileName) }
+        guard rename(source, destination) == 0 else {
+          throw NSError(
+            domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: live.path])
+        }
+      }
+    }
+  }
+
+  /// 从硬链接备份恢复，保留备份直到整笔处理完成，恢复过程中再次退出也能重试。
+  private func restoreEdit(_ journal: EditJournal, in staging: URL) throws {
+    let files = FileManager.default
+    for (name, hadFile) in journal.files {
+      let live = editURL(named: name, id: journal.id)
+      guard hadFile else {
+        if files.fileExists(atPath: live.path) { try files.removeItem(at: live) }
+        continue
+      }
+      let backup = staging.appending(path: "previous-" + name)
+      let restoring = staging.appending(path: "restore-" + name)
+      if files.fileExists(atPath: restoring.path) { try files.removeItem(at: restoring) }
+      try files.linkItem(at: backup, to: restoring)
+      try replaceEditFile(live, with: restoring)
+    }
+  }
+
+  /// 启动先检查库里的提交凭据，再决定保留新文件或恢复备份。
+  private func recoverEdits() {
+    let files = FileManager.default
+    let entries: [URL]
+    do {
+      entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+    } catch {
+      Log.storage.error("读取截图历史保存日志目录失败：\(error)")
+      return
+    }
+    var pending: Set<String> = []
+    for staging in entries {
+      let name = staging.lastPathComponent
+      if name.hasPrefix(".discarded-edit-"), UUID(uuidString: String(name.dropFirst(16))) != nil {
+        try? files.removeItem(at: staging)
+        continue
+      }
+      guard name.hasPrefix(".staged-edit-") else { continue }
+      let parts = name.dropFirst(13)
+      guard parts.count == 73, parts.dropFirst(36).first == "-",
+        let id = UUID(uuidString: String(parts.prefix(36))),
+        let token = UUID(uuidString: String(parts.suffix(36)))
+      else { continue }
+      do {
+        let manifest = staging.appending(path: "journal.json")
+        let committed = try !db.query(
+          "SELECT 1 FROM shot_edit_commits WHERE token = ?", [token.uuidString]) { _ in true }.isEmpty
+        let exists = try !db.query(
+          "SELECT 1 FROM shots WHERE id = ?", [id.uuidString]) { _ in true }.isEmpty
+        if !committed, exists, files.fileExists(atPath: manifest.path) {
+          let journal = try JSONDecoder().decode(EditJournal.self, from: Data(contentsOf: manifest))
+          guard journal.id == id else { throw CocoaError(.fileReadCorruptFile) }
+          try restoreEdit(journal, in: staging)
+        }
+        try discardEdit(staging, token: token)
+      } catch {
+        pending.insert(token.uuidString)
+        unrestoredEdits.insert(id)
+        Log.storage.fault(
+          "恢复截图历史编辑失败 id=\(id.uuidString, privacy: .public) token=\(token.uuidString, privacy: .public)：\(error)")
+      }
+    }
+    do {
+      let tokens = try db.query("SELECT token FROM shot_edit_commits") { $0.text(0) }.compactMap { $0 }
+      for token in tokens where !pending.contains(token) {
+        try db.execute("DELETE FROM shot_edit_commits WHERE token = ?", [token])
+      }
+    } catch {
+      Log.storage.error("清理截图历史提交凭据失败：\(error)")
+    }
+  }
+
+  /// 先原子移走日志再逐个删除备份，避免中途退出留下缺了备份的有效日志。
+  private func discardEdit(_ staging: URL, token: UUID) throws {
+    let files = FileManager.default
+    guard files.fileExists(atPath: staging.path) else { return }
+    let discarded = directory.appending(path: ".discarded-edit-\(token.uuidString)")
+    try files.moveItem(at: staging, to: discarded)
+    try? files.removeItem(at: discarded)
+  }
+
+  /// 先回收暂存，随后丢掉 SQLite 提交凭据。清理失败时留给下次启动重试。
+  private func tidyEdit(_ staging: URL, token: UUID) {
+    do {
+      try discardEdit(staging, token: token)
+      try db.execute("DELETE FROM shot_edit_commits WHERE token = ?", [token.uuidString])
+    } catch {
+      Log.storage.error("清理截图历史保存日志失败 token=\(token.uuidString, privacy: .public)：\(error)")
+    }
+  }
+
+  private func persistEdit(_ item: Item) throws {
+    let pose = item.windowPose.flatMap { try? JSONEncoder().encode($0) }
+      .map { String(decoding: $0, as: UTF8.self) }
+    try db.execute(
+      """
+      UPDATE shots SET pixel_width = ?, pixel_height = ?, frame = ?, window = ?, window_pose = ?,
+        annotations = ?, bytes = ? WHERE id = ?
+      """,
+      [Int(item.pixelSize.width), Int(item.pixelSize.height), item.frame.map(NSStringFromRect),
+        item.isWindow ? 1 : nil, pose, Self.encode(item.annotations), item.bytes, item.id.uuidString])
+  }
+
+  private func publishEdit(_ item: Item, saved: Bool = true) {
+    guard let index = positions[item.id] else { return }
     items[index] = item
-    try? db.execute(
-      "UPDATE shots SET annotations = ?, bytes = ? WHERE id = ?",
-      [Self.encode(annotations), item.bytes, id.uuidString])
-    dragFiles[id] = nil
-    versions[id, default: 0] += 1
-  }
-
-  /// 原图打好了码：马赛克从标注里拿掉，占用换成新原图 + 缩略图（同一条 UPDATE）
-  private func commitBaked(_ id: UUID, _ annotations: [Annotation], bytes: Int) {
-    store(id, annotations: annotations.filter { $0.tool != .mosaic }, bytes: bytes)
-  }
-
-  /// 给了就用给的，没给读盘
-  private func resolved(_ image: CGImage?, _ id: UUID) async -> CGImage? {
-    if let image { return image }
-    return await self.image(for: id)
+    dragFiles[item.id] = nil
+    versions[item.id, default: 0] += 1
+    if saved { savedVersions[item.id, default: 0] += 1 }
   }
 
   /// 某一条的缩略图重做好了（历史窗口清掉它的缓存、重画那张卡）
@@ -440,6 +620,7 @@ import UniformTypeIdentifiers
   /// - 录屏 / 录音 / GIF：拖的那一下才克隆（dragFileNow；R3：晾衣绳允许拖进废纸篓，拖原文件的话扔掉的就是用户的录像）。
   ///   不先备着：克隆和原文件共用数据块，用户删了原录像、空间要等克隆也没了才回来
   func dragFile(for item: Item) async -> URL? {
+    guard !unrestoredEdits.contains(item.id) else { return nil }
     if item.filePath != nil { return dragFileNow(for: item) }
     if let made = dragFileNow(for: item) { return made }
     let version = versions[item.id]
@@ -470,6 +651,7 @@ import UniformTypeIdentifiers
   /// 调用方看 isDisposable 不许拖进废纸篓。
   /// 截图给已经做好的那份，还没做好（刚改完标注、还在做）是 nil
   func dragFileNow(for item: Item) -> URL? {
+    guard !unrestoredEdits.contains(item.id) else { return nil }
     if let path = item.filePath {
       guard FileManager.default.fileExists(atPath: path) else { return nil }
       let file = URL(filePath: path)
@@ -495,6 +677,7 @@ import UniformTypeIdentifiers
   /// 有标注、还没合成过的给一个文件承诺，放下那一刻才合成（同 dragProvider：不在按下去拖的那一下卡住）。
   /// 录制的文件已经不在了给 nil
   func dragWriter(for item: Item) -> (any NSPasteboardWriting)? {
+    guard !unrestoredEdits.contains(item.id) else { return nil }
     let item = self.item(item.id) ?? item  // 按现在的标注（正在打码时马赛克还在标注里，不克隆没打码的原图）
     if let url = dragFileNow(for: item) { return url as NSURL }
     guard item.filePath == nil else { return nil }
@@ -600,13 +783,30 @@ import UniformTypeIdentifiers
   // MARK: 读
 
   /// 原图（用时才读盘，解码在主线程外；录制的那几条没有原图）
-  func image(for id: UUID) async -> CGImage? { await Self.decode(url(for: id)) }
+  func image(for id: UUID) async -> CGImage? {
+    guard !unrestoredEdits.contains(id) else { return nil }
+    return await Self.decode(url(for: id))
+  }
 
   /// 成品图（原图 + 标注）：没画标注就是原图本身，不白渲一遍（拍板 A1、C2）。
   /// 拷贝 / 存储 / 钉图、拖出去都走它。读原图在主线程外，合成在主线程（Annotation.render 是 MainActor 的）
   func composed(_ item: Item) async -> CGImage? {
-    guard let original = await image(for: item.id) else { return nil }
-    return Self.compose(original, annotations: item.annotations, scale: item.scale)
+    guard let snapshot = await editableImage(for: item.id) else { return nil }
+    return Self.composeStrictly(snapshot.image, annotations: snapshot.item.annotations, scale: snapshot.item.scale)
+  }
+
+  /// 解码期间若有新版本发布，重读同一条的最新原图与元数据。
+  func editableImage(for id: UUID) async -> (item: Item, image: CGImage, version: Int)? {
+    for _ in 0..<3 {
+      guard !Task.isCancelled, let item = item(id) else { return nil }
+      let version = versions[id] ?? 0
+      let decoded = await image(for: id)
+      guard self.item(id) != nil else { return nil }
+      if (versions[id] ?? 0) == version {
+        return decoded.map { (item, $0, savedVersions[id] ?? 0) }
+      }
+    }
+    return nil
   }
 
   /// 预览按图像版本识别结果，编辑包括已写入原图的打码，即使标注数组最后又相同。
@@ -632,7 +832,8 @@ import UniformTypeIdentifiers
 
   /// 只读一张原图。读盘和解码留在后台，实际合成前由预览确认仍要显示这一张。
   func quickPreviewOriginal(for id: UUID) async throws -> CGImage {
-    try await Self.decodePreview(url(for: id))
+    guard !unrestoredEdits.contains(id) else { throw PreviewFailure.unreadable }
+    return try await Self.decodePreview(url(for: id))
   }
 
   /// 用当前版本严格合成。带标注时，失败不能返回可能包含未打码内容的原图。
@@ -678,16 +879,39 @@ import UniformTypeIdentifiers
   static func compose(
     _ original: CGImage, annotations: [Annotation], scale: CGFloat
   ) -> CGImage {
+    composeStrictly(original, annotations: annotations, scale: scale) ?? original
+  }
+
+  /// 历史入库及对外出图只认实际合成结果，避免打码失败时使用未处理的底图。
+  static func composeStrictly(
+    _ original: CGImage, annotations: [Annotation], scale: CGFloat
+  ) -> CGImage? {
     guard !annotations.isEmpty else { return original }
+    guard scale.isFinite, scale > 0 else { return nil }
     let pixels = CGRect(x: 0, y: 0, width: original.width, height: original.height)
     let points = CGSize(
       width: CGFloat(original.width) / scale, height: CGFloat(original.height) / scale)
     return Annotation.render(annotations, over: original, pixelRect: pixels, viewSize: points)
-      ?? original
   }
 
   /// 缩略图（读盘解码在主线程外）
-  func thumbnail(for id: UUID) async -> CGImage? { await Self.decode(thumbnailURL(for: id)) }
+  func thumbnail(for id: UUID) async -> CGImage? {
+    for _ in 0..<3 {
+      guard !Task.isCancelled, let item = item(id), !unrestoredEdits.contains(id) else { return nil }
+      let version = versions[id] ?? 0
+      let decoded: CGImage?
+      if item.annotations.contains(where: { $0.tool == .mosaic }) {
+        // 已登记但尚未打进原图的马赛克也适用于缩略图，磁盘上的旧缩略图不能直接用。
+        if let safe = await composed(item) { decoded = await Self.thumbnailImage(of: safe) }
+        else { decoded = nil }
+      } else {
+        decoded = await Self.decode(thumbnailURL(for: id))
+      }
+      guard self.item(id) != nil else { return nil }
+      if (versions[id] ?? 0) == version { return decoded }
+    }
+    return nil
+  }
 
   /// 这一条存过 / 录下来的那个文件还在不在（拍板 D2：不在了那一条照常能看能改）
   static func fileExists(_ item: Item) -> Bool {
@@ -752,32 +976,90 @@ import UniformTypeIdentifiers
   // MARK: 删
 
   /// 删掉这几条：一个事务里删记录（第三轮体检 B9：原来每条各自提交），原图、缩略图在主线程外删
-  func remove(_ ids: [UUID]) {
-    guard !ids.isEmpty else { return }
+  @discardableResult func remove(_ ids: [UUID]) -> Bool {
+    guard !ids.isEmpty else { return true }
     let doomed = Set(ids)
-    items.removeAll { doomed.contains($0.id) }
-    try? db.transaction {
-      for id in ids { try? db.execute("DELETE FROM shots WHERE id = ?", [id.uuidString]) }
+    do {
+      try db.transaction {
+        for id in ids {
+          try db.execute("DELETE FROM shots WHERE id = ?", [id.uuidString])
+          try db.execute("INSERT OR IGNORE INTO shot_file_deletions (id) VALUES (?)", [id.uuidString])
+        }
+      }
+    } catch {
+      Log.storage.error(
+        "删除截图历史失败 count=\(ids.count, privacy: .public)：\(error)")
+      onRemovalFailed(error.localizedDescription)
+      return false
     }
+    items.removeAll { doomed.contains($0.id) }
     for id in ids {
+      edits[id] = nil
       ShotThumbnails.shared.forget(id)
       dragFiles[id] = nil  // 拖出去的那份不删（见 dragFile）
       versions[id] = nil
+      savedVersions[id] = nil
+      unrestoredEdits.remove(id)
     }
-    let files = ids.flatMap { [url(for: $0), thumbnailURL(for: $0)] }
-    Task { await Self.delete(files) }
+    scheduleFileDeletion()
     onRemoved(ids)
+    return true
   }
 
   /// 删掉了几条（晾衣绳把挂着的这几条取下，R10）
   @ObservationIgnored var onRemoved: ([UUID]) -> Void = { _ in }
+  @ObservationIgnored var onRemovalFailed: (String) -> Void = { _ in }
 
-  @concurrent nonisolated private static func delete(_ files: [URL]) async {
-    for file in files { try? FileManager.default.removeItem(at: file) }
+  @ObservationIgnored private var deletingFiles = false
+  @ObservationIgnored private var deletionRequested = false
+
+  /// 条目和待清理编号同事务提交，在文件确认移除后才清任务；退出后从库里接续。
+  private func scheduleFileDeletion() {
+    deletionRequested = true
+    guard !deletingFiles else { return }
+    deletingFiles = true
+    Task { [weak self] in
+      guard let self else { return }
+      defer { deletingFiles = false }
+      while deletionRequested {
+        deletionRequested = false
+        do {
+          let ids = try db.query("SELECT id FROM shot_file_deletions") { $0.text(0) }
+            .compactMap { $0.flatMap(UUID.init(uuidString:)) }
+          for id in ids where item(id) == nil {
+            try Task.checkCancellation()
+            do {
+              try await Self.delete([url(for: id), thumbnailURL(for: id)])
+              try db.execute("DELETE FROM shot_file_deletions WHERE id = ?", [id.uuidString])
+            } catch {
+              Log.storage.error(
+                "截图历史文件待继续清理 id=\(id.uuidString, privacy: .public)：\(error)")
+            }
+          }
+        } catch {
+          Log.storage.error("读取截图历史清理记录失败：\(error)")
+        }
+      }
+    }
+  }
+
+  /// 已不存在的文件算作清理完成，其他 I/O 错误留在队列。
+  @concurrent nonisolated private static func delete(_ files: [URL]) async throws {
+    for file in files {
+      do {
+        try FileManager.default.removeItem(at: file)
+      } catch let error as NSError where
+        (error.domain == NSCocoaErrorDomain
+          && [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(error.code))
+          || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT))
+      {
+        continue
+      }
+    }
   }
 
   /// 设置里的「现在清空」（第 4 批）：记录和图都删掉，录制的文件不动（它归快速保存的文件夹管）
-  func clear() { remove(items.map(\.id)) }
+  @discardableResult func clear() -> Bool { remove(items.map(\.id)) }
 
   /// 过期的、超总量的清掉（每次记一条之后、换日时、设置里改了上限后跑一遍）
   func prune() {
@@ -836,7 +1118,7 @@ import UniformTypeIdentifiers
     items = try db.query(
       """
       SELECT id, kind, created_at, pixel_width, pixel_height, scale, source_name, saved_path,
-        file_path, annotations, pinned_at, bytes, frame, window, tags FROM shots ORDER BY created_at DESC
+        file_path, annotations, pinned_at, bytes, frame, window, window_pose, tags FROM shots ORDER BY created_at DESC
       """
     ) { row -> Item? in
       guard let id = row.text(0).flatMap(UUID.init(uuidString:)),
@@ -849,8 +1131,18 @@ import UniformTypeIdentifiers
         filePath: row.text(8), annotations: row.text(9).flatMap(Self.decode) ?? [],
         pinnedAt: row.double(10).map(Date.init(timeIntervalSinceReferenceDate:)),
         frame: row.text(12).map(NSRectFromString), bytes: Int(row.int(11) ?? 0),
-        isWindow: row.int(13) == 1, tags: Self.readTags(row.text(14), id: id))
+        isWindow: row.int(13) == 1, windowPose: row.text(14).flatMap(Self.readWindowPose),
+        tags: Self.readTags(row.text(15), id: id))
     }.compactMap { $0 }
+  }
+
+  private static func readWindowPose(_ value: String) -> ImageTransform.Pose? {
+    guard let pose = try? JSONDecoder().decode(ImageTransform.Pose.self, from: Data(value.utf8)),
+      [pose.a, pose.b, pose.c, pose.d].allSatisfy({ [-1, 0, 1].contains($0) }),
+      abs(pose.a) + abs(pose.b) == 1, abs(pose.c) + abs(pose.d) == 1,
+      abs(pose.a * pose.d - pose.b * pose.c) == 1, pose.tx == 0, pose.ty == 0
+    else { return nil }
+    return pose
   }
 
   /// 标签元数据受损时保留该历史记录和图像，并记录可追溯的编号。
@@ -891,8 +1183,14 @@ import UniformTypeIdentifiers
 
   /// 缩略图：最长边 thumbnailSide（本来就小的不放大）
   @concurrent nonisolated private static func thumbnail(of image: CGImage) async -> Data? {
+    guard let small = await thumbnailImage(of: image) else { return nil }
+    return await ScreenshotOutput.png(small, scale: 1)
+  }
+
+  /// 给暂存的打码和正常写盘沿用相同的缩略图尺寸。
+  @concurrent nonisolated private static func thumbnailImage(of image: CGImage) async -> CGImage? {
     let side = max(image.width, image.height)
-    guard side > thumbnailSide else { return await ScreenshotOutput.png(image, scale: 1) }
+    guard side > thumbnailSide else { return image }
     let ratio = Double(thumbnailSide) / Double(side)
     let size = CGSize(
       width: max(Int(Double(image.width) * ratio), 1),
@@ -906,8 +1204,7 @@ import UniformTypeIdentifiers
     else { return nil }
     context.interpolationQuality = .medium
     context.draw(image, in: CGRect(origin: .zero, size: size))
-    guard let small = context.makeImage() else { return nil }
-    return await ScreenshotOutput.png(small, scale: 1)
+    return context.makeImage()
   }
 
   /// 读盘、当场解码（kCGImageSourceShouldCacheImmediately：不然解码拖到第一次画的时候、又回到主线程上，同

@@ -53,7 +53,10 @@ struct WindowLayoutTab: View {
       }
       Section {
         Toggle("拖到屏幕边缘吸附", isOn: $snapping)
-        Toggle("拖离布局区域时还原原始大小", isOn: $unsnap).disabled(!snapping)
+          .settingsAnchor(.windowLayoutSnapping)
+        Toggle("拖离布局区域时还原原始大小", isOn: $unsnap)
+          .disabled(!snapping)
+          .settingsAnchor(.windowLayoutUnsnap)
         Picker("吸附需要按住", selection: $modifier) {
           Text("直接拖拽").tag("none")
           Text("⌥ Option").tag("option")
@@ -61,12 +64,14 @@ struct WindowLayoutTab: View {
           Text("⇧ Shift").tag("shift")
           Text("⌘ Command").tag("command")
         }.disabled(!snapping)
+          .settingsAnchor(.windowLayoutSnapModifier)
         DisclosureGroup("屏幕边缘与角落") {
           ForEach(WindowLayoutSnap.allCases) { area in
             WindowLayoutActionMenu(
-              title: area.title, selection: areaBinding(area), layoutOnly: true)
+              title: LocalizedStringResource(stringLiteral: area.title), selection: areaBinding(area), layoutOnly: true)
           }
         }.disabled(!snapping)
+          .settingsAnchor(.windowLayoutSnapAreas)
       } header: {
         Text("拖拽")
       } footer: {
@@ -84,14 +89,18 @@ struct WindowLayoutTab: View {
         Stepper("层叠错位  \(Int(cascade)) 点", value: $cascade, in: 1...150, step: 1)
         Stepper("待办预留宽度  \(Int(sidebar)) 点", value: $sidebar, in: 100...3000, step: 20)
         Toggle("分区按屏幕方向排列", isOn: $portrait)
+          .settingsAnchor(.windowLayoutPortrait)
         Toggle("跨屏时按比例保留位置和尺寸", isOn: $proportions)
+          .settingsAnchor(.windowLayoutProportions)
         Toggle("放大缩小时保持窗口中心", isOn: $keepCentered)
+          .settingsAnchor(.windowLayoutKeepCentered)
         Stepper("缩小最小宽度  \(Int(minimumWidth * 100))%", value: $minimumWidth, in: 0...1, step: 0.05)
         Stepper(
           "缩小最小高度  \(Int(minimumHeight * 100))%", value: $minimumHeight, in: 0...1, step: 0.05)
         Picker("重复执行同一布局", selection: $repeated) {
-          ForEach(WindowLayoutRepeat.allCases) { mode in Text(mode.title).tag(mode.rawValue) }
+          ForEach(WindowLayoutRepeat.allCases) { mode in Text(LocalizedStringResource(stringLiteral: mode.title)).tag(mode.rawValue) }
         }
+        .settingsAnchor(.windowLayoutRepeat)
       } header: {
         Text("布局")
       } footer: {
@@ -110,10 +119,14 @@ struct WindowLayoutTab: View {
           Text("宽度和高度需要在 0.1 到 20000 之间，尺寸无效时无法执行这个动作。")
             .foregroundStyle(Color(nsColor: .systemOrange))
         }
-      }.gated(by: .windowLayout)
+      }
+      .gated(by: .windowLayout)
+      .settingsAnchor(.windowLayoutSize)
       Section {
         WindowLayoutActionMenu(title: "新建窗口自动布局", selection: $newWindow, layoutOnly: true)
+          .settingsAnchor(.windowLayoutNewWindow)
         WindowLayoutActionMenu(title: "双击标题栏", selection: $doubleClick, layoutOnly: true)
+          .settingsAnchor(.windowLayoutDoubleClick)
         DisclosureGroup("鼠标按钮") {
           ForEach(2..<32, id: \.self) { button in
             WindowLayoutActionMenu(
@@ -121,6 +134,7 @@ struct WindowLayoutTab: View {
               selection: mouseBinding(button), layoutOnly: false)
           }
         }
+        .settingsAnchor(.windowLayoutMouse)
       } header: {
         Text("自动操作与鼠标")
       } footer: {
@@ -136,10 +150,12 @@ struct WindowLayoutTab: View {
           let actions = WindowLayoutAction.allCases.filter {
             $0.group == group
               && (query.isEmpty || $0.title.localizedStandardContains(query)
+                || $0.displayTitle.localizedStandardContains(query)
+                || $0.localizedGroup.localizedStandardContains(query)
                 || $0.rawValue.localizedStandardContains(query))
           }
           if !actions.isEmpty {
-            DisclosureGroup(group) {
+            DisclosureGroup(String(localized: WindowLayoutAction.groupResource(group))) {
               ForEach(actions) { action in
                 HotKeyRow(target: .global(.windowLayout(action)), center: center)
               }
@@ -148,6 +164,7 @@ struct WindowLayoutTab: View {
         }
       } header: {
         Text("布局快捷键")
+          .settingsAnchor(.windowLayoutShortcuts)
       } footer: {
         SectionFootnote("半屏为 ⌃⌥方向键，最大化为 ⌃⌥↩，居中为 ⌃⌥C，还原为 ⌃⌥⌫。多个窗口布局使用同一组合时按动作顺序循环。")
       }.gated(by: .windowLayout)
@@ -170,12 +187,14 @@ struct WindowLayoutTab: View {
         }
       } header: {
         Text("在这些 App 里停用")
+          .settingsAnchor(.windowLayoutIgnoredApps)
       } footer: {
         SectionFootnote("名单中的 App 停用窗口管理的快捷键、拖拽吸附和自动操作。其他功能的快捷键可在快捷键页单独设置。")
       }.gated(by: .windowLayout)
       PluginAboutSection(plugin: .windowLayout)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
     .onSettingsBecameKey { trusted = Permissions.isAccessibilityTrusted }
     .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
       ignored = UserDefaults.standard.stringArray(forKey: Prefs.layoutIgnoredApps) ?? []
@@ -218,14 +237,14 @@ struct WindowLayoutTab: View {
   }
 }
 
-/// 大量动作使用分组子菜单，当前选择始终显示中文业务名称。
+/// 大量动作使用分组子菜单，当前选择显示在界面语言中的动作名称。
 private struct WindowLayoutActionMenu: View {
-  let title: String
+  let title: LocalizedStringResource
   @Binding var selection: String
   let layoutOnly: Bool
 
   var body: some View {
-    LabeledContent(title) {
+    LabeledContent(String(localized: title)) {
       Menu {
         Button("关闭") { selection = "" }
         Divider()
@@ -234,9 +253,9 @@ private struct WindowLayoutActionMenu: View {
             $0.group == group && (!layoutOnly || WindowLayoutSnap.canSnap($0))
           }
           if !actions.isEmpty {
-            Menu(group) {
+            Menu(String(localized: WindowLayoutAction.groupResource(group))) {
               ForEach(actions) { action in
-                Button(action.displayTitle) { selection = action.rawValue }
+                Button(action.displayTitleResource) { selection = action.rawValue }
               }
             }
           }
@@ -244,12 +263,12 @@ private struct WindowLayoutActionMenu: View {
       } label: {
         Text(
           selection.isEmpty
-            ? "关闭" : WindowLayoutAction(rawValue: selection)?.displayTitle ?? "无法识别的动作"
+            ? "关闭" : WindowLayoutAction(rawValue: selection)?.displayTitleResource ?? "无法识别的动作"
         ).lineLimit(1).truncationMode(
           .tail)
       }
       .fixedSize()
-      .accessibilityLabel(title)
+      .accessibilityLabel(Text(title))
     }
   }
 }

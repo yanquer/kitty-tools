@@ -5,6 +5,7 @@
 
 import CryptoKit
 import Foundation
+import OSLog
 
 nonisolated enum TranscriptFiles {
   /// 录音旁边的那份：同一个文件夹、同名、扩展名换成 .md
@@ -91,4 +92,226 @@ nonisolated enum TranscriptFiles {
   @concurrent static func export(_ text: String, to url: URL) async throws {
     try Data(text.utf8).write(to: url, options: .atomic)
   }
+}
+
+nonisolated extension TranscriptFiles {
+  /// 已保存媒体的交接记录，使字幕与历史登记可在重启后继续。
+  struct RecordingDelivery: Codable, Sendable {
+    var source: URL
+    let destination: URL
+    var volume: [String: String]?
+    let audio: Bool
+    var moved = false
+    var identity: RecordingFileIdentity?
+    var digest: String?
+    var destinationVolume: [String: String]?
+  }
+
+  /// 同卷改名保留 inode。重新挂载后优先用卷 UUID，避免把同名文件当成成品。
+  struct RecordingFileIdentity: Codable, Equatable, Sendable {
+    let device: UInt64
+    let inode: UInt64
+    let size: UInt64
+    let modified: Date
+    let volumeUUID: String?
+
+    @concurrent static func read(_ file: URL) async -> RecordingFileIdentity? {
+      guard let attrs = try? FileManager.default.attributesOfItem(atPath: file.path),
+        attrs[.type] as? FileAttributeType == .typeRegular,
+        let device = attrs[.systemNumber] as? NSNumber,
+        let inode = attrs[.systemFileNumber] as? NSNumber,
+        let size = attrs[.size] as? NSNumber,
+        let modified = attrs[.modificationDate] as? Date
+      else { return nil }
+      let uuid = try? file.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString
+      return .init(
+        device: device.uint64Value, inode: inode.uint64Value, size: size.uint64Value,
+        modified: modified, volumeUUID: uuid)
+    }
+
+    /// 同一个卷和文件节点，且内容大小与修改时间没有变化。
+    func matches(_ other: Self) -> Bool {
+      let sameVolume = volumeUUID.map { $0 == other.volumeUUID } ?? (device == other.device)
+      return sameVolume && inode == other.inode && size == other.size && modified == other.modified
+    }
+  }
+
+  /// 录制工作文件的恢复材料独立于原媒体卷。
+  private static func recoveryFile(for media: URL, kind: String, in directory: URL) -> URL {
+    let hash = SHA256.hash(data: Data(media.standardizedFileURL.path.utf8))
+    let name = hash.map { String(format: "%02x", $0) }.joined()
+    return directory.appending(path: "recording-recovery", directoryHint: .isDirectory)
+      .appending(path: name + "." + kind)
+  }
+
+  /// 原子落下字幕或交接记录。
+  private static func saveRecoveryRecord(_ value: some Encodable, at path: URL) throws {
+    try FileManager.default.createDirectory(
+      at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONEncoder().encode(value).write(to: path, options: .atomic)
+  }
+
+  /// 暂存按分段切过的字幕，包含逐字时间。
+  @concurrent static func saveRecoveryDraft(_ value: Transcript, for media: URL, in directory: URL)
+    async throws
+  {
+    try saveRecoveryRecord(value, at: recoveryFile(for: media, kind: "draft", in: directory))
+  }
+
+  /// 无草稿时照常恢复媒体。读取失败时保留原文件供下次重试。
+  @concurrent static func recoveryDraft(for media: URL, in directory: URL) async throws -> Transcript? {
+    let file = recoveryFile(for: media, kind: "draft", in: directory)
+    do {
+      return try JSONDecoder().decode(Transcript.self, from: Data(contentsOf: file))
+    } catch CocoaError.fileReadNoSuchFile {
+      return nil
+    }
+  }
+
+  /// 合成前先把所有草稿移到成品的时间轴上，方便拼成单文件后续跑。
+  @concurrent static func mergeRecoveryDrafts(
+    _ parts: [URL], starts: [Double], to output: URL, in directory: URL
+  ) async throws {
+    var drafts: [(Transcript, Double)] = []
+    for (media, start) in zip(parts, starts) {
+      if let draft = try await recoveryDraft(for: media, in: directory) { drafts.append((draft, start)) }
+    }
+    guard var combined = drafts.first?.0 else { return }
+    combined.media = output.lastPathComponent
+    combined.duration = drafts.map { $0.0.duration + $0.1 }.max() ?? 0
+    combined.segments = drafts.flatMap { draft, start in
+      draft.segments.map { original in
+        var segment = original
+        segment.start += start
+        segment.end += start
+        let shift: (Transcript.Word) -> Transcript.Word = { word in
+          Transcript.Word(start: word.start + start, end: word.end + start, text: word.text)
+        }
+        segment.words = original.words.map(shift)
+        segment.originalWords = original.originalWords.map(shift)
+        return segment
+      }
+    }
+    try await saveRecoveryDraft(combined, for: output, in: directory)
+  }
+
+  /// 编完合并稿或交付成功后，只释放对应的旧草稿。
+  @concurrent static func discardRecoveryDrafts(_ parts: [URL], in directory: URL) async {
+    for part in parts {
+      let path = recoveryFile(for: part, kind: "draft", in: directory)
+      try? FileManager.default.removeItem(at: path)
+    }
+  }
+
+  /// 移文件之前记下目标。恢复时即使进程退出，也可以继续字幕和历史交接。
+  @concurrent static func saveRecordingDelivery(_ value: RecordingDelivery, in directory: URL)
+    async throws
+  {
+    try saveRecoveryRecord(value, at: recoveryFile(for: value.source, kind: "delivery", in: directory))
+  }
+
+  /// moveItem 明确失败且原文件还在时，取消尚未兑现的交接。
+  @concurrent static func discardRecordingDelivery(for source: URL, in directory: URL) async {
+    try? FileManager.default.removeItem(at: recoveryFile(for: source, kind: "delivery", in: directory))
+  }
+
+  /// 原卷改挂载点时，复制交接票据到新的源路径。队列更新后再清除原票据。
+  @concurrent static func relocateRecordingDelivery(
+    from old: URL, to source: URL, volume: [String: String]?, in directory: URL
+  ) async throws {
+    let path = recoveryFile(for: old, kind: "delivery", in: directory)
+    let data: Data
+    do { data = try Data(contentsOf: path) } catch CocoaError.fileReadNoSuchFile { return }
+    var delivery = try JSONDecoder().decode(RecordingDelivery.self, from: data)
+    delivery.source = source
+    delivery.volume = volume
+    try await saveRecordingDelivery(delivery, in: directory)
+  }
+
+  /// 跨卷移动可能已经复制完整成品，却在删除原文件前中断。核对两边后接着完成同一次移动。
+  @concurrent static func finishInterruptedRecordingMove(from source: URL, in directory: URL) async
+    -> URL?
+  {
+    let path = recoveryFile(for: source, kind: "delivery", in: directory)
+    guard let data = try? Data(contentsOf: path),
+      let delivery = try? JSONDecoder().decode(RecordingDelivery.self, from: data),
+      delivery.source.standardizedFileURL == source.standardizedFileURL,
+      let expected = delivery.identity,
+      let actual = await RecordingFileIdentity.read(source), expected.matches(actual)
+    else { return nil }
+    let target = await ScreenRecorder.locateRecoverySource(
+      delivery.destination, volume: delivery.destinationVolume)
+    guard target.availability == .present,
+      target.url.standardizedFileURL != source.standardizedFileURL,
+      let destination = await RecordingFileIdentity.read(target.url),
+      await verifiedDelivery(delivery, at: target.url),
+      await RecordingFileIdentity.read(source) == actual,
+      await RecordingFileIdentity.read(target.url) == destination
+    else { return nil }
+    do {
+      try FileManager.default.removeItem(at: source)
+      return target.url
+    } catch {
+      Log.record.error("录制原文件待清理：\(error.localizedDescription, privacy: .public)")
+      // 成品已经验证。保留原文件和队列，下次仍只补这次移动。
+      return target.url
+    }
+  }
+
+  /// 补做已移动文件的本机交付。每份记录只在字幕和历史登记都成功后清除。
+  @concurrent static func finishRecordingDeliveries(
+    in directory: URL,
+    locating: @Sendable (URL, [String: String]?) async -> ScreenRecorder.RecoverySource =
+      ScreenRecorder.locateRecoverySource,
+    register: @MainActor @Sendable (URL, Bool) async -> Bool
+  ) async {
+    let root = directory.appending(path: "recording-recovery", directoryHint: .isDirectory)
+    guard let files = try? FileManager.default.contentsOfDirectory(
+      at: root, includingPropertiesForKeys: nil)
+    else { return }
+    for path in files where path.pathExtension == "delivery" {
+      do {
+        let delivery = try JSONDecoder().decode(RecordingDelivery.self, from: Data(contentsOf: path))
+        let target = await locating(delivery.destination, delivery.destinationVolume)
+        guard target.availability == .present else { continue }
+        if !delivery.moved,
+          await locating(delivery.source, delivery.volume).availability != .missing
+        {
+          continue
+        }
+        guard await verifiedDelivery(delivery, at: target.url) else {
+          Log.record.notice("录制恢复目标身份未确认，保留交接 id=\(path.lastPathComponent, privacy: .public)")
+          continue
+        }
+        if var draft = try await recoveryDraft(for: delivery.source, in: directory),
+          await existing(for: target.url, dataDirectory: directory) == nil
+        {
+          draft.media = target.url.lastPathComponent
+          let language = await TranscribeCenter.languageName(Locale(identifier: draft.locale))
+          _ = try await write(
+            draft.markdown(
+              title: target.url.deletingPathExtension().lastPathComponent, language: language),
+            for: target.url, dataDirectory: directory)
+        }
+        guard await register(target.url, delivery.audio) else { continue }
+        try FileManager.default.removeItem(at: path)
+        await discardRecoveryDrafts([delivery.source], in: directory)
+      } catch {
+        Log.storage.error("录制恢复交接保留待重试：\(error.localizedDescription, privacy: .public)")
+      }
+    }
+  }
+
+  /// 移动后核对身份。跨卷拷贝会换 inode，未确认交接时用预先保存的摘要。
+  @concurrent private static func verifiedDelivery(_ delivery: RecordingDelivery, at file: URL) async -> Bool {
+    // 旧格式的移动完成标记无法证明目标路径当前的文件仍是原录制。
+    guard let expected = delivery.identity else { return false }
+    guard let actual = await RecordingFileIdentity.read(file) else { return false }
+    if expected.matches(actual) { return true }
+    guard let digest = delivery.digest, expected.size == actual.size,
+      await FileHash.digest(of: file, kind: .sha256) == digest
+    else { return false }
+    return await RecordingFileIdentity.read(file) == actual
+  }
+
 }

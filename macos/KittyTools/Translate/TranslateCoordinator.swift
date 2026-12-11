@@ -133,8 +133,10 @@ import Observation
   @ObservationIgnored private var cacheClears = 0
   /// 翻译用的流（单测换成假的；默认就是 TranslateService.translate 的那个 switch）
   @ObservationIgnored
-  var stream: (TranslateService, TranslateRequest) -> AsyncThrowingStream<String, Error> = {
-    $0.translate($1)
+  var stream: ((TranslateService, TranslateRequest) -> AsyncThrowingStream<String, Error>)?
+  @ObservationIgnored var appleMode: () -> AppleTranslation.Mode = { AppleTranslation.mode() }
+  @ObservationIgnored var appleAutomaticRoute: (TranslateRequest) async -> AppleTranslation.Mode = {
+    await AppleTranslation.automaticRoute(for: $0)
   }
   /// 折叠着的服务 id（浮窗按服务记住，和 TranslatePanelView 读写同一个偏好；单测换成固定的，不读用户偏好）
   @ObservationIgnored
@@ -499,7 +501,8 @@ import Observation
     for service in services where !service.kind.isDictionary {
       do {
         var latest = ""
-        for try await partial in stream(service, request) { latest = partial }
+        let translation = stream?(service, request) ?? service.translate(request)
+        for try await partial in translation { latest = partial }
         try Task.checkCancellation()
         guard !latest.isEmpty else { throw TranslateError.emptyResult }
         let defaults = UserDefaults.standard
@@ -610,8 +613,9 @@ import Observation
       cacheClears = history.clears
     }
     // 5 分钟内同一个服务、同一次请求翻完过：直接给那一份（不模拟逐字出、不加标记），写历史、自动复制照旧
-    let key = TranslateCache.Key(service: service, request: request)
-    if !fresh, let text = cache.text(for: key, now: .now) {
+    let mode = service.kind == .apple ? appleMode() : nil
+    let key = TranslateCache.Key(service: service, request: request, appleMode: mode)
+    if mode != .automatic, !fresh, let text = cache.text(for: key, now: .now) {
       update(service.id, .done(text))
       return settlePrimary()
     }
@@ -624,7 +628,18 @@ import Observation
       let current = { !Task.isCancelled && self.tasks[service.id]?.run == run }
       var latest = ""
       do {
-        for try await text in stream(service, request) {
+        var resolvedKey = key
+        if mode == .automatic {
+          resolvedKey.automaticRoute = await appleAutomaticRoute(request)
+          guard current() else { return }
+          if !fresh, let text = cache.text(for: resolvedKey, now: .now) {
+            update(service.id, .done(text))
+            return settlePrimary()
+          }
+        }
+        let translation = stream?(service, request)
+          ?? service.translate(request, appleMode: resolvedKey.automaticRoute ?? mode)
+        for try await text in translation {
           guard current() else { return }
           latest = text
           stage(service.id, text)
@@ -632,7 +647,7 @@ import Observation
         // 取消时流会正常结束而不是抛错：这里不能把半截结果当成完成
         guard current() else { return }
         update(service.id, .done(latest))
-        if !latest.isEmpty { cache.store(latest, for: key, now: .now) }
+        if !latest.isEmpty { cache.store(latest, for: resolvedKey, now: .now) }
       } catch {
         guard current(), !(error is CancellationError) else { return }
         // 截断：半截照常显示、另写一行说明；不写历史、不自动复制（primaryResult 不认它）

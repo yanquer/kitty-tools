@@ -21,7 +21,7 @@ struct TranslateServiceDetail: View {
   @State private var isBusy = false
   @State private var isFetching = false
   @State private var confirmsDelete = false
-  @AppStorage(Prefs.translateAppleMode) private var appleMode = AppleTranslation.Mode.automatic
+  @AppStorage(Prefs.translateAppleMode) private var appleMode = AppleTranslation.defaultMode
     .rawValue
   @State private var installationHint: String?
   @FocusState private var focusedSecret: String?

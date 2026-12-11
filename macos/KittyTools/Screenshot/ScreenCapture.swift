@@ -12,6 +12,30 @@ import OSLog
 import ScreenCaptureKit
 
 enum ScreenCapture {
+  /// 普通和快捷截图从同一组偏好取值，纯识字、翻译和录屏框选可排除指针。
+  struct StillOptions: Equatable {
+    let includesCursor: Bool
+    let hidesDesktopIcons: Bool
+    let cornerRadius: CGFloat
+
+    init(_ defaults: UserDefaults = .standard, allowsCursor: Bool = true) {
+      includesCursor = allowsCursor && defaults.bool(forKey: Prefs.screenshotCursor)
+      hidesDesktopIcons = defaults.bool(forKey: Prefs.captureHideDesktopIcons)
+      cornerRadius = Self.cornerRadius(in: defaults)
+    }
+
+    /// 普通框选和快捷区域输出使用相同的点半径。
+    static func cornerRadius(in defaults: UserDefaults) -> CGFloat {
+      let value = defaults.double(forKey: Prefs.screenshotCornerRadius)
+      return CGFloat(min(max(value, 0), Prefs.screenshotCornerRadii.upperBound))
+    }
+
+    /// 在收面板或等待系统采集前固定指针和热点。
+    func cursor(at location: CGPoint) -> Result<ScreenshotCursor?, any Error> {
+      Result { includesCursor ? try ScreenshotCursor.capture(at: location) : nil }
+    }
+  }
+
   struct Shot {
     let screen: NSScreen
     /// 该屏的物理像素图
@@ -23,6 +47,8 @@ enum ScreenCapture {
     /// 和 windows 一一对应：窗口号（单击窗口出图时单独截它、带透明圆角和阴影，WindowShot）；菜单栏那条、程序坞、
     /// 自家窗口里只算一块的（便签那叠）是 nil
     var windowIDs: [CGWindowID?] = []
+    /// 保留静态指针图层，窗口补画后可按原透明度重新合成。
+    var cursor: ScreenshotCursor?
   }
 
   /// 悬停列表里的一扇窗口：矩形（AppKit 全局坐标）、问哪几个进程要里面的元素（一般就是窗口的主人；菜单栏那条见
@@ -52,13 +78,14 @@ enum ScreenCapture {
 
   /// 截下所有屏幕。调用前先确认有「屏幕录制」授权（Permissions），否则每块屏幕会各弹一个系统框。
   /// 本 App 的窗口只留 keptOwnWindows 认下的，其余排除
-  static func freeze(cursor: Bool = false) async throws -> [Shot] {
+  static func freeze(
+    cursor: ScreenshotCursor? = nil, hidesDesktopIcons: Bool? = nil
+  ) async throws -> [Shot] {
+    let hidesIcons = hidesDesktopIcons ?? StillOptions(allowsCursor: false).hidesDesktopIcons
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
-    let hidesIcons = UserDefaults.standard.bool(forKey: Prefs.captureHideDesktopIcons)
     let own = ownWindows()
     let kept = keptOwnWindows(own)
-    let known = Set(own.map(\.id))
     let listed = windowFrames(
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? [],
@@ -77,18 +104,12 @@ enum ScreenCapture {
     let windows = hoverWindows(
       listed.filter { $0.layer != mainMenu || isReserved($0.frame) }, menuBar: menuBar,
       dock: Permissions.isAccessibilityTrusted ? ElementFinder.dockBar() : nil)
-    // 不在 NSApp.windows 里的自家窗口（系统画的快照等）也排除；只有状态栏层级的照旧留（菜单栏图标，以防它不在列表里）
-    let ownWindows =
-      content.windows.filter {
-        $0.owningApplication?.processID == getpid() && !kept.contains($0.windowID)
-          && (known.contains($0.windowID)
-            || $0.windowLayer != NSWindow.Level.statusBar.rawValue)
-      }
-      + (hidesIcons ? desktopIconWindows(in: content.windows) : [])
+    let excluded = screenshotExcludedWindows(
+      in: content.windows, own: own, keeping: kept, hidesDesktopIcons: hidesIcons)
     let jobs = content.displays.compactMap { display -> (NSScreen, SCContentFilter)? in
       guard let screen = NSScreen.screens.first(where: { $0.displayID == display.displayID })
       else { return nil }
-      return (screen, SCContentFilter(display: display, excludingWindows: ownWindows))
+      return (screen, SCContentFilter(display: display, excludingWindows: excluded))
     }
     // 几块屏一起等系统截（真正的活在 ScreenCaptureKit 的进程里）：每块屏一个任务，都留在主 actor 上，只带着
     // Filters（主 actor 隔离的类是 Sendable）和下标走——SCContentFilter 不是 Sendable，不能直接捕获进任务
@@ -102,16 +123,16 @@ enum ScreenCapture {
         let scale = CGFloat(filter.pointPixelScale)
         configuration.width = Int(filter.contentRect.width * scale)
         configuration.height = Int(filter.contentRect.height * scale)
-        configuration.showsCursor = cursor
+        configuration.showsCursor = false
         return try await SCScreenshotManager.captureImage(
           contentFilter: filter, configuration: configuration)
       }
     }
     defer { for task in tasks { task.cancel() } }
     var images: [CGImage] = []
-    for task in tasks {
+    for (index, task) in tasks.enumerated() {
       let image = try await task.value
-      images.append(image)
+      images.append(try await cursor?.render(over: image, screen: jobs[index].0.frame) ?? image)
     }
     return zip(jobs, images).map { job, image in
       let screen = job.0
@@ -120,7 +141,8 @@ enum ScreenCapture {
       return Shot(
         screen: screen, image: image,
         windows: here.map { $0.frame.offsetBy(dx: -origin.x, dy: -origin.y) },
-        owners: here.map(\.pids), windowIDs: here.map(\.id))
+        owners: here.map(\.pids), windowIDs: here.map(\.id),
+        cursor: cursor)
     }
   }
 
@@ -135,8 +157,24 @@ enum ScreenCapture {
     }
   }
 
+  /// 排除自家未留用的窗口和访达的桌面图标层。只有未知的状态栏窗口照旧保留。
+  private static func screenshotExcludedWindows(
+    in windows: [SCWindow], own: [OwnWindow], keeping kept: Set<CGWindowID>,
+    hidesDesktopIcons: Bool
+  ) -> [SCWindow] {
+    let known = Set(own.map(\.id))
+    let excluded = windows.filter { window in
+      window.owningApplication?.processID == getpid() && !kept.contains(window.windowID)
+        && (known.contains(window.windowID) || window.windowLayer != NSWindow.Level.statusBar.rawValue)
+    }
+    return excluded + (hidesDesktopIcons ? desktopIconWindows(in: windows) : [])
+  }
+
   /// 免框选采集只读取目标屏幕或窗口；所有系统异常继续向调用方传递。
-  static func quick(_ request: QuickScreenshot.Request, operation: String) async throws
+  static func quick(
+    _ request: QuickScreenshot.Request, operation: String,
+    cursorSnapshot: Result<ScreenshotCursor?, any Error>? = nil
+  ) async throws
     -> RegionSelector.Capture
   {
     let began = ContinuousClock.now
@@ -144,7 +182,9 @@ enum ScreenCapture {
       "快捷截图开始 operation=\(operation, privacy: .public) action=\(request.action.rawValue, privacy: .public)"
     )
     do {
-      let cursor = request.includesCursor ? try ScreenshotCursor.capture() : nil
+      let cursor = try (cursorSnapshot ?? Result {
+        request.includesCursor ? try ScreenshotCursor.capture(at: request.pointer) : nil
+      }).get()
       let screens = NSScreen.screens
       var windowID: CGWindowID?
       var chosen: (index: Int, region: CGRect)?
@@ -189,12 +229,9 @@ enum ScreenCapture {
           throw QuickScreenshot.Failure(message: "目标屏幕无法采集，请重试")
         }
         let own = ownWindows()
-        let kept = keptOwnWindows(own)
-        let known = Set(own.map(\.id))
-        let excluded = content.windows.filter {
-          $0.owningApplication?.processID == getpid() && !kept.contains($0.windowID)
-            && (known.contains($0.windowID) || $0.windowLayer != NSWindow.Level.statusBar.rawValue)
-        }
+        let excluded = screenshotExcludedWindows(
+          in: content.windows, own: own, keeping: keptOwnWindows(own),
+          hidesDesktopIcons: request.hidesDesktopIcons)
         filter = SCContentFilter(display: display, excludingWindows: excluded)
         let aligned = RegionSelector.captureRect(
           chosen.region, in: screen.frame, scale: CGFloat(filter.pointPixelScale))
@@ -205,8 +242,10 @@ enum ScreenCapture {
       }
       let image = try await quickImage(filter: filter, region: region, source: source)
       let composed = try await cursor?.render(over: image, screen: region) ?? image
+      let radius = request.pixelCornerRadius(width: composed.width, pointWidth: region.width)
+      let rounded = radius > 0 ? WindowShot.rounded(composed, radius: radius) ?? composed : composed
       var capture = RegionSelector.Capture(
-        image: composed, frame: region, action: request.action.saves ? .save : .copy)
+        image: rounded, frame: region, action: request.action.saves ? .save : .copy)
       capture.sourceWasCaptured = true
       capture.sourceAppName = request.sourceName
       Log.capture.notice(

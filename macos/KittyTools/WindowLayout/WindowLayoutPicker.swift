@@ -54,8 +54,10 @@ import SwiftUI
     let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
     return WindowLayoutAction.allCases.filter {
       term.isEmpty || $0.title(portrait: portrait).localizedStandardContains(term)
+        || $0.title.localizedStandardContains(term)
         || $0.rawValue.localizedStandardContains(term)
         || $0.group.localizedStandardContains(term)
+        || $0.localizedGroup.localizedStandardContains(term)
     }
   }
 
@@ -144,7 +146,7 @@ struct WindowLayoutPickerView: View {
           .accessibilityHidden(true)
         Text(action.title(portrait: model.portrait)).lineLimit(1).truncationMode(.tail)
         Spacer()
-        Text(action.group).font(.system(size: 11)).foregroundStyle(.tertiary)
+        Text(action.localizedGroup).font(.system(size: 11)).foregroundStyle(.tertiary)
         if let key = HotKeyAction.windowLayout(action).hotKey { KeyCombo(key.display) }
       }
       .padding(.horizontal, 10).frame(height: 42)

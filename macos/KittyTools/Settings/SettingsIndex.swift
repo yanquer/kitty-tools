@@ -181,6 +181,23 @@ enum SettingsItem: String, CaseIterable, Identifiable {
   case dockPreviewClickHide = "dockPreview.clickHide"
   case dockPreviewClickStyle = "dockPreview.clickStyle"
   case dockPreviewClickMultiple = "dockPreview.clickMultiple"
+  case windowSwitcherAccessibility = "windowSwitcher.accessibility"
+  case windowSwitcherThumbnails = "windowSwitcher.thumbnails"
+  case windowLayoutSnapping = "windowLayout.snapping"
+  case windowLayoutUnsnap = "windowLayout.unsnap"
+  case windowLayoutSnapModifier = "windowLayout.snapModifier"
+  case windowLayoutSnapAreas = "windowLayout.snapAreas"
+  case windowLayoutPortrait = "windowLayout.portrait"
+  case windowLayoutProportions = "windowLayout.proportions"
+  case windowLayoutKeepCentered = "windowLayout.keepCentered"
+  case windowLayoutRepeat = "windowLayout.repeat"
+  case windowLayoutSize = "windowLayout.size"
+  case windowLayoutNewWindow = "windowLayout.newWindow"
+  case windowLayoutDoubleClick = "windowLayout.doubleClick"
+  case windowLayoutMouse = "windowLayout.mouse"
+  case windowLayoutShortcuts = "windowLayout.shortcuts"
+  case windowLayoutIgnoredApps = "windowLayout.ignoredApps"
+  case presentationStatus = "presentation.status"
   // 访达右键：一组登记一项（每一项的开关是 FinderMenuItem 排出来的）
   case finderMenu = "finderMenu.menu"
   case finderNewFile = "finderMenu.newFile"
@@ -1132,6 +1149,40 @@ enum SettingsItem: String, CaseIterable, Identifiable {
         .bluetoothSnooze, "醒来时重新打开蓝牙",
         LocalizedStringResource("search.bluetoothSnooze.reopen", defaultValue: "唤醒"),
         keys: [Prefs.bluetoothSnoozeReopen])
+    case .windowSwitcherAccessibility:
+      Self.row(.windowSwitcher, "辅助功能")
+    case .windowSwitcherThumbnails:
+      Self.row(.windowSwitcher, "屏幕录制")
+    case .windowLayoutSnapping:
+      Self.row(.windowLayout, "拖到屏幕边缘吸附", keys: [Prefs.layoutSnapping])
+    case .windowLayoutUnsnap:
+      Self.row(.windowLayout, "拖离布局区域时还原原始大小", keys: [Prefs.layoutUnsnap])
+    case .windowLayoutSnapModifier:
+      Self.row(.windowLayout, "吸附需要按住", keys: [Prefs.layoutSnapModifier])
+    case .windowLayoutSnapAreas:
+      Self.row(.windowLayout, "屏幕边缘与角落", keys: [Prefs.layoutSnapAreas])
+    case .windowLayoutPortrait:
+      Self.row(.windowLayout, "分区按屏幕方向排列", keys: [Prefs.layoutPortrait])
+    case .windowLayoutProportions:
+      Self.row(.windowLayout, "跨屏时按比例保留位置和尺寸", keys: [Prefs.layoutProportions])
+    case .windowLayoutKeepCentered:
+      Self.row(.windowLayout, "放大缩小时保持窗口中心", keys: [Prefs.layoutKeepCentered])
+    case .windowLayoutRepeat:
+      Self.row(.windowLayout, "重复执行同一布局", keys: [Prefs.layoutRepeat])
+    case .windowLayoutSize:
+      Self.row(.windowLayout, "自定义尺寸", keys: [Prefs.layoutWidth, Prefs.layoutHeight])
+    case .windowLayoutNewWindow:
+      Self.row(.windowLayout, "新建窗口自动布局", keys: [Prefs.layoutNewWindowAction])
+    case .windowLayoutDoubleClick:
+      Self.row(.windowLayout, "双击标题栏", keys: [Prefs.layoutDoubleClick])
+    case .windowLayoutMouse:
+      Self.row(.windowLayout, "鼠标按钮", keys: [Prefs.layoutMouseBindings])
+    case .windowLayoutShortcuts:
+      Self.row(.windowLayout, "布局快捷键")
+    case .windowLayoutIgnoredApps:
+      Self.row(.windowLayout, "在这些 App 里停用")
+    case .presentationStatus:
+      Self.row(.presentation, "当前状态")
     case .smoothStrength:
       Self.row(
         .smoothScroll, "平滑程度",

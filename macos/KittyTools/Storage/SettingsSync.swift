@@ -53,6 +53,8 @@ import Foundation
   // 插件自己声明（Feature.syncsAddition，插件页改版 F2；原来在这里一个个点名）
   .union(Feature.plugins.filter { !$0.syncsAddition }.map(\.prefsKey))
   private static let prefPrefix = "pref:"
+  private static let cursorID = prefPrefix + Prefs.screenshotCursor
+  private static let legacyCursorID = prefPrefix + Prefs.screenshotShowsCursorLegacy
   private static let hotkeyPrefix = "hotkey:"
   /// 截图时的键（2026-11-06，ShotKeys）：另一个前缀，旧版本不认、放进透传
   private static let shotkeyPrefix = "shotkey:"
@@ -98,7 +100,9 @@ import Foundation
 
   /// 本机设置里的各项，透传着的那几项换成透传的那份
   func syncValues() -> [String: String] {
-    ownValues().merging(passthrough()) { _, passed in passed }
+    var passed = passthrough()
+    if Self.cursorFlag(passed[Self.legacyCursorID]) { passed[Self.legacyCursorID] = nil }
+    return ownValues().merging(passed) { _, passed in passed }
   }
 
   /// 本机设置里的各项（不含透传）
@@ -217,12 +221,90 @@ import Foundation
     try SyncLedger.load(.settings, library: library, in: defaults)
   }
 
+  /// 两版使用不同的偏好键。同步合并前统一编号，沿用同一套时钟、冲突和删除规则。
+  static func canonicalCursor(in file: SyncRecords.File) -> SyncRecords.File {
+    var file = file
+    let key = cursorID
+    if let erased = file.erased.removeValue(forKey: legacyCursorID) {
+      file.erased[key] = NoteSync.joined([file.erased[key] ?? [:], erased])
+    }
+    guard let legacy = file.records[legacyCursorID], cursorFlag(legacy.value) else { return file }
+    file.records[legacyCursorID] = nil
+    if let current = file.records[key], cursorFlag(current.value) {
+      let tombstone = file.erased[key]
+      let currentDeleted = SyncRecords.buried(current.clock, by: tombstone)
+      let legacyDeleted = SyncRecords.buried(legacy.clock, by: tombstone)
+      if currentDeleted != legacyDeleted {
+        file.records[key] = currentDeleted ? legacy : current
+      } else if NoteSync.precedes(current.clock, legacy.clock)
+        || (!NoteSync.precedes(legacy.clock, current.clock)
+          && (legacy.modified, SyncRecords.hash(legacy.value))
+            > (current.modified, SyncRecords.hash(current.value)))
+      {
+        file.records[key] = legacy
+      }
+    } else {
+      file.records[key] = legacy
+    }
+    return file
+  }
+
+  /// 已存的旧账本跟随同一编号迁移。仅透传过旧值时由设备记录重新落下偏好。
+  static func canonicalCursor(
+    in ledger: SyncRecords.Ledger, local: [String: String]
+  ) -> SyncRecords.Ledger {
+    var ledger = ledger
+    if let old = ledger.entries.removeValue(forKey: legacyCursorID),
+      ledger.entries[cursorID] == nil, local[cursorID] != nil
+    {
+      ledger.entries[cursorID] = old
+    }
+    if let erased = ledger.erased.removeValue(forKey: legacyCursorID) {
+      ledger.erased[cursorID] = NoteSync.joined([ledger.erased[cursorID] ?? [:], erased])
+    }
+    return ledger
+  }
+
+  /// 上一轮只存进透传、还没写出设备文件的旧值，也可在升级后的第一次同步中恢复。
+  func ownFileWithCachedCursor(_ file: SyncRecords.File?, ledger: SyncRecords.Ledger?)
+    -> SyncRecords.File?
+  {
+    let old = Self.legacyCursorID
+    guard file?.records[old] == nil, let entry = ledger?.entries[old],
+      let value = passthrough()[old], Self.cursorFlag(value), SyncRecords.hash(value) == entry.hash
+    else { return file }
+    var result = file ?? SyncRecords.File()
+    result.records[old] = SyncRecords.Record(
+      value: value, clock: entry.clock, modified: entry.modified)
+    return result
+  }
+
+  /// 同一个值和墓碑用两个编号写出，旧客户端也能处理新版的开关和恢复默认。
+  static func cursorWireFile(_ file: SyncRecords.File) -> SyncRecords.File {
+    var file = file
+    if file.records[legacyCursorID] == nil, let value = file.records[cursorID],
+      cursorFlag(value.value)
+    {
+      file.records[legacyCursorID] = value
+    }
+    if let erased = file.erased[cursorID] { file.erased[legacyCursorID] = erased }
+    return file
+  }
+
+  private static func cursorFlag(_ value: String?) -> Bool {
+    guard let value,
+      case .bool? = SyncRecords.decodeExact(SettingsArchive.Value.self, from: value)
+    else { return false }
+    return true
+  }
+
   /// 先算好要写的（落不下的进透传），再写设置、存账本，最后让运行中的东西跟上。只有存账本没成才是 .failed（落不下的不算更新版本：透传）
   func applySync(_ changes: [String: String?], ledger: SyncRecords.Ledger, library: String)
     -> SyncApplied
   {
     var writes: [(key: String, value: Any?)] = []
     var passed = passthrough()
+    if Self.cursorFlag(passed[Self.legacyCursorID]) { passed[Self.legacyCursorID] = nil }
     var hotkeysChanged = false
     for (id, value) in changes {
       // 认得、落得下的写进设置（同时清掉这一项的透传）；别的原样存进透传
@@ -234,6 +316,7 @@ import Foundation
         passed[id] = value
       }
     }
+    guard let encoded = try? SyncLedger.encoded(ledger, library: library) else { return .failed }
     applying = true
     defer { applying = false }
     for (key, value) in writes {
@@ -243,11 +326,7 @@ import Foundation
       defaults.set(passed.isEmpty ? nil : passed, forKey: Self.passthroughKey)
     }
     known = ownValues()
-    do {
-      try SyncLedger.save(ledger, kind: .settings, library: library, in: defaults)
-    } catch {
-      return .failed
-    }
+    defaults.set(encoded, forKey: SyncLedger.key(.settings))
     // 落下去的那几项不再算本机改的：清掉它们记着的时刻
     let times = changeTimes()
     if !Set(times.keys).isDisjoint(with: changes.keys) {

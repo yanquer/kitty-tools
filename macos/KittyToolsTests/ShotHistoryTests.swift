@@ -38,9 +38,10 @@ struct ShotHistoryTests {
   ) async throws {
     let original = try #require(await history.image(for: id))
     let item = try #require(history.item(id))
-    history.update(
+    let saved = await history.update(
       id, annotations: annotations,
-      composed: ShotHistory.compose(original, annotations: annotations, scale: item.scale))
+      composed: ShotHistory.compose(original, annotations: annotations, scale: item.scale)).value
+    #expect(saved)
   }
 
   private func image(
@@ -941,7 +942,7 @@ struct ShotHistoryTests {
     // forget 之后重新读。「还在缓存里」不断言：系统内存紧时 NSCache 会整个清掉（全量并行跑时见过），只测清不清
     cache.forget(a.id)
     #expect(await cache.image(for: a) { tiny } != nil)
-    // 读的途中 forget：读回来的照样给调用方，但不进缓存
+    // 读的途中 forget：旧图既不给调用方，也不进缓存
     cache.forget(a.id)
     let (gate, open) = AsyncStream<Void>.makeStream()
     var begun = false
@@ -955,7 +956,7 @@ struct ShotHistoryTests {
     while !begun { await Task.yield() }
     cache.forget(a.id)
     open.finish()
-    #expect(await loading.value != nil)
+    #expect(await loading.value == nil)
     #expect(cache.cached(a.id) == nil, "forget 之前开始读的那份进了缓存")
     // keep(only:)：只留给的那几张
     _ = await cache.image(for: a) { tiny }
@@ -1339,6 +1340,20 @@ struct ShotHistoryTests {
 
   /// 长截图 / 长图标注 / 改标注回写那几条路（update）：新画的马赛克同样打进原图、不进标注；给了遮罩里那张原图就用它，
   /// 没给读盘（已经打过的码留着，再打一块）；之后照旧能改别的标注
+  /// 灰度原图无法创建合成位图时，历史不能把未处理的图片当成打码成品。
+  @Test func failedMosaicCompositionDoesNotRecordRawPixels() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let gray = try #require(CGContext(
+      data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue))
+    let original = try #require(gray.makeImage())
+    let mask = Annotation(shape: .mosaic(CGRect(x: 2, y: 2, width: 20, height: 20)))
+    #expect(ShotHistory.bakingMosaics(original, annotations: [mask], scale: 1) == nil)
+    #expect(await history.record(original, composed: original, scale: 1, annotations: [mask]) == nil)
+    #expect(history.items.isEmpty)
+  }
+
   @Test func updateBakesMosaicIntoTheOriginal() async throws {
     let (history, root) = try makeHistory()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -1408,6 +1423,159 @@ struct ShotHistoryTests {
     #expect(Self.pixels(of: redone, in: whole) == Self.pixels(of: composed, in: whole))
   }
 
+  @Test func rotatingWindowHistoryPreservesItsPinAndPersistsOrientation() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = pattern()
+    let frame = CGRect(x: 10, y: 20, width: 200, height: 150)
+    let id = try #require(await history.record(
+      original, composed: original, scale: 2, frame: frame, window: true))
+    let turned = try await ImageTransform.image(original, action: .right)
+    let transform = ImageTransform.mapping(.right, size: frame.size)
+    history.update(id, annotations: [], composed: turned, original: turned, transform: transform)
+    try await waitForEdit(history, id)
+
+    let reopened = try ShotHistory(
+      db: Database(path: root.appending(path: "test.sqlite").path),
+      directory: root.appending(path: "shots"))
+    let item = try #require(reopened.item(id))
+    let pinFrame = try #require(item.frame)
+    #expect(item.isWindow && item.pixelSize == CGSize(width: 300, height: 400))
+    #expect(pinFrame.size == CGSize(width: 150, height: 200))
+    #expect(pinFrame.midX == frame.midX && pinFrame.midY == frame.midY)
+    let pose = try #require(item.windowPose)
+    let margins = ImageTransform.margins(WindowShot.margins, through: pose.affine)
+    #expect(margins.top == 48 && margins.right == 30)
+    let stored = try #require(await reopened.image(for: id))
+    #expect(stored.width == turned.width && stored.height == turned.height)
+  }
+
+  @Test func newestHistoryEditPublishesImageAndMetadataTogether() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = pattern()
+    let id = try #require(await history.record(original, scale: 2))
+    let small = try #require(original.cropping(to: CGRect(x: 0, y: 0, width: 120, height: 100)))
+    let large = try #require(original.cropping(to: CGRect(x: 0, y: 0, width: 300, height: 200)))
+    let mark = Annotation(shape: .rectangle(CGRect(x: 5, y: 5, width: 20, height: 20)))
+    let older = history.update(id, annotations: [], composed: small, original: small, cropped: true)
+    let newer = history.update(
+      id, annotations: [mark], composed: large, original: large, cropped: true)
+    #expect(await newer.value)
+    #expect(!(await older.value))
+    let snapshot = try #require(await history.editableImage(for: id))
+    #expect(snapshot.item.annotations == [mark])
+    #expect(snapshot.item.pixelSize == CGSize(width: 300, height: 200))
+    #expect(snapshot.image.width == 300 && snapshot.image.height == 200)
+  }
+
+  @Test func failedHistoryDatabaseCommitRestoresPreviousFiles() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let original = pattern()
+    let id = try #require(await history.record(original, scale: 2))
+    let stored = try Data(contentsOf: history.url(for: id))
+    let thumbnail = try Data(contentsOf: history.thumbnailURL(for: id))
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    try db.execute("""
+      CREATE TRIGGER deny_shot_edit BEFORE UPDATE ON shots
+      BEGIN SELECT RAISE(ABORT, 'test edit failure'); END
+      """)
+    let cut = try #require(original.cropping(to: CGRect(x: 10, y: 10, width: 200, height: 100)))
+    #expect(!(await history.update(
+      id, annotations: [], composed: cut, original: cut, cropped: true).value))
+    #expect(try Data(contentsOf: history.url(for: id)) == stored)
+    #expect(try Data(contentsOf: history.thumbnailURL(for: id)) == thumbnail)
+    #expect(history.item(id)?.pixelSize == CGSize(width: 400, height: 300))
+  }
+
+  /// 清空历史只有数据库事务完整成功才删除图片与缩略图。
+  @Test func clearKeepsHistoryWhenDatabaseDeleteFails() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try #require(await history.record(pattern(), scale: 2))
+    let second = try #require(await history.record(pattern(), scale: 2))
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    try db.execute("""
+      CREATE TRIGGER deny_delete BEFORE DELETE ON shots WHEN OLD.id = '\(first.uuidString)'
+      BEGIN SELECT RAISE(ABORT, 'test delete failure'); END
+      """)
+    var removalFailure: String?
+    history.onRemovalFailed = { removalFailure = $0 }
+    #expect(!history.remove([second, first]))
+    #expect(!history.clear())
+    #expect(removalFailure != nil)
+    #expect(history.item(first) != nil && history.item(second) != nil)
+    #expect(try db.query("SELECT id FROM shots") { $0.text(0) }.count == 2)
+    for id in [first, second] {
+      #expect(await history.image(for: id) != nil)
+      #expect(await history.thumbnail(for: id) != nil)
+    }
+  }
+
+  /// 模拟事务提交后、后台删除前退出，重开历史应清理原图和缩略图。
+  @Test func historyFileDeletionResumesFromDatabase() async throws {
+    let (history, root) = try makeHistory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let id = try #require(await history.record(pattern(), scale: 2))
+    let original = history.url(for: id)
+    let thumbnail = history.thumbnailURL(for: id)
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    try db.transaction {
+      try db.execute("DELETE FROM shots WHERE id = ?", [id.uuidString])
+      try db.execute("INSERT INTO shot_file_deletions (id) VALUES (?)", [id.uuidString])
+    }
+    let reopened = try ShotHistory(db: db, directory: original.deletingLastPathComponent())
+    #expect(reopened.item(id) == nil)
+    try await waitUntil {
+      (try? db.query("SELECT id FROM shot_file_deletions") { $0.text(0) }.isEmpty) == true
+    }
+    #expect(try db.query("SELECT id FROM shot_file_deletions") { $0.text(0) }.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: original.path))
+    #expect(!FileManager.default.fileExists(atPath: thumbnail.path))
+  }
+
+  /// 模拟换图完成后退出，分别从事务提交前和提交后的磁盘状态重开。
+  @Test(arguments: [false, true])
+  func restartsWithMatchingHistoryFiles(committed: Bool) async throws {
+    let (history, root) = try makeHistory()
+    let files = FileManager.default
+    defer { try? files.removeItem(at: root) }
+    let original = pattern()
+    let id = try #require(await history.record(original, scale: 2))
+    let cut = try #require(original.cropping(to: CGRect(x: 0, y: 0, width: 200, height: 100)))
+    let png = try #require(await ScreenshotOutput.png(cut, scale: 2))
+    let directory = root.appending(path: "shots")
+    let token = UUID()
+    let staging = directory.appending(path: ".staged-edit-\(id.uuidString)-\(token.uuidString)")
+    try files.createDirectory(at: staging, withIntermediateDirectories: false)
+    for (file, name) in [
+      (history.url(for: id), "original.png"), (history.thumbnailURL(for: id), "thumbnail.png"),
+    ] {
+      try files.linkItem(at: file, to: staging.appending(path: "previous-" + name))
+      if committed || name == "original.png" { try png.write(to: file, options: .atomic) }
+    }
+    let journal = try JSONSerialization.data(
+      withJSONObject: ["id": id.uuidString, "original": true, "thumbnail": true])
+    try journal.write(to: staging.appending(path: "journal.json"))
+
+    let db = try Database(path: root.appending(path: "test.sqlite").path)
+    if committed {
+      try db.transaction {
+        try db.execute("UPDATE shots SET pixel_width = 200, pixel_height = 100 WHERE id = ?",
+          [id.uuidString])
+        try db.execute("INSERT INTO shot_edit_commits (token) VALUES (?)", [token.uuidString])
+      }
+    }
+    let reopened = try ShotHistory(db: db, directory: directory)
+    let snapshot = try #require(await reopened.editableImage(for: id))
+    #expect(snapshot.image.width == (committed ? 200 : 400))
+    #expect(snapshot.item.pixelSize.width == CGFloat(snapshot.image.width))
+    let thumbnail = try #require(await reopened.thumbnail(for: id))
+    #expect(thumbnail.width == (committed ? 200 : 400))
+    #expect(!files.fileExists(atPath: staging.path))
+  }
+
   /// 打码写原图失败（文件夹只读；闪退同理）：马赛克留在标注里，从历史拷贝 / 钉图 / 拖出去合成出来的还是打了码的，
   /// 不露出明文（E6 评审：原来先把马赛克从标注里拿掉、再在后台写原图）
   @Test func mosaicStaysWhenTheOriginalCannotBeWritten() async throws {
@@ -1430,6 +1598,12 @@ struct ShotHistoryTests {
     let composed = try #require(await history.composed(item))
     #expect(Self.pixels(of: composed, in: area) == Self.pixels(of: masked, in: area))
     #expect(Self.pixels(of: composed, in: area) != Self.pixels(of: original, in: area))
+    let thumbnail = try #require(await history.thumbnail(for: id))
+    #expect(Self.pixels(of: thumbnail, in: area) == Self.pixels(of: masked, in: area))
+    let reopened = try ShotHistory(
+      db: Database(path: root.appending(path: "test.sqlite").path), directory: folder)
+    let reopenedThumbnail = try #require(await reopened.thumbnail(for: id))
+    #expect(Self.pixels(of: reopenedThumbnail, in: area) == Self.pixels(of: masked, in: area))
     // 拖出去的那份同样带着码（没画别的标注时会克隆原图——这时原图没打码，不能克隆它）
     let (_, dragged) = try await dragged(history, id)
     #expect(Self.pixels(of: dragged, in: area) == Self.pixels(of: masked, in: area))

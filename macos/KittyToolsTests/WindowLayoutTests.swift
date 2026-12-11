@@ -11,6 +11,20 @@ import Testing
   private let screen = CGRect(x: -1600, y: 40, width: 1600, height: 1000)
   private let window = CGRect(x: -1400, y: 140, width: 800, height: 600)
 
+  @Test func allLayoutActionsAndGroupsHaveEnglishLabels() {
+    func english(_ resource: LocalizedStringResource) -> String {
+      var resource = resource
+      resource.locale = Locale(identifier: "en")
+      return String(localized: resource)
+    }
+    for action in WindowLayoutAction.allCases {
+      let title = english(action.titleResource)
+      let group = english(WindowLayoutAction.groupResource(action.group))
+      #expect(!title.isEmpty && title != action.title, "\(action)")
+      #expect(!group.isEmpty && group != action.group, "\(action.group)")
+    }
+  }
+
   /// 所有布局动作都能经过现有全局入口往返，旧 Carbon 编号保持不变。
   @Test func actionCoverageAndStableHotKeyIDs() {
     #expect(WindowLayoutAction.allCases.count == 143)

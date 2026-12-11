@@ -417,6 +417,11 @@ struct ScrollStitcherTests {
     let probe = ScrollFrameProbe(first: Self.image(first))
     let region = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 300, height: 200))
     let capture = try await ScrollCapture(region: region, screen: screen, captureImage: probe.grab)
+    let board = NSPasteboard(name: .init("kitty-scroll-outcome-\(UUID())"))
+    defer { board.releaseGlobally() }
+    capture.prepareClipboard = { result in
+      result.action == .annotate ? nil : (.init(sequence: 1, pasteboard: board), nil)
+    }
     let session = Task { await capture.collect(presentsPanel: false) }
     defer {
       capture.perform(.cancel)
@@ -437,7 +442,12 @@ struct ScrollStitcherTests {
     capture.perform(.trim(.bottom, 113))
     let requests = probe.requests
     capture.perform(.output(action))
+    board.clearContents()
+    board.setString("长截图出图等待期间的新内容", forType: .string)
     let result = try #require(await session.value)
+    #expect(
+      result.clipboard?.ticket.isCurrent(sequence: 1, pasteboard: board)
+        == (action == .annotate ? nil : false))
     #expect(result.action == action && result.scale == screen.backingScaleFactor)
     #expect(
       probe.requests == requests && result.image.width == Self.width && result.image.height == 156)

@@ -81,20 +81,24 @@ extension AppDelegate {
     } else {
       translate = nil
     }
+    let options = ScreenCapture.StillOptions(allowsCursor: !autoTranslate)
+    let cursor = options.cursor(at: NSEvent.mouseLocation)
     beginCapture(hidingPanels: hidingPanels) { [self] in
       let lastRegion = UserDefaults.standard.string(forKey: Prefs.screenshotLastRegion).map(
         NSRectFromString)
-      // 带上鼠标指针（X8）只给截图：截图翻译盖回的那一路要识字，指针会挡字
-      let cursor = !autoTranslate && UserDefaults.standard.bool(forKey: Prefs.screenshotCursor)
       guard
         let outcome = await frozenSelection(
-          feature, cursor: cursor,
+          feature, cursor: cursor, hidesDesktopIcons: options.hidesDesktopIcons,
           {
             await RegionSelector.capture(
               $0, lastRegion: lastRegion, preselect: repeatingLastRegion,
               autoTranslate: autoTranslate,
               recordingBlocker: { [weak self] in self?.recordingBlocker(.screen) },
-              translate: translate)
+              translate: translate,
+              prepareClipboard: { capture in
+                self.prepareImageClipboard(
+                  for: capture.action, image: capture.image, scale: capture.scale)
+              })
           })
       else { return nil }
       return await handleCapture(outcome)
@@ -103,7 +107,9 @@ extension AppDelegate {
 
   /// 框选交回的结果 → 出图那一步（复制 / 保存 / 钉图 / 识字 / 长截图 / 录屏 / 色值），交给 beginCapture 在「正在截图」的
   /// 标记外面做（E3）。按 S 转的长截图面板还算框选：在这里跑完，交回的是长图的出图
-  private func handleCapture(_ outcome: RegionSelector.Outcome) async -> (() async -> Void)? {
+  private func handleCapture(
+    _ outcome: RegionSelector.Outcome, copyTicket: ScreenshotOutput.CopyToken? = nil
+  ) async -> (() async -> Void)? {
     switch outcome {
     case .color(let hex):
       copyColor(hex)
@@ -121,39 +127,45 @@ extension AppDelegate {
     case .capture(let capture):
       UserDefaults.standard.set(
         NSStringFromRect(capture.frame), forKey: Prefs.screenshotLastRegion)
-      return { [self] in await deliver(capture) }
+      return { [self] in await deliver(capture, copyTicket: copyTicket) }
     }
   }
 
   /// 截图框选交回的图出成什么（E3：在「正在截图」的标记外面做）
-  private func deliver(_ capture: RegionSelector.Capture) async {
+  private func deliver(
+    _ capture: RegionSelector.Capture, copyTicket: ScreenshotOutput.CopyToken? = nil
+  ) async {
     // 拷成 PNG 文件时按下 ⌘C 的那一刻就得占好剪贴板（mac-native §5）：单窗口截图还要等它截完、合成，先取号、承诺文件
     // （有人赶在合成完之前来读，就当场用矩形裁切那张写给它），合成完再用带阴影的那张写盘
-    let early: (ticket: Int, offer: ScreenshotOutput.FileOffer?)? =
-      capture.window != nil && capture.action == .copy
-      ? (nextCopy(), offerShotFile(.image(capture.image, scale: capture.scale))) : nil
+    let early =
+      capture.clipboard
+      ?? (capture.action == .copy && (capture.window != nil || copyTicket != nil)
+        ? beginShotCopy(.image(capture.image, scale: capture.scale), ticket: copyTicket) : nil)
+    let fallbackTicket = copyTicket ?? capture.clipboard?.ticket ?? shotClipboardSnapshot()
     // 单击选中的整扇窗口：换成透明圆角带阴影的那一张（N1，截不到就照旧是矩形裁切）
     let capture = capture.window == nil ? capture : await WindowShot.dress(capture)
     // 先出图、历史在后面并行记（第三轮体检 R6：原来先等历史写完盘才拷贝 / 存储 / 钉图）；
     // 拷贝 / 存储编好的那份 PNG 历史直接拿去当原图，不再编一遍
     let record = { [self] (png: Data) in remember(capture, png: png) }
+    let editable: ShotShelf.EditableImage? =
+      capture.annotations.isEmpty ? nil : capture.original.map { ($0, capture.annotations) }
     switch capture.action {
     case .copy:
       await output(
         .copy, capture.image, scale: capture.scale, frame: capture.frame, window: capture.isWindow,
-        early: early, record: record)
+        early: early, editable: editable, record: record)
     case .pin:
       FlyCard.playShutter()
-      pins.pin(capture.image, frame: capture.frame, window: capture.isWindow)
+      pins.pin(capture)
       remember(capture, pinned: true)
     case .save:
       await output(
         .save, capture.image, scale: capture.scale, frame: capture.frame, window: capture.isWindow,
-        record: record)
+        editable: editable, fallbackTicket: fallbackTicket, record: record)
     case .saveAs:
       await output(
         .saveAs, capture.image, scale: capture.scale, frame: capture.frame,
-        window: capture.isWindow, record: record)
+        window: capture.isWindow, fallbackTicket: fallbackTicket, record: record)
     case .recognize: await copyRecognizedText(in: capture.image)
     case .inspect: showRecognition(capture.image)
     // 「把译文直接盖回截图上」关着时：工具栏的翻译交出来，走翻译浮窗（开着时在截图页里就地翻，不交回这个动作）
@@ -169,24 +181,26 @@ extension AppDelegate {
   /// window：透明圆角带阴影的窗口截图（N1，角落的缩略图钉图时不套框）；early：拷贝时已经取好的号和承诺的文件（N1 deliver）
   private func output(
     _ kind: ShotOutput, _ image: CGImage, scale: CGFloat, frame: CGRect, window: Bool = false,
-    early: (ticket: Int, offer: ScreenshotOutput.FileOffer?)? = nil,
+    early: ScreenshotOutput.PreparedCopy? = nil,
+    editable: ShotShelf.EditableImage? = nil, fallbackTicket: ScreenshotOutput.CopyToken? = nil,
     record: (Data) -> Task<UUID?, Never>
   ) async {
+    let fallbackTicket = fallbackTicket ?? shotClipboardSnapshot()
     switch kind {
     case .copy:
       // 拷成文件时先占好剪贴板，再飞卡片、编码（按 ⌘C 的那一刻就得写好，见 offerShotFile）
-      let ticket = early?.ticket ?? nextCopy()
-      let offer = early.map { $0.offer } ?? offerShotFile(.image(image, scale: scale))
-      let land = captured(image, scale: scale, frame: frame, window: window)
+      let (ticket, offer) = early ?? beginShotCopy(.image(image, scale: scale))
+      let land = captured(image, scale: scale, frame: frame, window: window, editable: editable)
       guard let png = await encodePNG(image, scale: scale) else { return }
       let remembered = record(png)
-      await copyPNG(png, offer: offer, ticket: ticket)
-      land(.copied, png, remembered)
+      if await copyPNG(png, offer: offer, ticket: ticket) != nil {
+        land(.copied, png, remembered)
+      }
     case .save:
-      let land = captured(image, scale: scale, frame: frame, window: window)
+      let land = captured(image, scale: scale, frame: frame, window: window, editable: editable)
       guard let png = await encodePNG(image, scale: scale) else { return }
       let remembered = record(png)
-      if let saved = await savePNG(png, asking: false) {
+      if let saved = await savePNG(png, asking: false, fallbackTicket: fallbackTicket) {
         land(.saved(saved), png, remembered)
         markSaved(remembered, at: saved)
       }
@@ -194,7 +208,7 @@ extension AppDelegate {
       FlyCard.playShutter()
       guard let png = await encodePNG(image, scale: scale) else { return }
       let remembered = record(png)
-      if let saved = await saveImageAs(image, png: png) {
+      if let saved = await saveImageAs(image, png: png, fallbackTicket: fallbackTicket) {
         markSaved(remembered, at: saved)
       }
     }
@@ -223,7 +237,13 @@ extension AppDelegate {
     }
     let finished: ScrollCapture.Result?
     do {
-      finished = try await ScrollCapture.run(region: region, hotKeys: hotKeys)
+      finished = try await ScrollCapture.run(region: region, hotKeys: hotKeys) { result in
+        switch result.action {
+        case .copy: self.beginShotCopy(.image(result.image, scale: result.scale))
+        case .save, .saveAs: (self.shotClipboardSnapshot(), nil)
+        case .annotate: nil
+        }
+      }
     } catch {
       pins.resume()
       if Feature.notes.isOn { noteEdge?.floats.resume() }  // 便签关着时它们是藏着的，别放出来
@@ -242,11 +262,17 @@ extension AppDelegate {
     let record = { [self] (png: Data) in rememberScroll(result, png: png, region: region) }
     switch result.action {
     case .copy:
-      await output(.copy, result.image, scale: result.scale, frame: region, record: record)
+      await output(
+        .copy, result.image, scale: result.scale, frame: region, early: result.clipboard,
+        record: record)
     case .save:
-      await output(.save, result.image, scale: result.scale, frame: region, record: record)
+      await output(
+        .save, result.image, scale: result.scale, frame: region,
+        fallbackTicket: result.clipboard?.ticket, record: record)
     case .saveAs:
-      await output(.saveAs, result.image, scale: result.scale, frame: region, record: record)
+      await output(
+        .saveAs, result.image, scale: result.scale, frame: region,
+        fallbackTicket: result.clipboard?.ticket, record: record)
     case .annotate:
       // 遮罩先开（历史的任务这时还没跑）；遮罩里出图时要的编号那时早记好了
       let remembered = rememberScroll(result, region: region)
@@ -346,6 +372,19 @@ extension AppDelegate {
     island.show("这张图已经不在了", detail: "历史里的原图被清掉了", tone: .warning)
   }
 
+  /// 历史窗口和角落缩略图共用一致的原图、标注和版本快照。
+  @discardableResult
+  func openHistoryAnnotation(_ id: UUID, reportsMissing: Bool = true) async -> Bool {
+    guard let snapshot = await shotHistory.editableImage(for: id) else {
+      if reportsMissing { missingShot() }
+      return false
+    }
+    openAnnotate(
+      snapshot.image, scale: snapshot.item.scale, history: { id },
+      annotations: snapshot.item.annotations, fromHistory: true, historyVersion: snapshot.version)
+    return true
+  }
+
   /// 长图标注（2026-10-26 拍板）：拼好的长图在自己的窗口里标注，出图走截图那条路、用刘海说结果（同钉图，不飞卡片：
   /// 这时选区多半已经不在眼前了）。一次只开一扇，再开一次就把前一扇换掉。
   /// history：它在历史里是哪一条（刚拼好的长截图是并行记的，出图时等它记完拿编号，R6）。
@@ -353,7 +392,7 @@ extension AppDelegate {
   /// （第五轮体检 U7：原来只有出了图才存回，想放回历史只能顺手 ⌘C 一次、把剪贴板冲掉）
   func openAnnotate(
     _ image: CGImage, scale: CGFloat, history: (() async -> UUID?)? = nil,
-    annotations: [Annotation] = [], fromHistory: Bool = false,
+    annotations: [Annotation] = [], fromHistory: Bool = false, historyVersion: Int? = nil,
     name: String? = nil, strictOutput: Bool = false, screen: NSScreen? = nil
   ) {
     annotateOverlay?.close()
@@ -363,54 +402,79 @@ extension AppDelegate {
     // 编号要等历史记完（刚拼好的长截图是并行记的）：另起任务等，不挡出图（同截图那条路）。交回等编号的那个任务
     let writeBack: (CGImage, [Annotation]) -> Task<UUID?, Never> = {
       [unowned self] image, annotations in
-      let remembered = Task { await history?() }
       // 裁剪或转向改变底图和坐标，历史需要同时更新图片尺寸与标注。
-      let changesBase = annotateOverlay?.replacesOriginal == true
-      let original = annotateOverlay?.baseImage ?? original
-      Task {
-        if let id = await remembered.value {
-          shotHistory.update(
-            id, annotations: annotations, composed: image, original: original, cropped: changesBase)
-        }
+      let editor = annotateOverlay
+      let cropped = editor?.isCropped == true
+      let transform = editor?.replacesOriginal == true ? editor?.canvas.baseTransform : nil
+      let original = editor?.baseImage ?? original
+      return Task {
+        guard let id = await history?() else { return nil }
+        let saved = await shotHistory.update(
+          id, annotations: annotations, composed: image, original: original,
+          cropped: cropped, transform: transform, expectedVersion: historyVersion).value
+        return saved ? id : nil
       }
-      return remembered
     }
-    let done: ((CGImage, [Annotation]) -> Void)? =
-      fromHistory
-      ? { image, annotations in
-        _ = writeBack(image, annotations)
-        Island.announce("已存回截图历史")
-      } : nil
+    let done: ((CGImage, [Annotation]) async -> Bool)?
+    if fromHistory {
+      done = { image, annotations in
+        let stored = await writeBack(image, annotations).value
+        return stored != nil
+      }
+    } else {
+      done = nil
+    }
     let editor = AnnotateOverlay(
       image: image, scale: scale, annotations: annotations, screen: screen, done: done, strictOutput: strictOutput
     ) { [unowned self] action, image, scale, annotations in
-      let remembered = writeBack(image, annotations)
+      if action == .inspect {
+        showRecognition(image, returningTo: annotateOverlay)
+        return
+      }
+      if action == .recognize {
+        Task { await copyRecognizedText(in: image) }
+        return
+      }
+      let clipboard = prepareImageClipboard(for: action, image: image, scale: scale)
+      let remembered = fromHistory ? Task { await history?() } : writeBack(image, annotations)
+      let savingHistory = annotateOverlay?.historySave
       Task {
         switch action {
         case .copy:
-          guard let copied = await copyImage(image, scale: scale) else { return }
+          guard let copied = await copyImage(image, scale: scale, prepared: clipboard) else { return }
+          if await savingHistory?.value == false {
+            island.show(
+              "已复制，截图历史未更新", detail: copied.detail.map { "\($0)" }, tone: .warning,
+              leading: Island.thumbnail(of: image))
+            return
+          }
           island.show(
             name.map { "已复制\($0)" as LocalizedStringResource } ?? "\(FlyCard.Badge.copied.title)",
             detail: copied.detail.map { "\($0)" as LocalizedStringResource },
             leading: Island.thumbnail(of: image))
-        case .save:
-          guard let saved = await saveImage(image, scale: scale, asking: false) else { return }
-          markSaved(remembered, at: saved.url)
-          island.show(
-            "\(FlyCard.Badge.saved(saved.url).title)", detail: "\(saved.url.lastPathComponent)",
-            leading: Island.thumbnail(of: image), actions: .file(saved.url))
-        case .saveAs:
-          if let saved = await saveImageAs(image, scale: scale) {
-            markSaved(remembered, at: saved)
+        case .save, .saveAs:
+          let asking = action == .saveAs
+          guard
+            let saved = await saveImage(
+              image, scale: scale, asking: asking, fallbackTicket: clipboard?.ticket)
+          else { return }
+          if await savingHistory?.value == false {
+            island.show(
+              "文件已保存，截图历史未更新", detail: "\(saved.url.lastPathComponent)", tone: .warning,
+              leading: Island.thumbnail(of: image), actions: .file(saved.url))
+          } else {
+            markSaved(remembered, at: saved.url)
+            island.show(
+              asking ? "已保存" : "\(FlyCard.Badge.saved(saved.url).title)",
+              detail: "\(saved.url.lastPathComponent)",
+              leading: Island.thumbnail(of: image), actions: .file(saved.url))
           }
-        case .recognize: await copyRecognizedText(in: image)
-        case .inspect: showRecognition(image)
-        case .translate, .pin: break  // 长图的工具栏里没有这两样
+        case .recognize, .inspect, .translate, .pin: break
         }
       }
     }
     editor.onProblem = { [weak self] in
-      self?.island.show("标注未输出", detail: "\($0)", tone: .error)
+      self?.island.show("标注操作未完成", detail: "\($0)", tone: .error)
     }
     editor.onClose = { [weak self] in self?.annotateOverlay = nil }
     annotateOverlay = editor
@@ -486,16 +550,19 @@ extension AppDelegate {
   /// key 窗口（还开着的话；只 makeKey，不激活本 App）。没授权 / 截屏失败时用刘海提示，返回 nil。
   /// 框选期间别的热键会弹出浮层抢走 key（遮罩就收不到 Esc）；设置里正在录快捷键时热键本来就停着，结束后不能替它恢复
   func frozenSelection<T>(
-    _ feature: LocalizedStringResource, cursor: Bool = false,
+    _ feature: LocalizedStringResource, cursor: Result<ScreenshotCursor?, any Error>? = nil,
+    hidesDesktopIcons: Bool? = nil,
     _ select: ([ScreenCapture.Shot]) async -> T?
   ) async -> T? {
     guard screenRecordingAllowed(for: feature) else { return nil }
     let shots: [ScreenCapture.Shot]
     do {
+      let pointer = try cursor?.get()
       // 截屏的系统服务不返回时最多等 5 秒（E22）：不然 isCapturing 一直为真，截图家族的热键全被静默忽略
       guard
         let frozen = try await ScreenCapture.within(
-          ScreenCapture.freezeTimeout, { try await ScreenCapture.freeze(cursor: cursor) })
+          ScreenCapture.freezeTimeout,
+          { try await ScreenCapture.freeze(cursor: pointer, hidesDesktopIcons: hidesDesktopIcons) })
       else {
         island.show("截屏没有响应", detail: "请再试一次", tone: .warning)
         return nil
@@ -527,18 +594,49 @@ extension AppDelegate {
   }
 
   /// 截图复制：先占好剪贴板（拷成文件时），再编成 PNG、copyPNG。返回放进剪贴板的是图像还是文件，编码失败 nil
-  func copyImage(_ image: CGImage, scale: CGFloat, name: String? = nil) async
-    -> ScreenshotOutput.Copied?
-  {
-    let ticket = nextCopy()
-    let offer = offerShotFile(.image(image, scale: scale), name: name)
+  func copyImage(
+    _ image: CGImage, scale: CGFloat, name: String? = nil,
+    ticket initial: ScreenshotOutput.CopyToken? = nil,
+    prepared: ScreenshotOutput.PreparedCopy? = nil
+  ) async -> ScreenshotOutput.Copied? {
+    let (ticket, offer) =
+      prepared ?? beginShotCopy(.image(image, scale: scale), name: name, ticket: initial)
     guard let png = await encodePNG(image, scale: scale) else { return nil }
     return await copyPNG(png, name: name, offer: offer, ticket: ticket)
   }
 
-  private func nextCopy() -> Int {
+  /// 截图、标注窗口和钉图的出图命令在异步任务前预备剪贴板。
+  func prepareImageClipboard(
+    for action: RegionSelector.Action, image: CGImage, scale: CGFloat
+  ) -> ScreenshotOutput.PreparedCopy? {
+    switch action {
+    case .copy: beginShotCopy(.image(image, scale: scale))
+    case .save, .saveAs: (shotClipboardSnapshot(), nil)
+    default: nil
+    }
+  }
+
+  /// 同时记本 App 的操作序号和系统剪贴板的代数，其他 App 复制也能撤销延迟写入。
+  func nextCopy() -> ScreenshotOutput.CopyToken {
     copies += 1
-    return copies
+    return shotClipboardSnapshot()
+  }
+
+  /// 保存也记住原来的剪贴板，仅在需要兜底时使用这份快照。
+  func shotClipboardSnapshot() -> ScreenshotOutput.CopyToken {
+    ScreenshotOutput.CopyToken(sequence: copies, pasteboard: .general)
+  }
+
+  /// 先保留即时文件承诺，再取它自己造成的剪贴板代数。
+  func beginShotCopy(
+    _ source: ScreenshotOutput.FileOffer.Source, name: String? = nil,
+    ticket previous: ScreenshotOutput.CopyToken? = nil
+  ) -> ScreenshotOutput.PreparedCopy {
+    var ticket = previous ?? nextCopy()
+    guard ticket.isCurrent(sequence: copies, pasteboard: .general) else { return (ticket, nil) }
+    let offer = offerShotFile(source, name: name)
+    if offer != nil { ticket = ScreenshotOutput.CopyToken(sequence: copies, pasteboard: .general) }
+    return (ticket, offer)
   }
 
   /// 设置 › 截图「截图拷贝为」选了 PNG 文件：**按下拷贝的那一刻**就把剪贴板写好（承诺一个文件，谁来读才给，
@@ -560,20 +658,27 @@ extension AppDelegate {
   @discardableResult
   func copyPNG(
     _ png: Data, name: String? = nil, offer: ScreenshotOutput.FileOffer? = nil,
-    ticket: Int? = nil
-  ) async -> ScreenshotOutput.Copied {
-    let ticket = ticket ?? nextCopy()
-    var copied = ScreenshotOutput.Copied.image
-    var png = png
-    if let offer = offer ?? offerShotFile(.png(png), name: name), await offer.fulfill(png) {
-      copied = .file(offer.url)
-    } else {
-      let format = ScreenshotOutput.Format.current().forClipboard
-      png = await ScreenshotOutput.exporting(png, as: format) ?? png
-      if ticket == copies { Paster.write([.png: png]) }
+    ticket: ScreenshotOutput.CopyToken? = nil
+  ) async -> ScreenshotOutput.Copied? {
+    var ticket = ticket ?? nextCopy()
+    let board = NSPasteboard.general
+    var promised = offer
+    if promised == nil, ticket.isCurrent(sequence: copies, pasteboard: board) {
+      promised = offerShotFile(.png(png), name: name)
+      if promised != nil { ticket = ScreenshotOutput.CopyToken(sequence: copies, pasteboard: board) }
     }
-    await recordCopiedImage(png)
-    return copied
+    // 已发出的承诺可以兑现，复制提示及补写受当前剪贴板代数约束。
+    if let promised, await promised.fulfill(png) {
+      let accepted = ticket.isCurrent(sequence: copies, pasteboard: board)
+      await recordCopiedImage(png)
+      return accepted ? .file(promised.url) : nil
+    }
+    let format = ScreenshotOutput.Format.current().forClipboard
+    let prepared = await ScreenshotOutput.exporting(png, as: format) ?? png
+    guard ticket.isCurrent(sequence: copies, pasteboard: board) else { return nil }
+    Paster.write([.png: prepared])
+    await recordCopiedImage(prepared)
+    return .image
   }
 
   private func recordCopiedImage(_ png: Data) async {
@@ -586,22 +691,28 @@ extension AppDelegate {
 
   /// ⌘S 快速保存 / 另存为（asking）；返回存到的文件和编码好的 PNG（取消、失败为 nil）
   @discardableResult
-  func saveImage(_ image: CGImage, scale: CGFloat, asking: Bool) async -> (
-    url: URL, png: Data
-  )? {
+  func saveImage(
+    _ image: CGImage, scale: CGFloat, asking: Bool, fallbackTicket: ScreenshotOutput.CopyToken? = nil
+  ) async -> (url: URL, png: Data)? {
+    let ticket = fallbackTicket ?? shotClipboardSnapshot()
     guard let png = await encodePNG(image, scale: scale) else { return nil }
-    return await savePNG(png, asking: asking).map { ($0, png) }
+    return await savePNG(png, asking: asking, fallbackTicket: ticket).map { ($0, png) }
   }
 
   /// 另存为（截图、长截图、钉图）：不飞卡片、不进常驻缩略图，存好了用刘海说。返回存到哪（取消、失败是 nil）
-  @discardableResult func saveImageAs(_ image: CGImage, scale: CGFloat) async -> URL? {
+  @discardableResult func saveImageAs(
+    _ image: CGImage, scale: CGFloat, fallbackTicket: ScreenshotOutput.CopyToken? = nil
+  ) async -> URL? {
+    let ticket = fallbackTicket ?? shotClipboardSnapshot()
     guard let png = await encodePNG(image, scale: scale) else { return nil }
-    return await saveImageAs(image, png: png)
+    return await saveImageAs(image, png: png, fallbackTicket: ticket)
   }
 
   /// 另存为编好的那份（截图那条路上和历史共用一份 PNG，R6）；image 只给岛上的缩略图
-  private func saveImageAs(_ image: CGImage, png: Data) async -> URL? {
-    guard let url = await savePNG(png, asking: true) else { return nil }
+  private func saveImageAs(
+    _ image: CGImage, png: Data, fallbackTicket: ScreenshotOutput.CopyToken
+  ) async -> URL? {
+    guard let url = await savePNG(png, asking: true, fallbackTicket: fallbackTicket) else { return nil }
     island.show(
       "已保存", detail: "\(url.lastPathComponent)", leading: Island.thumbnail(of: image),
       actions: .file(url))
@@ -610,7 +721,10 @@ extension AppDelegate {
 
   /// 存编码好的 PNG；返回存到的文件（取消、失败为 nil）。失败时截图改放进剪贴板，别让这张图就这么丢了；
   /// 没有写权限时岛上给出路（U7）
-  func savePNG(_ png: Data, asking: Bool) async -> URL? {
+  func savePNG(
+    _ png: Data, asking: Bool, fallbackTicket: ScreenshotOutput.CopyToken? = nil
+  ) async -> URL? {
+    let ticket = fallbackTicket ?? shotClipboardSnapshot()
     // 另存为的面板要拿键盘：下一次截图的遮罩这时开着就等它收起（E3）
     if asking { await untilCaptureEnds() }
     // 存成什么样跟设置（存成 JPG、1 倍，产品体检 C6）；失败时放进剪贴板的照旧是这份 PNG
@@ -620,14 +734,14 @@ extension AppDelegate {
         ? try await ScreenshotOutput.saveAs(png, as: format)
         : try await ScreenshotOutput.quickSave(png, as: format)
     } catch {
-      await copyPNG(png)
+      let copied = await copyPNG(png, ticket: ticket)
       // 另存为是自己选的位置：只给授权，不给「更改保存位置」（那是快速保存的设置）
       let actions =
         !ScreenshotOutput.isPermissionDenied(error)
         ? [] : asking ? [.settings(for: .filesAndFolders)] : saveFolderActions
       island.show(
-        "保存失败，截图已复制到剪贴板", detail: "\(error.localizedDescription)", tone: .warning,
-        actions: actions)
+        copied == nil ? "保存失败" : "保存失败，截图已复制到剪贴板",
+        detail: "\(error.localizedDescription)", tone: .warning, actions: actions)
       return nil
     }
   }
@@ -646,7 +760,10 @@ extension AppDelegate {
   /// PNG 和记历史的那个任务，角标弹完后交给常驻缩略图（ShotShelf：拷贝、存储、拖出都用这份 PNG，不留整张解码的图）
   /// 或者挂到晾衣绳上（要历史的编号，记好了才挂，pegger）；减弱动态效果时不飞，land 时缩略图直接在角落淡入。
   /// 失败不调（另有提示）
-  private func captured(_ image: CGImage, scale: CGFloat, frame: CGRect, window: Bool = false)
+  private func captured(
+    _ image: CGImage, scale: CGFloat, frame: CGRect, window: Bool = false,
+    editable: ShotShelf.EditableImage? = nil
+  )
     -> (
       FlyCard.Badge, Data, Task<UUID?, Never>
     ) -> Void
@@ -665,7 +782,7 @@ extension AppDelegate {
       case .corner:
         shelf.add(
           image, png: png, scale: scale, source: frame, at: rect, badge: badge, history: history,
-          window: window)
+          window: window, editable: editable)
       case .clothesline: peg()
       case .none: break
       }
@@ -726,13 +843,18 @@ extension AppDelegate {
       Log.capture.notice("快捷截图跳过 action=\(action.rawValue, privacy: .public) stage=busy")
       return island.show("当前工具仍在处理", detail: "请稍后再截图", tone: .warning)
     }
+    let copyTicket = action.saves ? shotClipboardSnapshot() : nextCopy()
     let app = NSWorkspace.shared.frontmostApplication
+    let options = ScreenCapture.StillOptions()
+    let pointer = NSEvent.mouseLocation
+    let cursor = options.cursor(at: pointer)
     let request = QuickScreenshot.Request(
-      action: action, pointer: NSEvent.mouseLocation,
+      action: action, pointer: pointer,
       foregroundPID: app?.processIdentifier, sourceName: app?.localizedName,
       lastRegion: UserDefaults.standard.string(forKey: Prefs.screenshotLastRegion).map(
         NSRectFromString),
-      includesCursor: UserDefaults.standard.bool(forKey: Prefs.screenshotCursor))
+      includesCursor: options.includesCursor, hidesDesktopIcons: options.hidesDesktopIcons,
+      cornerRadius: options.cornerRadius)
     let operation = UUID().uuidString
     beginCapture(hidingPanels: false) { [self] in
       guard screenRecordingAllowed(for: "快捷截图") else {
@@ -743,14 +865,14 @@ extension AppDelegate {
         guard
           let capture = try await ScreenCapture.within(
             ScreenCapture.freezeTimeout,
-            { try await ScreenCapture.quick(request, operation: operation) })
+            { try await ScreenCapture.quick(request, operation: operation, cursorSnapshot: cursor) })
         else {
           Log.capture.error(
             "快捷截图结果未确认 operation=\(operation, privacy: .public) stage=timeout；系统请求晚到的结果将丢弃")
           island.show("快捷截图没有响应", detail: "本次没有输出图片，请稍后重试", tone: .warning)
           return nil
         }
-        return await handleCapture(.capture(capture))
+        return await handleCapture(.capture(capture), copyTicket: copyTicket)
       } catch {
         island.show("快捷截图失败", detail: "\(error.localizedDescription)", tone: .error)
         return nil
@@ -840,10 +962,14 @@ extension AppDelegate {
     ) { [weak self, weak pin] action, image, _, annotations in
       guard let self, let pin, pins.panels.contains(where: { $0 === pin }) else { return }
       if action == .pin {
+        let editor = self.annotateOverlay
         pin.applyEdits(
-          image: image, annotations: annotations, base: self.annotateOverlay?.baseImage)
+          image: image, annotations: annotations, base: editor?.baseImage,
+          cropped: editor?.isCropped == true, transform: editor?.canvas.baseTransform ?? .identity)
         applied = true
         Log.capture.notice("钉图编辑已应用 annotations=\(annotations.count)")
+      } else if action == .inspect {
+        showRecognition(image, returningTo: annotateOverlay)
       } else {
         pins.output(action, image, pin.outputScale)
       }

@@ -472,6 +472,20 @@ struct ScreenshotTests {
 
   // 截图拷贝为 PNG 文件（2026-11-06 拍板）：默认图像，没存过、认不出来都按图像；拷成文件的那份放在拖出目录的新子文件夹里，
   // 名字照快速保存或用给的；剪贴板里先承诺、读的时候才写；换日时只删一天以前的（钟往回调过、时间比现在还晚的不删）
+  /// 其他来源复制不会改变截图序号，实际剪贴板代数仍使旧操作失效。
+  @Test func screenshotCopyTokenProtectsNewPasteboardContent() {
+    let board = NSPasteboard(name: .init("kitty-copy-ticket-\(UUID())"))
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    let token = ScreenshotOutput.CopyToken(sequence: 8, pasteboard: board)
+    #expect(token.isCurrent(sequence: 8, pasteboard: board))
+    #expect(!token.isCurrent(sequence: 9, pasteboard: board))
+    board.clearContents()
+    #expect(board.setString("later copy", forType: .string))
+    #expect(!token.isCurrent(sequence: 8, pasteboard: board))
+    #expect(board.string(forType: .string) == "later copy")
+  }
+
   @Test func copyAsFile() async throws {
     #expect(Prefs.defaults[Prefs.screenshotCopyAs] as? String == "image")
     let suite = "kitty-test-copy-as-\(UUID().uuidString)"
@@ -1135,8 +1149,15 @@ struct ScreenshotTests {
   @Test func recognizesMixedScripts() async throws {
     let image = try Self.render(["中文识别测试", "日本語のテキストです", "한국어 텍스트", "Привет мир", "Hello World"])
     let text = try #require(await OCR.recognizeLines(in: image).map { OCR.text($0, joined: false) })
-    for expected in ["中文识别", "日本語のテキスト", "한국어", "Привет", "Hello"] {
-      #expect(text.contains(expected), "没识别出「\(expected)」：\(text)")
+    let file = FileManager.default.temporaryDirectory.appending(path: "kitty-ocr-\(UUID()).png")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try Self.encode(image, as: .png).write(to: file)
+    let fromFile = try #require(await OCR.recognizeText(in: file))
+    for result in [text, fromFile] {
+      for expected in ["中文识别", "日本語のテキストです", "한국어", "Привет", "Hello"] {
+        #expect(result.contains(expected), "没识别出「\(expected)」：\(result)")
+      }
+      #expect(result.components(separatedBy: "한국어").count == 2)
     }
   }
 

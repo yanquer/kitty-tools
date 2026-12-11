@@ -31,10 +31,13 @@ extension SelectionView {
     }
     let result = round(rendered)
     // 截图历史要没画标注的那一张 + 挪到这张图里的标注坐标（拍板 A1）；没画标注时成品就是原图，不白渲一遍
-    let original =
+    guard let original =
       annotations.isEmpty
       ? result
       : Annotation.render([], over: image, pixelRect: pixels, viewSize: bounds.size).map(round)
+    else {
+      return flashHint([String(localized: "无法保留可编辑标注，请重试")])
+    }
     let moved = annotations.map {
       $0.offset(by: CGSize(width: -selection.minX, height: -selection.minY))
     }
@@ -58,7 +61,8 @@ extension SelectionView {
     let snapshot = session.snapshotWindow
     return WindowShot.Pending(
       shot: Task { await snapshot(id) },
-      covered: WindowShot.covered(clickedWindow.index, windows: windows, owners: owners))
+      covered: WindowShot.covered(clickedWindow.index, windows: windows, owners: owners),
+      cursor: cursor)
   }
 
   /// 就地翻译（工具栏「翻译」）：不收起遮罩——选区上扫光，翻完把译文图贴回冻结帧的选区位置，
@@ -324,7 +328,7 @@ extension SelectionView {
     toolbar = nil
     styleBar = nil
     pickingColor = false  // 托盘没了，吸管也不取了
-    layOutMagnifier()  // 录屏没有色值卡
+    layOutMagnifier()  // 退出标注吸管，色值卡按录屏框选的放大镜设置显示
     hintParts = Self.hintParts(for: session)
     CATransaction.begin()
     CATransaction.setDisableActions(true)

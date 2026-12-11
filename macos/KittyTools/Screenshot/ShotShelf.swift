@@ -25,17 +25,33 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 final class ShotShelf {
+  typealias EditableImage = (original: CGImage, annotations: [Annotation])
   /// 再拷贝一次 / 快速保存（都用编码好的 PNG）/ 钉到原来的位置 / 拷贝录屏文件（AppDelegate 给）。
   /// copy 回答放进剪贴板的是图像还是文件（nil = 没接上）
-  var copy: (Data) async -> ScreenshotOutput.Copied? = { _ in nil }
-  var save: (Data) async -> URL? = { _ in nil }
+  var copy: (Data, ScreenshotOutput.PreparedCopy?) async -> ScreenshotOutput.Copied? = { _, _ in nil
+  }
+  var save: (Data, ScreenshotOutput.CopyToken?) async -> URL? = { _, _ in nil }
+  /// 按键和菜单动作开始时取票。用已有 PNG 即时承诺文件；保存则仅记录代数供失败兜底。
+  var prepareCopy: (ScreenshotOutput.FileOffer.Source?) -> ScreenshotOutput.PreparedCopy? = { _ in
+    nil
+  }
+  var saveFallbackTicket: () -> ScreenshotOutput.CopyToken? = { nil }
   /// 钉图（图、位置、是不是透明圆角带阴影的窗口截图：是的话钉上去不套圆角和描边，N1）
-  var pin: (CGImage, CGRect, Bool) -> Void = { _, _, _ in }
+  var pin: (CGImage, CGRect, Bool, CGFloat, EditableImage?) -> Void = { _, _, _, _, _ in }
   var copyFile: (URL) -> Void = { _ in }
   /// 录屏、录音卡上的「转文字」（AppDelegate 给：交给 TranscribeCenter）
   var transcribe: (URL) -> Void = { _ in }
   /// 「改标注」（X7，AppDelegate 给）：这张图、像素 / 点、记历史的那个任务（等它给出编号就接着改历史里那一条；没记成是 nil）
-  var annotate: (CGImage, CGFloat, Task<UUID?, Never>?) -> Void = { _, _, _ in }
+  var annotateFromHistory: (UUID) async -> Bool = { _ in false }
+  var annotate: (CGImage, CGFloat, [Annotation]) -> Void = { _, _, _ in }
+  /// 优先回到可读的历史原图，否则使用卡片自己的底图和标注。
+  func edit(
+    _ image: CGImage, scale: CGFloat, history: Task<UUID?, Never>?, editable: EditableImage?
+  ) async {
+    if let id = await history?.value, await annotateFromHistory(id) { return }
+    annotate(editable?.original ?? image, scale, editable?.annotations ?? [])
+  }
+
   /// 刘海岛（AppDelegate 给）：缩略图看起来没变的结果（再拷贝、存到同一个文件夹）、文件已不在时用它说
   var island: Island?
   /// 转出来的 GIF、压缩版也记进截图历史（AppDelegate 给，2026-10-26 拍板 B1）
@@ -80,12 +96,13 @@ final class ShotShelf {
   /// 接手一张截图：png 是复制 / 保存时编码好的，rect 是落地位置（屏幕坐标），source 是选区（钉图钉回那里）
   func add(
     _ image: CGImage, png: Data, scale: CGFloat, source: CGRect, at rect: CGRect,
-    badge: FlyCard.Badge, history: Task<UUID?, Never>? = nil, window: Bool = false
+    badge: FlyCard.Badge, history: Task<UUID?, Never>? = nil, window: Bool = false,
+    editable: EditableImage? = nil
   ) {
     insert(at: rect) { screen, panel in
       ShelfCard(
         image: image, png: png, scale: scale, source: source, rect: rect, badge: badge,
-        screen: screen, panel: panel, shelf: self, history: history, window: window)
+        screen: screen, panel: panel, shelf: self, history: history, window: window, editable: editable)
     }
   }
 
@@ -93,12 +110,12 @@ final class ShotShelf {
   /// 时在角落淡入
   func add(
     recording url: URL, seconds: Int, audio: Bool = false, poster: CGImage?, source: CGRect,
-    at rect: CGRect, fadesIn: Bool
+    at rect: CGRect, fadesIn: Bool, relatedFiles: [URL] = []
   ) {
     insert(at: rect, fadesIn: fadesIn) { screen, panel in
       ShelfCard(
         recording: url, seconds: seconds, audio: audio, poster: poster, source: source, rect: rect,
-        screen: screen, panel: panel, shelf: self)
+        screen: screen, panel: panel, shelf: self, relatedFiles: relatedFiles)
     }
   }
 
@@ -308,8 +325,10 @@ final class ShotShelf {
   @ObservationIgnored var popsIn = false
   /// 截图记进历史的那个任务（X7「改标注」等它的编号）；录屏、GIF 卡和没记的截图是 nil
   @ObservationIgnored private var history: Task<UUID?, Never>?
+  @ObservationIgnored private var editable: ShotShelf.EditableImage?
   /// 透明圆角带阴影的窗口截图（N1）：钉图时不套圆角和描边
   @ObservationIgnored private var isWindow = false
+  @ObservationIgnored private var relatedRecordingFiles: [URL] = []
   /// 触控板横扫时跟手的偏移，和最近一次非零位移与它的时间（松手前还在快速往右 = 甩出去；停住再松手不算）
   @ObservationIgnored private var swipe: CGFloat = 0
   @ObservationIgnored private var lastSwipe: (delta: CGFloat, time: CFTimeInterval) = (0, 0)
@@ -317,10 +336,11 @@ final class ShotShelf {
   init(
     image: CGImage, png: Data? = nil, scale: CGFloat, source: CGRect, rect: CGRect,
     badge: FlyCard.Badge, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf,
-    history: Task<UUID?, Never>? = nil, window: Bool = false
+    history: Task<UUID?, Never>? = nil, window: Bool = false, editable: ShotShelf.EditableImage? = nil
   ) {
     kind = .image
     self.history = history
+    self.editable = editable
     isWindow = window
     self.png = png
     self.image = png == nil ? image : nil
@@ -364,11 +384,12 @@ final class ShotShelf {
   /// 录屏 / 录音（audio）
   convenience init(
     recording url: URL, seconds: Int, audio: Bool = false, poster: CGImage?, source: CGRect,
-    rect: CGRect, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf
+    rect: CGRect, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf, relatedFiles: [URL] = []
   ) {
     self.init(
       file: audio ? .audio(url, seconds: seconds) : .video(url, seconds: seconds), poster: poster,
       source: source, rect: rect, screen: screen, panel: panel, shelf: shelf)
+    relatedRecordingFiles = relatedFiles
   }
 
   /// 旁白里卡片的名字
@@ -511,9 +532,13 @@ final class ShotShelf {
       return
     }
     isBusy = true
+    let source =
+      png.map(ScreenshotOutput.FileOffer.Source.png)
+      ?? image.map { .image($0, scale: scale) }
+    let prepared = shelf.prepareCopy(source)
     Task {
       // 角标不换（存过的还要留着文件夹和「在访达中显示」），缩略图看不出拷没拷上：用刘海说（岛自己也播报）
-      if let png = await encoded(), let copied = await shelf.copy(png) {
+      if let png = await encoded(), let copied = await shelf.copy(png, prepared) {
         shelf.island?.show(
           "已复制截图", detail: copied.detail.map { "\($0)" },
           leading: shown.map(Island.thumbnail(of:)) ?? .tone)
@@ -525,8 +550,9 @@ final class ShotShelf {
   func save() {
     guard !isBusy, let shelf else { return }
     isBusy = true
+    let ticket = shelf.saveFallbackTicket()
     Task {
-      if let png = await encoded(), let url = await shelf.save(png) {
+      if let png = await encoded(), let url = await shelf.save(png, ticket) {
         // 已经存过同一个文件夹时角标不变，看不出又存了一份
         if case .saved(let old) = badge,
           old.deletingLastPathComponent() == url.deletingLastPathComponent()
@@ -584,10 +610,14 @@ final class ShotShelf {
 
   /// 「改标注」（X7）：打开标注遮罩，历史里有这一条就接着改它（原图和标注从历史读，改完回写），没有就对着这张图标。
   /// 卡片收起：改完出的是新的图
-  func edit() {
-    guard kind == .image, let full = fullImage else { return }
-    shelf?.annotate(full, scale, history)
+  @discardableResult
+  func edit() -> Task<Void, Never>? {
+    guard kind == .image, let full = fullImage, let shelf else { return nil }
+    let follow = Task { [scale, history, editable] in
+      await shelf.edit(full, scale: scale, history: history, editable: editable)
+    }
     close()
+    return follow
   }
 
   /// 钉到选区的位置；长截图比选区高得多，按选区宽度钉整张，太高就等比缩到屏幕可见高度的 90%（顶边对齐选区）。
@@ -596,11 +626,18 @@ final class ShotShelf {
     guard let full = fullImage else { return }
     let frame = PinBoard.restoredFrame(
       pixels: pixels, source: source, visible: screen?.visibleFrame ?? source)
-    shelf?.pin(full, frame, isWindow)
+    shelf?.pin(full, frame, isWindow, scale, editable)
     close()
   }
 
   func revealInFinder() {
+    if !relatedRecordingFiles.isEmpty {
+      let files = relatedRecordingFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
+      if !files.isEmpty {
+        NSWorkspace.shared.activateFileViewerSelecting(files)
+        return
+      }
+    }
     if case .saved(let url) = badge, exists(url) {
       NSWorkspace.shared.activateFileViewerSelecting([url])
     }
@@ -631,8 +668,9 @@ final class ShotShelf {
     }
     guard !isBusy, let shelf else { return }
     isBusy = true
+    let ticket = shelf.saveFallbackTicket()
     Task {
-      if let png = await encoded(), let url = await shelf.save(png) {
+      if let png = await encoded(), let url = await shelf.save(png, ticket) {
         badge = .saved(url)
         fileURL = url
         NSWorkspace.shared.open(url)
@@ -994,7 +1032,7 @@ struct ShelfCardView: View {
             String(localized: "存储"), "square.and.arrow.down", compact: compact, action: card.save)
           // 改标注（X7）：只放图标，三个带字的胶囊在 200 宽的卡片上放不下
           if Feature.screenshot.isOn {
-            pill(ShelfCard.Command.edit.title, "pencil.tip", compact: true, action: card.edit)
+            pill(ShelfCard.Command.edit.title, "pencil.tip", compact: true) { _ = card.edit() }
           }
         } else if case .video = card.kind {
           // 卡片里放不下英文全称（Convert to GIF）：胶囊上用短说法，悬停提示、旁白照旧写全称

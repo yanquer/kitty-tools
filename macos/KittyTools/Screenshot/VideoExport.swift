@@ -83,8 +83,20 @@ enum VideoExport {
   /// 把 video 转成 GIF 写到 target，返回第一帧（GIF 卡的图、岛的前导）。取消时抛 CancellationError，转不成抛错（岛写原因）；
   /// 都会删掉可能写了一半的文件。progress：转到百分之几了（整数变了才报，在主线程上调）
   @concurrent nonisolated static func gif(
-    from video: URL, to target: URL, progress: @MainActor @Sendable (Int) -> Void = { _ in }
+    from video: URL, to target: URL, staging: URL? = nil,
+    progress: @MainActor @Sendable (Int) -> Void = { _ in }
   ) async throws -> CGImage {
+    try await publishGIF(
+      from: video, to: target, staging: staging, progress: progress).poster
+  }
+
+  /// 交回实际发布的路径。自动起名的调用方在目标被并发占用时可重新取下一个序号。
+  @concurrent nonisolated static func publishGIF(
+    from video: URL, to target: URL, staging: URL? = nil,
+    nextTarget: (@Sendable () -> URL)? = nil,
+    progress: @MainActor @Sendable (Int) -> Void = { _ in }
+  ) async throws -> (file: URL, poster: CGImage) {
+    let partial = staging ?? gifStaging(for: target)
     do {
       let asset = AVURLAsset(url: video)
       guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -96,7 +108,7 @@ enum VideoExport {
       guard !frames.isEmpty else { throw Failure(String(localized: "视频里没有画面")) }
       guard
         let destination = CGImageDestinationCreateWithURL(
-          target as CFURL, UTType.gif.identifier as CFString, frames.count, nil)
+          partial as CFURL, UTType.gif.identifier as CFString, frames.count, nil)
       else { throw Failure(String(localized: "没能新建 GIF 文件")) }
       CGImageDestinationSetProperties(
         destination,
@@ -128,11 +140,33 @@ enum VideoExport {
       guard let first, CGImageDestinationFinalize(destination) else {
         throw Failure(String(localized: "没能写入 GIF 文件"))
       }
-      return first
+      try Task.checkCancellation()
+      let files = FileManager.default
+      var outputURL = target
+      while true {
+        try Task.checkCancellation()
+        do {
+          try files.moveItem(at: partial, to: outputURL)
+          return (outputURL, first)
+        } catch let error as NSError {
+          let collision = (error.domain == NSCocoaErrorDomain && error.code == NSFileWriteFileExistsError)
+            || (error.domain == NSPOSIXErrorDomain && error.code == Int(EEXIST))
+          guard let nextTarget, collision
+          else { throw error }
+          let next = nextTarget()
+          guard next != outputURL else { throw error }
+          outputURL = next
+        }
+      }
     } catch {
-      try? FileManager.default.removeItem(at: target)
+      try? FileManager.default.removeItem(at: partial)
       throw Task.isCancelled ? CancellationError() : error
     }
+  }
+
+  /// 与成品同卷的隐藏文件。完成后以移动发布，进程异常结束时由启动清理回收。
+  nonisolated static func gifStaging(for target: URL) -> URL {
+    target.deletingLastPathComponent().appending(path: ".Kitty GIF \(UUID().uuidString).gif")
   }
 
   // MARK: 压缩
@@ -243,15 +277,27 @@ enum VideoExport {
   /// 启动时（AppDelegate；单测宿主不跑）：上次压到一半退出、没划掉的临时文件删掉，记录清掉。只删记下的那几个路径、
   /// 不列目录（列保存目录——默认是桌面——会让从没存过东西的新用户一启动就被问「想访问桌面文件夹」；Dev 版和正式版
   /// 各记各的，不会删到另一个正在压的）。文件可能在卡住的网络盘上：删在主线程外（mac-native §3，同截图存盘）
-  static func removePartials(defaults: UserDefaults = .standard) async {
-    guard let paths = defaults.stringArray(forKey: Prefs.compressingFiles) else { return }
-    defaults.removeObject(forKey: Prefs.compressingFiles)
-    await remove(paths)
+  static func removePartials(_ startupPaths: [String]? = nil, defaults: UserDefaults = .standard) async {
+    let paths = startupPaths ?? defaults.stringArray(forKey: Prefs.compressingFiles) ?? []
+    for path in paths {
+      guard (defaults.stringArray(forKey: Prefs.compressingFiles) ?? []).contains(path) else { continue }
+      let file = URL(filePath: path)
+      switch await ScreenRecorder.recoveryAvailability(of: file) {
+      case .unavailable: continue
+      case .missing: noteCompressing(path, false, in: defaults)
+      case .present:
+        if await removePartial(file) { noteCompressing(path, false, in: defaults) }
+      }
+    }
   }
 
-  @concurrent nonisolated private static func remove(_ paths: [String]) async {
-    for path in paths where FileManager.default.fileExists(atPath: path) {
-      try? FileManager.default.removeItem(atPath: path)
+  /// 删除确认的半成品，暂不可写时保留记录供挂载后重试。
+  @concurrent nonisolated private static func removePartial(_ file: URL) async -> Bool {
+    do {
+      try FileManager.default.removeItem(at: file)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -363,18 +409,34 @@ enum VideoJob: Equatable {
           var length = seconds.map(Double.init)
           if length == nil { length = try? await AVURLAsset(url: video).load(.duration).seconds }
           let detail = note ?? ((length ?? 0) > VideoExport.maxSeconds ? longNote : nil)
-          let target = VideoExport.target(for: video, in: ScreenshotOutput.saveDirectory)
-          let first = try await VideoExport.gif(from: video, to: target) { percent in
-            island?.progress(
-              progress, detail: "\(ShelfCard.progressDetail(percent, note: detail))",
-              fraction: Double(percent) / 100)
+          let directory = ScreenshotOutput.saveDirectory
+          let prefix = ScreenRecorder.Medium.screen.fileNoun
+          let target = VideoExport.target(for: video, in: directory)
+          let staging = VideoExport.gifStaging(for: target)
+          VideoExport.noteCompressing(staging.path, true, in: .standard)
+          let gif: (file: URL, poster: CGImage)
+          do {
+            gif = try await VideoExport.publishGIF(
+              from: video, to: target, staging: staging,
+              nextTarget: { ScreenRecorder.savedURL(for: video, in: directory, prefix: prefix, ext: "gif") }
+            ) { percent in
+              island?.progress(
+                progress, detail: "\(ShelfCard.progressDetail(percent, note: detail))",
+                fraction: Double(percent) / 100)
+            }
+            VideoExport.noteCompressing(staging.path, false, in: .standard)
+          } catch {
+            if await ScreenRecorder.recoveryAvailability(of: staging) == .missing {
+              VideoExport.noteCompressing(staging.path, false, in: .standard)
+            }
+            throw error
           }
-          let bytes = (try? target.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+          let bytes = (try? gif.file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
           let size = Int64(bytes).formatted(.byteCount(style: .file))
           island?.show(
             "已存成 GIF", detail: "\([note, size].compactMap { $0 }.joined(separator: " · "))",
-            leading: Island.thumbnail(of: first), actions: .file(target))
-          output = Output(file: target, poster: first)
+            leading: Island.thumbnail(of: gif.poster), actions: .file(gif.file))
+          output = Output(file: gif.file, poster: gif.poster)
         case .compress:
           let saved = try await VideoExport.compress(
             video,

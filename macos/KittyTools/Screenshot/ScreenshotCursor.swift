@@ -14,7 +14,7 @@ nonisolated struct ScreenshotCursor: Sendable {
   }
 
   /// 在进入任何 await 和框选遮罩前记录系统指针，不用本应用的箭头猜测其他应用的指针。
-  @MainActor static func capture() throws -> ScreenshotCursor {
+  @MainActor static func capture(at location: CGPoint = NSEvent.mouseLocation) throws -> ScreenshotCursor {
     guard let cursor = NSCursor.currentSystem,
       let image = cursor.image.cgImage(forProposedRect: nil, context: nil, hints: nil),
       cursor.image.size.width > 0, cursor.image.size.height > 0
@@ -22,7 +22,7 @@ nonisolated struct ScreenshotCursor: Sendable {
     return ScreenshotCursor(
       image: image,
       frame: rectangle(
-        location: NSEvent.mouseLocation,
+        location: location,
         size: cursor.image.size, hotSpot: cursor.hotSpot))
   }
 
@@ -49,15 +49,24 @@ nonisolated struct ScreenshotCursor: Sendable {
     else { throw Failure(message: "图片过大或无法分配指针画布，请关闭「截图中显示鼠标指针」后重试") }
     context.draw(
       background, in: CGRect(x: 0, y: 0, width: background.width, height: background.height))
-    let sx = CGFloat(background.width) / screen.width
-    let sy = CGFloat(background.height) / screen.height
-    let rect = CGRect(
-      x: (frame.minX - screen.minX) * sx, y: (frame.minY - screen.minY) * sy,
-      width: frame.width * sx, height: frame.height * sy)
-    context.interpolationQuality = .high
-    context.draw(image, in: rect)
+    draw(
+      in: context, screen: screen,
+      canvas: CGRect(x: 0, y: 0, width: background.width, height: background.height))
     guard let result = context.makeImage() else { throw Failure(message: "鼠标指针合成失败，请重试") }
     Log.capture.debug("静态截图指针已合成 width=\(background.width) height=\(background.height)")
     return result
+  }
+
+  /// 将屏幕坐标中的指针按目标画布的像素倍率绘制，沿用调用方设置的裁切区域。
+  func draw(in context: CGContext, screen: CGRect, canvas: CGRect) {
+    guard screen.width > 0, screen.height > 0, frame.intersects(screen) else { return }
+    let sx = canvas.width / screen.width
+    let sy = canvas.height / screen.height
+    let rect = CGRect(
+      x: canvas.minX + (frame.minX - screen.minX) * sx,
+      y: canvas.minY + (frame.minY - screen.minY) * sy,
+      width: frame.width * sx, height: frame.height * sy)
+    context.interpolationQuality = .high
+    context.draw(image, in: rect)
   }
 }

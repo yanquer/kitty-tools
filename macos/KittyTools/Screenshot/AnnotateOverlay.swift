@@ -43,7 +43,9 @@ import OSLog
   /// 打开时就有的标注（历史里「改标注」给的）：没动过它们就算没改过（U7）
   private let opened: [Annotation]
   /// 「完成」：标注存回历史、不出图（只在从截图历史改标注时有，U7）
-  private let done: ((CGImage, [Annotation]) -> Void)?
+  private let done: ((CGImage, [Annotation]) async -> Bool)?
+  private var savingHistory = false
+  private(set) var historySave: Task<Bool, Never>?
   private let scrollView = NSScrollView()
   /// 画布（单测直接改标注）
   let canvas: ScrollCanvas
@@ -65,7 +67,7 @@ import OSLog
   /// 坐标是这张图的点坐标）。done：给了工具栏就多一颗「完成」（合成好的图、画了哪些标注；从截图历史改标注时，U7）
   init(
     image: CGImage, scale: CGFloat, annotations: [Annotation] = [], screen: NSScreen? = nil,
-    done: ((CGImage, [Annotation]) -> Void)? = nil,
+    done: ((CGImage, [Annotation]) async -> Bool)? = nil,
     appliesToPin: Bool = false, strictOutput: Bool = false,
     output: @escaping Output
   ) {
@@ -137,7 +139,7 @@ import OSLog
     let content = AnnotateOverlayView()
     content.frame = CGRect(origin: .zero, size: target.frame.size)
     content.onKey = { [unowned self] key in self.key(key) }
-    panel.intercept = { [unowned self] event in menuTakes(event) }
+    panel.intercept = { [unowned self] event in savingHistory || menuTakes(event) }
     content.wantsLayer = true
     // 整屏压暗（同截图遮罩的 shade）：图那一块由 scrollView 盖住，所以直接铺一层就行
     shade.frame = content.bounds
@@ -228,6 +230,8 @@ import OSLog
   }
 
   func close() {
+    savingHistory = false
+    historySave = nil
     canvas.cancelTransform()
     NotificationCenter.default.removeObserver(self)
     panel.orderOut(nil)
@@ -314,6 +318,7 @@ import OSLog
   private func composed() -> CGImage { canvas.composed() }
 
   private func clicked(_ item: EditorToolbar.Item) {
+    guard !savingHistory else { return }
     if item != .saveMenu && item != .annotationClipboard { menu?.dismiss() }
     switch item {
     case .output(let action): emit(action)
@@ -475,10 +480,17 @@ import OSLog
       return Island.announce("正在打码，稍等再出图")
     }
     escapeArm = .init()
+    if action == .inspect || action == .recognize {
+      guard let image = canvas.composedStrictly() else {
+        return onProblem("标注合成失败，原图保持原样，请重试")
+      }
+      output(action, image, scale, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
+      return
+    }
     // 裁剪框开着时点了出图：先收下这个框
     canvas.finishCropping(apply: true)
     let image: CGImage
-    if appliesToPin || strictOutput || canvas.replacesOriginal {
+    if appliesToPin || strictOutput || canvas.replacesOriginal || done != nil {
       guard let composed = canvas.composedStrictly() else {
         Log.capture.error("图片标注未输出：图像合成失败")
         onProblem("标注合成失败，原图保持原样，请重试")
@@ -488,8 +500,18 @@ import OSLog
     } else {
       image = composed()
     }
-    output(action, image, scale, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
-    if action != .recognize { close() }
+    let annotations = canvas.croppedOriginal()?.annotations ?? canvas.annotations
+    if done != nil {
+      saveHistory(
+        image, annotations: annotations, item: action == .saveAs ? .saveMenu : .output(action)
+      ) { [weak self] in
+        guard let self else { return }
+        output(action, image, scale, annotations)
+      }
+    } else {
+      output(action, image, scale, annotations)
+      close()
+    }
   }
 
   /// 「完成」（U7）：标注存回截图历史那一条、不出图，关掉。一键打码还在识字时同出图，等它落下
@@ -498,17 +520,47 @@ import OSLog
       NSSound.beep()
       return Island.announce("正在打码，稍等再出图")
     }
-    guard !canvas.isTransforming, !canvas.hasPendingGesture else { return }
+    guard done != nil, !savingHistory, !canvas.isTransforming, !canvas.hasPendingGesture else { return }
     canvas.finishCropping(apply: true)
     guard let image = canvas.composedStrictly() else {
       return onProblem("标注合成失败，原图保持原样，请重试")
     }
-    done?(image, canvas.croppedOriginal()?.annotations ?? canvas.annotations)
-    close()
+    let annotations = canvas.croppedOriginal()?.annotations ?? canvas.annotations
+    saveHistory(image, annotations: annotations, item: .done)
+  }
+
+  /// 历史回写和文件导出各自执行。只有历史写入成功才关闭编辑器。
+  private func saveHistory(
+    _ image: CGImage, annotations: [Annotation], item: EditorToolbar.Item,
+    output: @escaping () -> Void = {}
+  ) {
+    guard let done, !savingHistory else { return }
+    savingHistory = true
+    bar.setWaiting(item)
+    let save = Task { [weak self] in
+      guard self?.savingHistory == true else { return false }
+      return await done(image, annotations)
+    }
+    historySave = save
+    output()
+    Task { [weak self] in
+      let saved = await save.value
+      guard let self, savingHistory else { return }
+      savingHistory = false
+      historySave = nil
+      bar.setWaiting(nil)
+      if saved {
+        if item == .done { Island.announce("已存回截图历史") }
+        close()
+      } else {
+        onProblem(String(localized: "无法存回截图历史，编辑草稿已保留。"))
+      }
+    }
   }
 
   /// 裁剪和旋转以后，历史要和标注一起更新底图。
   var replacesOriginal: Bool { canvas.replacesOriginal }
+  var isCropped: Bool { canvas.isCropped }
 
   /// 打开以后改过没有（U7）：标注和打开时不一样、正在输入文字、拉过裁剪框。打开一条带旧标注的、一笔没改，Esc 一下就关
   var isChanged: Bool { canvas.annotations != opened || canvas.isTyping || canvas.crop != nil || canvas.replacesOriginal }
@@ -522,6 +574,7 @@ import OSLog
 
   /// 窗口里的按键（内容视图收，第 2 批标注的键也走这里）
   private func key(_ event: NSEvent) -> Bool {
+    if savingHistory { return true }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
     if panel.firstResponder is EditorField { return typing(event, flags: flags) }
     // 识字、拷贝、存储、另存为照截图时的快捷键（ShotKeys，能改）；工具、撤销归画布（ScrollCanvas）

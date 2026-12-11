@@ -70,15 +70,126 @@ nonisolated enum NoteSyncDisk {
     return folder
   }
 
+  /// 按首轮写入的位置进行探测，根目录可写不代表设备、便签和共享图片目录也可写。
+  @concurrent static func checkWritableICloudFolder(
+    _ folder: URL, library: String, device: String, syncsNotes: Bool, includesImages: Bool,
+    kinds: [SyncRecords.Kind]
+  ) async throws {
+    let values = try folder.resourceValues(forKeys: [.isDirectoryKey, .isWritableKey])
+    guard values.isDirectory == true, values.isWritable == true, isDeviceName(device) else {
+      throw ICloudFailure.unavailable
+    }
+    let mine = folder.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+    let notes = mine.appending(path: NoteSyncFolder.notesName)
+    var directories = [mine, notes]
+    if includesImages { directories.append(folder.appending(path: NoteSyncFolder.imagesName)) }
+    for directory in directories {
+      try Task.checkCancellation()
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+      let probe = directory.appending(path: ".kitty-write-check-\(UUID().uuidString)")
+      do {
+        try coordinatedWrite(Data([0]), to: probe)
+        try coordinatedDelete(probe)
+      } catch {
+        try? coordinatedDelete(probe)
+        throw error
+      }
+    }
+    try Task.checkCancellation()
+    let info = mine.appending(path: NoteSyncFolder.deviceInfoName)
+    switch small(info, as: NoteSyncFolder.DeviceInfo.self) {
+    case .read: break
+    case .absent where !FileManager.default.fileExists(atPath: info.path): break
+    case .absent, .unreadable: throw ICloudFailure.deviceInfoUnreadable
+    }
+    let marker = folder.appending(path: NoteSyncFolder.markerName)
+    guard case .read(let current) = small(marker, as: NoteSyncFolder.Marker.self),
+      current.library == library, current.format <= NoteSyncFolder.format
+    else { throw ICloudFailure.libraryChanged }
+    if syncsNotes { try checkICloudTombstones(in: folder) }
+    try checkICloudRecordFiles(in: folder, device: device, kinds: kinds)
+  }
+
+  /// 复用首轮的墓碑格式和大小约束。目标未读齐时，继续沿用原来的同步连接。
+  private static func checkICloudTombstones(in folder: URL) throws {
+    let devices = folder.appending(path: NoteSyncFolder.devicesName)
+    guard let names = entries(devices) else { throw ICloudFailure.unavailable }
+    for name in names where isDeviceName(name) {
+      try Task.checkCancellation()
+      let file = devices.appending(path: name).appending(path: NoteSyncFolder.erasedName)
+      switch state(of: file, limit: maxErasedBytes) {
+      case .absent where !FileManager.default.fileExists(atPath: file.path): continue
+      case .here:
+        if let bytes = coordinatedRead(file) {
+          switch NoteSyncFolder.tombstones(from: bytes) {
+          case .read: continue
+          case .newer: throw ICloudFailure.newerTombstones
+          case .unreadable: break
+          }
+        }
+      default: break
+      }
+      Log.storage.error("icloud-sync switch could not read erased.json device=\(name, privacy: .public)")
+      throw ICloudFailure.unreadableTombstones
+    }
+  }
+
+  /// 先按首轮读取规则检查启用的明文类别。其他设备的未下载、损坏或新版记录先挡住切换。
+  private static func checkICloudRecordFiles(
+    in folder: URL, device: String, kinds: [SyncRecords.Kind]
+  ) throws {
+    guard !kinds.isEmpty else { return }
+    let devices = folder.appending(path: NoteSyncFolder.devicesName)
+    guard let names = entries(devices) else { throw ICloudFailure.unavailable }
+    for name in names where isDeviceName(name) {
+      let peer = devices.appending(path: name)
+      guard isDirectory(peer) else { continue }
+      for kind in kinds {
+        try Task.checkCancellation()
+        let file = peer.appending(path: kind.fileName)
+        let read: SyncRecords.Read
+        switch state(of: file, limit: maxErasedBytes) {
+        case .absent where !FileManager.default.fileExists(atPath: file.path): continue
+        case .here:
+          read = coordinatedRead(file).map { SyncRecords.file(from: $0, kind: kind) } ?? .unreadable
+        default: read = .unreadable
+        }
+        switch read {
+        case .read: continue
+        case .unreadable where name == device: continue
+        case .unreadable, .newer:
+          Log.storage.error(
+            "icloud-sync record preflight failed device=\(name, privacy: .public) kind=\(kind.rawValue, privacy: .public) result=\(String(describing: read), privacy: .public)")
+          if case .newer = read { throw ICloudFailure.newerRecords(kind) }
+          throw ICloudFailure.unreadableRecords(kind)
+        }
+      }
+    }
+  }
+
   /// 系统账户或云盘目录不可用时给出准确的操作入口，保留真实失败状态。
   enum ICloudFailure: LocalizedError {
-    case signedOut, unavailable, accountChanged
+    case signedOut, unavailable, accountChanged, deviceInfoUnreadable, libraryChanged
+    case unreadableTombstones, newerTombstones
+    case unreadableRecords(SyncRecords.Kind), newerRecords(SyncRecords.Kind)
 
     var errorDescription: String? {
       switch self {
       case .signedOut: "iCloud 账户不可用，请在系统设置中登录 Apple 账户并开启 iCloud 云盘"
       case .unavailable: "无法访问 iCloud 云盘目录，请检查系统中的云盘状态和访问权限"
       case .accountChanged: "Apple 账户已变更，iCloud 同步已暂停，请关闭后重新开启以使用当前账户"
+      case .deviceInfoUnreadable:
+        String(localized: "无法读取 iCloud 上本机的设备记录，请检查云盘同步状态后重试")
+      case .libraryChanged:
+        String(localized: "iCloud 同步库已变化，请重试")
+      case .unreadableTombstones:
+        String(localized: "无法读取 iCloud 上的便签删除记录，请检查云盘同步状态后重试")
+      case .newerTombstones:
+        String(localized: "iCloud 上的便签删除记录由更新版本写入，请先更新 Kitty Tools")
+      case .unreadableRecords(let kind):
+        String(localized: "无法读取 iCloud 上的「\(kind.title)」记录，请检查云盘同步状态后重试")
+      case .newerRecords(let kind):
+        String(localized: "iCloud 上的「\(kind.title)」记录由更新版本写入，请先更新 Kitty Tools")
       }
     }
   }
@@ -139,8 +250,11 @@ nonisolated enum NoteSyncDisk {
     var folder = NoteSyncFolder.Folder()
     /// 标记有、但读不出来（还在下载、写坏了）——folder.marker 是 nil，可不是「没有标记」
     var markerUnreadable = false
+    var deviceListingComplete = true
     /// device.json 有、但读不出来的电脑（编号）
     var unreadableInfo: Set<String> = []
+    /// 云盘可能先传到便签、墓碑或类别，设备记录读到以前这些数据不参与合并。
+    var pendingCloudDevices: Set<String> = []
     var cache = Cache()
     /// 一类一类数据：类别 → 电脑编号 → 那台的那份（没有这个文件的不在里面）
     var kinds: [SyncRecords.Kind: [String: SyncRecords.Read]] = [:]
@@ -163,13 +277,16 @@ nonisolated enum NoteSyncDisk {
   /// kinds：这一轮要合的几类（每台子文件夹里读它们的 `<类别>.json`）；device：本机的电脑编号（留下自己那几类的原样字节）
   @concurrent static func read(
     folder root: URL, cache old: Cache, kinds: [SyncRecords.Kind] = [], device me: String? = nil,
-    secretAccess: SecretSyncCipher.Access? = nil
+    secretAccess: SecretSyncCipher.Access? = nil, waitsForDeviceInfo: Bool = false
   ) async -> Snapshot {
     var snapshot = Snapshot()
     guard isDirectory(root) else {
       snapshot.missing = true
       return snapshot
     }
+    let waitsForDeviceInfo =
+      waitsForDeviceInfo
+      || (try? root.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true
     let notesPart = NoteSyncFolder.notesPart
     /// 记下一部分的一个文件；刚改过的不算数（同读缓存：时刻只精确到 1–2 秒的盘上，同一刻里再改一回认不出）
     func stamp(_ part: String, _ url: URL, _ attributes: Attributes) {
@@ -189,7 +306,10 @@ nonisolated enum NoteSyncDisk {
     }
     let devices = root.appending(path: NoteSyncFolder.devicesName)
     let deviceNames = entries(devices)
-    if deviceNames == nil { snapshot.unsettled.insert(notesPart) }
+    if deviceNames == nil {
+      snapshot.deviceListingComplete = false
+      snapshot.unsettled.insert(notesPart)
+    }
     for name in deviceNames ?? [] where isDeviceName(name) {
       let folder = devices.appending(path: name)
       guard isDirectory(folder) else { continue }
@@ -197,11 +317,25 @@ nonisolated enum NoteSyncDisk {
       var seen: Date?
       let info = folder.appending(path: NoteSyncFolder.deviceInfoName)
       switch small(info, as: NoteSyncFolder.DeviceInfo.self) {
-      case .absent: break
+      case .absent:
+        if waitsForDeviceInfo, name != me {
+          if hasDevicePayload(folder) { snapshot.pendingCloudDevices.insert(name) }
+          // 预检会先创建空设备目录，两台同时加入时都可以写出设备记录。
+          continue
+        }
       case .unreadable:
         snapshot.unreadableInfo.insert(name)
         snapshot.unsettled.insert(notesPart)
+        if waitsForDeviceInfo {
+          snapshot.pendingCloudDevices.insert(name)
+          if case .notHere = state(of: info, limit: maxSmallBytes) { snapshot.downloading += 1 }
+          continue
+        }
       case .read(let described):
+        if waitsForDeviceInfo, !hasCurrentCloudDeviceRecord(in: folder, epoch: described.epoch) {
+          snapshot.pendingCloudDevices.insert(name)
+          continue
+        }
         device.name = described.name
         device.epoch = described.epoch
       }
@@ -341,6 +475,37 @@ nonisolated enum NoteSyncDisk {
     return snapshot
   }
 
+  /// 只识别同步数据和占位文件。能列出的空目录可能是另一台设备的写入探测。
+  private static func hasDevicePayload(_ folder: URL) -> Bool {
+    guard let files = entries(folder),
+      let notes = entries(folder.appending(path: NoteSyncFolder.notesName))
+    else { return true }
+    let kinds = Set(
+      SyncRecords.Kind.allCases.map(\.fileName) + [NoteSyncFolder.erasedName, iCloudReceipt])
+    return files.contains { kinds.contains(downloadedName($0)) }
+      || notes.contains { NoteSyncFolder.noteID(ofFileNamed: downloadedName($0)) != nil }
+  }
+
+  /// 旧式云盘占位文件的名称还原为对应的正常文件名。
+  private static func downloadedName(_ name: String) -> String {
+    name.hasPrefix(".") && name.hasSuffix(".icloud")
+      ? String(name.dropFirst().dropLast(".icloud".count)) : name
+  }
+
+  /// 替换已有设备目录时，收到新发布的收据后不能再用上一轮 device.json 解读新文件。
+  private static func hasCurrentCloudDeviceRecord(in folder: URL, epoch: Int?) -> Bool {
+    let receipt = folder.appending(path: iCloudReceipt)
+    switch state(of: receipt, limit: maxSmallBytes) {
+    case .absent: return true
+    case .notHere, .tooLarge: return false
+    case .here:
+      guard let data = coordinatedRead(receipt), let published = decodeICloudReceipt(data) else {
+        return false
+      }
+      return published.epoch.map { (epoch ?? 0) >= $0 } ?? true
+    }
+  }
+
   /// 电脑编号（子文件夹名）像不像：字母数字和减号，1–64 个
   static func isDeviceName(_ name: String) -> Bool {
     (1...64).contains(name.count)
@@ -470,13 +635,152 @@ nonisolated enum NoteSyncDisk {
     var problem: String?
   }
 
+  /// 切换库先写到设备列表不会枚举的临时目录，原设备目录保留到发布时。
+  @concurrent static func stageICloudDevice(
+    _ plan: NoteSyncFolder.Publish, folder root: URL, id: UUID, device: String, name: String,
+    epoch: Int, images: URL?, kinds: [SyncRecords.Kind: Data],
+    secretAccess: SecretSyncCipher.Access?
+  ) async throws -> Written {
+    let manager = FileManager.default
+    let devices = root.appending(path: NoteSyncFolder.devicesName)
+    let stage = iCloudStage(in: devices, id: id)
+    let current = devices.appending(path: device)
+    guard isDirectory(devices), isDeviceName(device) else { throw ICloudFailure.unavailable }
+    var keep = false
+    defer { if !keep { removeICloudStage(stage) } }
+    if FileMoves.occupied(current) {
+      guard try current.resourceValues(forKeys: [.isWritableKey]).isWritable == true else {
+        throw CocoaError(.fileWriteNoPermission)
+      }
+      var problem: NSError?
+      var copyFailure: Error?
+      NSFileCoordinator(filePresenter: nil).coordinate(
+        readingItemAt: current, options: [], error: &problem
+      ) {
+        do { try manager.copyItem(at: $0, to: stage) } catch { copyFailure = error }
+      }
+      if let error = copyFailure ?? problem { throw error }
+    } else {
+      try manager.createDirectory(at: stage, withIntermediateDirectories: false)
+    }
+    let written = await write(
+      plan, folder: root, device: device, name: name, epoch: epoch, images: images,
+      kinds: kinds, secretAccess: secretAccess, stagingDevice: stage)
+    if written.problem == nil {
+      let receipt = try JSONEncoder().encode(ICloudReceipt(id: id, epoch: epoch))
+      try coordinatedWrite(receipt, to: stage.appending(path: iCloudReceipt))
+      keep = true
+    }
+    return written
+  }
+
+  /// 交接已记录后原子发布。重启看见相同的收据时不再交换两份目录。
+  @concurrent static func publishICloudDevice(
+    folder root: URL, library: String, device: String, id: UUID
+  ) async throws {
+    let marker = root.appending(path: NoteSyncFolder.markerName)
+    guard isDeviceName(device),
+      case .read(let current) = small(marker, as: NoteSyncFolder.Marker.self),
+      current.library == library, current.format <= NoteSyncFolder.format
+    else { throw ICloudFailure.libraryChanged }
+    let devices = root.appending(path: NoteSyncFolder.devicesName)
+    var coordinationError: NSError?
+    var failure: Error?
+    var published = false
+    NSFileCoordinator(filePresenter: nil).coordinate(
+      writingItemAt: devices, options: [], error: &coordinationError
+    ) {
+      let target = $0.appending(path: device)
+      let stage = iCloudStage(in: $0, id: id)
+      let targetReceipt = target.appending(path: iCloudReceipt)
+      if (try? Data(contentsOf: targetReceipt)).flatMap(decodeICloudReceipt)?.id == id {
+        published = true
+        removeICloudStage(stage)
+        return
+      }
+      do {
+        try Task.checkCancellation()
+        guard
+          try decodeICloudReceipt(Data(contentsOf: stage.appending(path: iCloudReceipt)))?.id == id
+        else {
+          throw ICloudFailure.unavailable
+        }
+        try publishICloudImages(from: stage, in: root)
+        try FileMoves.publishDirectory(stage, at: target, replacing: FileMoves.occupied(target))
+        published = true
+        removeICloudStage(stage)
+      } catch { failure = error }
+    }
+    if !published { throw failure ?? coordinationError ?? CocoaError(.fileWriteUnknown) }
+  }
+
+  /// 试写失败或用户切走后清除本轮暂存目录。
+  @discardableResult @concurrent static func discardICloudStage(folder: URL, id: UUID) async -> Bool
+  {
+    let devices = folder.appending(path: NoteSyncFolder.devicesName)
+    guard isDirectory(devices) else { return false }
+    return removeICloudStage(iCloudStage(in: devices, id: id))
+  }
+
+  private static let iCloudReceipt = ".kitty-cutover"
+  private static let stagedImages = ".kitty-images"
+
+  /// 发布标记里同时保存交接身份和对应设备轮次。
+  private struct ICloudReceipt: Codable {
+    let id: UUID
+    let epoch: Int?
+  }
+
+  /// 旧版纯 UUID 收据仍可用于重启确认。
+  private static func decodeICloudReceipt(_ data: Data) -> ICloudReceipt? {
+    if let current = try? JSONDecoder().decode(ICloudReceipt.self, from: data) { return current }
+    return String(data: data, encoding: .utf8).flatMap(UUID.init(uuidString:)).map {
+      ICloudReceipt(id: $0, epoch: nil)
+    }
+  }
+
+  /// 点开头的目录名在新旧版本的同步读取中均不会成为设备。
+  private static func iCloudStage(in devices: URL, id: UUID) -> URL {
+    devices.appending(path: ".kitty-cutover-\(id.uuidString)")
+  }
+
+  /// 附图先按不可覆盖的名称落下，设备目录发布后便签才会引用它们。
+  private static func publishICloudImages(from stage: URL, in root: URL) throws {
+    let images = stage.appending(path: stagedImages)
+    guard isDirectory(images) else { return }
+    let shared = root.appending(path: NoteSyncFolder.imagesName)
+    let manager = FileManager.default
+    try manager.createDirectory(at: shared, withIntermediateDirectories: true)
+    for entry in try manager.contentsOfDirectory(at: images, includingPropertiesForKeys: nil) {
+      let name = entry.lastPathComponent
+      guard NoteImageStore.identifier(ofFileNamed: name) != nil else { continue }
+      try copy(entry, to: shared.appending(path: name))
+    }
+    try manager.removeItem(at: images)
+  }
+
+  /// 目录清理可独立失败，记录原因且不撤销已发布的设备文件。
+  @discardableResult private static func removeICloudStage(_ stage: URL) -> Bool {
+    do {
+      try FileManager.default.removeItem(at: stage)
+      return true
+    } catch CocoaError.fileNoSuchFile {
+      return true
+    } catch {
+      Log.storage.error(
+        "iCloud 暂存目录待清理 id=\(stage.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
+      )
+      return false
+    }
+  }
+
   /// 照 NoteSyncFolder.publish 的计划写：便签文件、要删的、墓碑文件、图片两头补齐，**最后**是 device.json（名字、epoch
   /// 变了才写：前面的都写成了它才是这一轮的，NoteSyncer）。images 是本机的图片目录
   /// kinds：一类一类数据里要（重）写的那几份（编好的文件内容，SyncRecords.data），写在 device.json 之前
   @concurrent static func write(
     _ plan: NoteSyncFolder.Publish, folder root: URL, device: String, name: String,
     epoch: Int, images: URL?, kinds: [SyncRecords.Kind: Data] = [:],
-    secretAccess: SecretSyncCipher.Access? = nil
+    secretAccess: SecretSyncCipher.Access? = nil, stagingDevice: URL? = nil
   ) async -> Written {
     var result = Written()
     func note(_ error: Error) {
@@ -487,7 +791,8 @@ nonisolated enum NoteSyncDisk {
       result.problem = String(localized: "同步文件夹不在了")
       return result
     }
-    let mine = root.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+    let mine =
+      stagingDevice ?? root.appending(path: NoteSyncFolder.devicesName).appending(path: device)
     let notes = mine.appending(path: NoteSyncFolder.notesName)
     do {
       try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
@@ -522,12 +827,14 @@ nonisolated enum NoteSyncDisk {
       }
     }
     let shared = root.appending(path: NoteSyncFolder.imagesName)
+    let uploadFolder = stagingDevice?.appending(path: stagedImages) ?? shared
     if let images, !plan.uploads.isEmpty || !plan.downloads.isEmpty {
       for image in plan.uploads {
         let name = "\(image.id.uuidString).\(image.ext)"
         do {
-          try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true)
-          try copy(images.appending(path: name), to: shared.appending(path: name))
+          try FileManager.default.createDirectory(
+            at: uploadFolder, withIntermediateDirectories: true)
+          try copy(images.appending(path: name), to: uploadFolder.appending(path: name))
         } catch {
           note(error)
         }
@@ -650,6 +957,9 @@ nonisolated enum NoteSyncDisk {
     let url = root.appending(path: SecretSyncCipher.configurationName)
     switch state(of: url, limit: maxSmallBytes) {
     case .absent:
+      guard !FileManager.default.fileExists(atPath: url.path) else {
+        throw SecretSyncCipher.Failure.invalid
+      }
       let devices = root.appending(path: NoteSyncFolder.devicesName)
       guard let names = entries(devices) else { throw SecretSyncCipher.Failure.downloading }
       for name in names where isDeviceName(name) {
@@ -661,8 +971,11 @@ nonisolated enum NoteSyncDisk {
     case .notHere: throw SecretSyncCipher.Failure.downloading
     case .tooLarge: throw SecretSyncCipher.Failure.tooLarge
     case .here:
-      return try JSONDecoder().decode(
-        SecretSyncCipher.Configuration.self, from: coordinatedReadChecked(url))
+      let contents = try coordinatedReadChecked(url)
+      guard let configuration = try? JSONDecoder().decode(SecretSyncCipher.Configuration.self, from: contents)
+      else { throw SecretSyncCipher.Failure.invalid }
+      guard configuration.format == 1 else { throw SecretSyncCipher.Failure.newer }
+      return configuration
     }
   }
 

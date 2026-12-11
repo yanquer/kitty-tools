@@ -526,7 +526,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .imageEditClipboard: "标注剪贴板图片"
     case .imageCompose: "拼图与 PDF"
     case .presentation: "演示画布"
-    case .quickScreenshot(let action): LocalizedStringResource(stringLiteral: action.title)
+    case .quickScreenshot(let action): action.titleResource
     case .reminderNew: "新建提醒"
     case .keepAwake: "保持唤醒"
     case .transcribe: "转文字…"
@@ -536,7 +536,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .appWindowSwitch: "切换当前 App 的窗口"
     case .appWindowSwitchPrevious: "反向切换当前 App 的窗口"
     case .windowLayoutPicker: "窗口管理"
-    case .windowLayout(let action): LocalizedStringResource(stringLiteral: action.displayTitle)
+    case .windowLayout(let action): action.displayTitleResource
     }
   }
 
@@ -675,6 +675,25 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   static func withheld(in defaults: UserDefaults = .standard) -> Set<HotKeyAction> {
     Set(
       (defaults.stringArray(forKey: Prefs.hotkeysWithheld) ?? []).compactMap(Self.init(rawValue:)))
+  }
+
+  /// 上游默认键改位后，按当前键位重算受影响动作。自定快捷键及未改位动作的保护独立保留。
+  static func migrateWithheldDefaults(
+    _ defaults: UserDefaults = .standard,
+    swallows: (HotKey) -> Bool = { $0.swallowedLetter != nil }
+  ) {
+    guard !defaults.bool(forKey: Prefs.hotkeysWithheldMacOSBaseline) else { return }
+    let changed: Set<HotKeyAction> = [
+      .clipboard, .selectionTranslate, .inputTranslate, .screenshot, .recognizeText,
+      .pinClipboard, .shotHistory,
+    ]
+    let previous = withheld(in: defaults)
+    let blocked = changed.filter { $0.defaultHotKey.map(swallows) == true }
+    let next = previous.subtracting(changed).union(blocked)
+    if next != previous {
+      defaults.set(next.map(\.rawValue).sorted(), forKey: Prefs.hotkeysWithheld)
+    }
+    defaults.set(true, forKey: Prefs.hotkeysWithheldMacOSBaseline)
   }
 
   /// 快捷键页这一行的橙字（E9）：新装时替这台 Mac 空着、现在也还空着的，说为什么空着；换了布局、现在不吞字母了的给一句通用的
@@ -1519,6 +1538,16 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   @discardableResult
   func registerEscape(toWindows: Bool = false, forwardingToPanels: Bool = true, _ handler: @escaping () -> Void) -> Bool {
     unregisterEscape()
+    guard installSharedEscape() else { return false }
+    escapeForwardsToPanels = forwardingToPanels
+    onEscape = handler
+    escapeToWindows = toWindows
+    return true
+  }
+
+  /// 录制画板与长截图共用一个 Carbon Esc 注册，避免后来的会话注册失败。
+  private func installSharedEscape() -> Bool {
+    if escapeRef != nil { return true }
     installHandlerIfNeeded()
     var ref: EventHotKeyRef?
     let status = RegisterEventHotKey(
@@ -1529,21 +1558,29 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
       return false
     }
     escapeRef = ref
-    escapeForwardsToPanels = forwardingToPanels
-    onEscape = handler
-    escapeToWindows = toWindows
     return true
   }
 
   /// 临时 Esc 这会儿有人挂着（录屏倒数、录音待录条、延时截图倒数；全 App 只有一个，后挂的会把先挂的顶掉）
-  var holdsEscape: Bool { escapeRef != nil }
+  var holdsEscape: Bool { onEscape != nil }
 
   func unregisterEscape() {
-    if let escapeRef { UnregisterEventHotKey(escapeRef) }
-    escapeRef = nil
     escapeForwardsToPanels = true
     onEscape = nil
     escapeToWindows = false
+    releaseSharedEscapeIfUnused()
+  }
+
+  /// 最后一个会话才释出系统注册，其余会话的 Esc 原样保留。
+  private func releaseSharedEscapeIfUnused() {
+    guard onEscape == nil, Self.sessionEscapeIndex(sessionKeys) == nil, let escapeRef else { return }
+    UnregisterEventHotKey(escapeRef)
+    self.escapeRef = nil
+  }
+
+  /// 只有无修饰 Esc 走共同注册，其余会话键各自注册。
+  static func sessionEscapeIndex(_ keys: [SessionKey]) -> Int? {
+    keys.firstIndex { $0.hotKey.keyCode == UInt32(kVK_Escape) && $0.hotKey.modifiers == 0 }
   }
 
   /// 长截图期间临时挂的一个键：组合、合成按键时打出的字（交给本 App 自己拿着键盘的面板时用）、按下时做什么
@@ -1562,7 +1599,12 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     unregisterSessionKeys()
     installHandlerIfNeeded()
     sessionKeys = keys
+    let escape = Self.sessionEscapeIndex(keys)
     for (index, key) in keys.enumerated() {
+      if escape == index {
+        _ = installSharedEscape()
+        continue
+      }
       var ref: EventHotKeyRef?
       let status = RegisterEventHotKey(
         key.hotKey.keyCode, key.hotKey.modifiers,
@@ -1580,6 +1622,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     for ref in sessionRefs { UnregisterEventHotKey(ref) }
     sessionRefs = []
     sessionKeys = []
+    releaseSharedEscapeIfUnused()
   }
 
   /// 注册失败的原因（快捷键页、引导里那一行下面的橙字）；注册成功或没设键时为 nil
@@ -1629,6 +1672,9 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   /// 照常派发（和真按键同一条路：本地监听、performKeyEquivalent、第一响应者），不回调；别的 App 或设置窗（NSWindow）在前台时
   /// 才回调（取消倒数）。录音待录条挂的（toWindows）本 App 的普通窗口当 key 时也交给它
   private func escapePressed() {
+    if let index = Self.sessionEscapeIndex(sessionKeys) {
+      return sessionPressed(index)
+    }
     if !escapeForwardsToPanels {
       onEscape?()
       return
@@ -1646,6 +1692,11 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     NSApp.sendEvent(escape)
   }
 
+  /// 长截图保留原来的钉图窗口，框选恢复 key 后钉图也不接管采集按键。
+  static func forwardsSessionKey(to window: NSWindow) -> Bool {
+    window is NSPanel && !(window is PinPanel)
+  }
+
   /// 长截图临时挂的键按下：本 App 自己的面板拿着键盘（长截图时又开了剪贴板、启动器……）时合成同样一下交给它，
   /// 不然交给长截图（同 escapePressed）
   private func sessionPressed(_ index: Int) {
@@ -1654,7 +1705,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     var flags: NSEvent.ModifierFlags = []
     if key.hotKey.modifiers & UInt32(cmdKey) != 0 { flags.insert(.command) }
     if key.hotKey.modifiers & UInt32(shiftKey) != 0 { flags.insert(.shift) }
-    guard let window = NSApp.keyWindow, window is NSPanel,
+    guard let window = NSApp.keyWindow, Self.forwardsSessionKey(to: window),
       let event = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: flags,
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

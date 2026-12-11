@@ -17,6 +17,7 @@ extension AppDelegate {
     Feature.seedNewInstall()
     // 新装：会吞掉这台的布局、系统语言要用的字母的默认 ⌥ 键先不注册（第五轮体检 E9）
     HotKeyAction.seedNewInstall()
+    HotKeyAction.migrateWithheldDefaults()
     // 新装：翻译的第一语言跟系统语言，第二语言英语（注册的默认值不动，多语言第 4 批、产品体检 A8）
     Lang.seedNewInstall()
     // 新装：剪贴板留 30 天、书签开默认浏览器那一家（产品体检 A7、C2）
@@ -131,24 +132,29 @@ extension AppDelegate {
     }
     hotKeys.reload()
     try? FileManager.default.removeItem(at: ShotShelf.dragDirectory)
-    shelf.copy = { [unowned self] png in await copyPNG(png) }
-    // 角落缩略图的「改标注」（X7）：历史里记好了这一条就同截图历史的「改标注」（原图 + 标注接着改、回写那一条），
-    // 没记成（历史关着）就对着这张图标、不回写
-    shelf.annotate = { [unowned self] image, scale, remembered in
-      Task {
-        if let id = await remembered?.value, let item = shotHistory.item(id),
-          let original = await shotHistory.image(for: id)
-        {
-          return openAnnotate(
-            original, scale: item.scale, history: { id }, annotations: item.annotations,
-            fromHistory: true)
-        }
-        openAnnotate(image, scale: scale)
-      }
+    shelf.prepareCopy = { [unowned self] source in
+      guard let source else { return (nextCopy(), nil) }
+      return beginShotCopy(source)
+    }
+    shelf.copy = { [unowned self] png, prepared in
+      await copyPNG(png, offer: prepared?.offer, ticket: prepared?.ticket)
+    }
+    shelf.annotateFromHistory = { [unowned self] id in
+      await openHistoryAnnotation(id, reportsMissing: false)
+    }
+    shelf.annotate = { [unowned self] image, scale, annotations in
+      openAnnotate(image, scale: scale, annotations: annotations)
     }
     shelf.island = island
-    shelf.save = { [unowned self] in await savePNG($0, asking: false) }
-    shelf.pin = { [unowned self] in pins.pin($0, frame: $1, window: $2) }
+    shelf.saveFallbackTicket = { [unowned self] in shotClipboardSnapshot() }
+    shelf.save = { [unowned self] png, ticket in
+      await savePNG(png, asking: false, fallbackTicket: ticket)
+    }
+    shelf.pin = { [unowned self] image, frame, window, scale, editable in
+      pins.pin(
+        image, frame: frame, original: editable?.original, annotations: editable?.annotations ?? [],
+        scale: scale, window: window)
+    }
     // 录屏 / 录音卡的「拷贝」：拷的是文件，同截图的图片自己记进剪贴板历史（C8-a：点了才进；暂停记录、剪贴板关着时不记）
     // 转出来的 GIF、压缩版也进历史；右键「在历史里看」打开历史窗口（2026-10-26 拍板 B1、D1）
     shelf.remember = { [unowned self] file, poster, kind in
@@ -165,6 +171,9 @@ extension AppDelegate {
     }
     // 历史里删掉的（历史窗口、清理、「现在清空」）：晾衣绳上挂着的跟着取下（R10）
     shotHistory.onRemoved = { [unowned self] ids in clothesline.forget(ids) }
+    shotHistory.onRemovalFailed = { [unowned self] reason in
+      island.show("截图历史未能删除", detail: "\(reason)", tone: .error)
+    }
     shelf.copyFile = { [unowned self] url in
       Paster.write(files: [url])
       if recordsClipboard { clipboardStore.recordFiles([url]) }
@@ -250,20 +259,58 @@ extension AppDelegate {
         detail: "到 设置 › 快捷键 里看原因、换一个组合",
         tone: .warning, symbol: "keyboard", actions: [openHotKeySettings])
     }
-    // 上次录屏 / 录音没正常收尾（闪退）：能播的挪进快速保存目录，说一声（C7）。
-    // 压缩到一半退出留下的隐藏临时文件也删掉（E24：只删记下的那几个路径，不列保存目录）
-    Task { await VideoExport.removePartials() }
+    // 上次退出留下的隐藏半成品按快照清理；网络盘恢复时重试，不动本次启动后的转换。
+    let oldPartials = UserDefaults.standard.stringArray(forKey: Prefs.compressingFiles) ?? []
     // 选过快速保存的文件夹却没存名字（0.10.0 及以前）：主线程外补上（第五轮体检 P2）
     ScreenshotOutput.rememberSaveFolderName()
-    Task {
-      for medium in [ScreenRecorder.Medium.screen, .audio] {
-        guard
-          let found = await ScreenRecorder.recover(
-            into: ScreenshotOutput.saveDirectory, medium: medium)
-        else { continue }
-        island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
+    var pendingGIFs = Set(ScreenRecorder.pendingGIFSources())
+    let media: [ScreenRecorder.Medium] = [.screen, .audio]
+    for medium in media {
+      _ = ScreenRecorder.stageInterruptedRecordings(medium: medium)
+    }
+    var recovery: Task<Void, Never>?
+    let recoverExports: @MainActor () -> Void = { [weak self] in
+      let previous = recovery
+      recovery = Task { [weak self] in
+        await previous?.value
+        await VideoExport.removePartials(oldPartials)
+        guard let self else { return }
+        let directory = ScreenshotOutput.recoveryDirectory()
+        for medium in media {
+          let recording = medium == .screen ? recorder != nil : audioRecorder?.isStarted == true
+          guard !recording else { continue }
+          await ScreenRecorder.removeDiscardedRecordings(medium: medium)
+          let ids = ScreenRecorder.pendingRecordingRecovery(medium: medium)
+          // 快照中的任务可能刚结束，先等对应的转写暂存再处理这批 ID。
+          await liveFinishing?.value
+          for found in await ScreenRecorder.recoverRecordings(
+            ids, into: directory, medium: medium, dataDirectory: dataDirectory)
+          {
+            island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
+          }
+        }
+        for found in await ScreenRecorder.recoverPendingGIFs(
+          pendingGIFs.sorted { $0.path < $1.path }, into: directory, dataDirectory: dataDirectory)
+        {
+          island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
+        }
+        pendingGIFs.formIntersection(ScreenRecorder.pendingGIFSources())
+        await TranscriptFiles.finishRecordingDeliveries(in: dataDirectory) { [weak self] url, audio in
+          await self?.registerRecoveredRecording(url, audio: audio) ?? false
+        }
       }
     }
+    retryRecordingRecovery = recoverExports
+    deferGIFRecovery = { file in
+      pendingGIFs.insert(file)
+      recoverExports()
+    }
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.didMountNotification, object: nil, queue: .main
+    ) { _ in
+      MainActor.assumeIsolated { recoverExports() }
+    }
+    recoverExports()
     finishLaunchingNotes()
     // 按功能开关起各功能的后台活（剪贴板轮询、启动器 / 启动台扫目录、捏合和触发角、便签屏幕边缘），之后偏好一变就跟上：
     // 通用 › 功能、各页的「启用」、导入设置三条路都走这里，不另外接线
@@ -684,7 +731,8 @@ extension AppDelegate {
     closeReadyAudio()  // 待录的录音控制条没有东西要收尾：直接收掉，不等它回调
     guard recorder != nil || audioRecorder != nil else {
       // 边录边转的文字稿还在收尾（录完那一下就退出）：也等它，replyQuit 里等
-      guard updater.hasPrepared || liveFinishing != nil else { return .terminateNow }
+      guard updater.hasPrepared || liveFinishing != nil || recordingHistoryFinishing != nil
+      else { return .terminateNow }
       replyQuit()
       return .terminateLater
     }
@@ -711,6 +759,7 @@ extension AppDelegate {
     }
     Task {
       await liveFinishing?.value  // 边录边转的文字稿存完再退（转文字第 5 批）
+      await recordingHistoryFinishing?.value
       await updater.installPrepared()
       finish()
     }

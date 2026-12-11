@@ -530,6 +530,50 @@ struct TranscriptTests {
     #expect(mapped.words.map(\.start) == [8, 12] && mapped.words.map(\.end) == [9, 13])
   }
 
+  @MainActor @Test func liveSubtitlesFollowTheFilesSavedAfterPausing() {
+    var timeline = LiveTimeline()
+    timeline.began(at: 10)
+    timeline.paused(at: 15)
+    timeline.began(at: 30)
+    timeline.paused(at: 35)
+    timeline.began(at: 50)
+    let ranges = timeline.fileRanges(duration: 14)
+    #expect(ranges == [0..<5, 5..<10, 10..<14])
+    let crossing = Transcript.Segment(
+      start: 4, end: 6, text: "你好", words: [
+        .init(start: 4, end: 4.8, text: "你"), .init(start: 5.3, end: 6, text: "好"),
+      ])
+    let later = Transcript.Segment(start: 11, end: 13, text: "第三段。")
+    let source = [crossing, later]
+
+    let first = LiveCaptions.segments(source, in: [ranges[0]], duration: 5)
+    let second = LiveCaptions.segments(source, in: [ranges[1]], duration: 5)
+    #expect(first.map(\.text) == ["你"] && first.map(\.start) == [4])
+    #expect(second.map(\.text) == ["好"] && second.map(\.end) == [1])
+    let joined = LiveCaptions.segments(source, in: [ranges[0], ranges[2]], duration: 9)
+    #expect(joined.map(\.text) == ["你", "第三段。"] && joined.map(\.start) == [4, 6])
+    let complete = LiveCaptions.segments(source, in: ranges, duration: 14)
+    #expect(complete == source)
+    let shifted = LiveCaptions.segments(
+      source, in: ranges, duration: 15, outputStarts: [0, 5.25, 10.5])
+    #expect(shifted.map(\.text) == ["你", "好", "第三段。"])
+    #expect(shifted.count == 3)
+    #expect(zip(shifted.map(\.start), [4, 5.55, 11.5]).allSatisfy { abs($0 - $1) < 0.000_001 })
+    #expect(shifted.map(\.end) == [4.8, 6.25, 13.5])
+
+    var corrected = crossing
+    corrected.original = crossing.text
+    corrected.text = "您好"
+    corrected.originalWords = crossing.words
+    corrected.words = []
+    let splitFirst = LiveCaptions.segments([corrected], in: [ranges[0]], duration: 5)
+    let splitSecond = LiveCaptions.segments([corrected], in: [ranges[1]], duration: 5)
+    #expect(splitFirst.map(\.text) == ["你"] && splitSecond.map(\.text) == ["好"])
+    #expect(splitFirst.first?.original == nil && splitSecond.first?.original == nil)
+    let oneFile = LiveCaptions.segments([corrected], in: ranges, duration: 14)
+    #expect(oneFile.first?.text == "您好" && oneFile.first?.original == "你好")
+  }
+
   @Test func speakersRoundTrip() throws {
     var me = chinese("我先说两句。")
     me.speaker = "我"

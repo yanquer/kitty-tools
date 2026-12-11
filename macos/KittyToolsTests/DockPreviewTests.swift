@@ -99,13 +99,38 @@ struct DockPreviewTests {
     #expect(frame == CGRect(x: 100, y: -3, width: 60, height: 70))
   }
 
-  /// 同一路径的两个运行图标分别取第一个和第二个进程；顺位缺失或数量不一致时不能猜。
-  @Test func sharedPathAppsUseDistinctIconSlots() {
-    #expect(DockPreview.sharedPathAppIndex(appCount: 2, icons: (0, 2)) == 0)
-    #expect(DockPreview.sharedPathAppIndex(appCount: 2, icons: (1, 2)) == 1)
-    #expect(DockPreview.sharedPathAppIndex(appCount: 2, icons: (0, 1)) == nil)
-    #expect(DockPreview.sharedPathAppIndex(appCount: 2, icons: (nil, 2)) == nil)
-    #expect(DockPreview.sharedPathAppIndex(appCount: 2, icons: nil) == nil)
+  /// 通过生产使用的顺位选择和按下决策验证动作 PID，无需连接真实 Dock。
+  @Test func sharedPathAppsUseDistinctIconSlotsForClickAndRestore() throws {
+    let apps: [pid_t] = [101, 202]
+    let first = try #require(DockPreview.sharedPathApp(apps, icons: (0, 2)))
+    let second = try #require(DockPreview.sharedPathApp(apps, icons: (1, 2)))
+    #expect(first == 101 && second == 202)
+    #expect(DockPreview.sharedPathApp(apps, icons: (0, 1)) == nil)
+    #expect(DockPreview.sharedPathApp(apps, icons: (nil, 2)) == nil)
+    #expect(DockPreview.sharedPathApp(apps, icons: nil) == nil)
+    var observations: [pid_t] = []
+    func click(_ pid: pid_t, count: Int = 1, prior: (pid: pid_t, action: DockClick.Action)? = nil,
+      restoring: Bool = false) -> (pid: pid_t, action: DockClick.Action)?
+    {
+      DockClick.targetAction(
+        pid: pid, frontmostPID: pid, clickCount: count, modifiers: [],
+        excluded: false, onlySingle: false, previous: prior, restorable: restoring
+      ) { checked in
+        observations.append(checked)
+        return (2, true)
+      }
+    }
+    let collapsed = try #require(click(second))
+    #expect(observations == [202])
+    #expect(collapsed.pid == 202 && collapsed.action == .collapse)
+    let double = try #require(click(second, count: 2, prior: collapsed))
+    #expect(double.pid == 202 && double.action == .collapseRest)
+    #expect(click(first, count: 2, prior: collapsed) == nil)
+    let restored = try #require(click(second, restoring: true))
+    #expect(restored.pid == 202 && restored.action == .restore)
+    let other = try #require(click(first))
+    #expect(other.pid == 101 && other.action == .collapse)
+    #expect(observations == [202, 101])
   }
 
   @Test func fittedNeverUpscalesAndKeepsRatio() {

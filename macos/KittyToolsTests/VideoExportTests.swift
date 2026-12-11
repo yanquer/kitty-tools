@@ -165,6 +165,36 @@ struct VideoExportTests {
     #expect((try? taken.resourceValues(forKeys: [.fileSizeKey]))?.fileSize == 0)
   }
 
+  /// GIF 在隐藏文件中编码，完成才发布。在编码前已占用的文件不被覆盖或清理。
+  @MainActor @Test func gifPublishesOnlyCompletedFiles() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "kitty-gif-stage-\(UUID())")
+    let files = FileManager.default
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? files.removeItem(at: folder) }
+    let source = folder.appending(path: "source.mp4")
+    try await Self.writeNoise(to: source, width: 128, height: 72, frames: 30)
+    let target = folder.appending(path: "final.gif")
+    let partial = VideoExport.gifStaging(for: target)
+    var showedProgress = false
+    let first = try await VideoExport.gif(from: source, to: target, staging: partial) { _ in
+      showedProgress = true
+      #expect(!FileManager.default.fileExists(atPath: target.path))
+    }
+    #expect(showedProgress && first.width > 0 && files.fileExists(atPath: target.path))
+    #expect(!files.fileExists(atPath: partial.path))
+    let original = try Data(contentsOf: target)
+    await #expect(throws: (any Error).self) {
+      _ = try await VideoExport.gif(from: source, to: target, staging: partial)
+    }
+    #expect(try Data(contentsOf: target) == original)
+    #expect(!files.fileExists(atPath: partial.path))
+    let next = folder.appending(path: "final 2.gif")
+    let renamed = try await VideoExport.publishGIF(
+      from: source, to: target, staging: partial, nextTarget: { next })
+    #expect(renamed.file == next && files.fileExists(atPath: next.path))
+    #expect(try Data(contentsOf: target) == original)
+  }
+
   /// 压缩中途退出留下的临时文件（第四轮体检 E24）：启动时只删记下的那几个路径（不在了的跳过），旁边的文件不动、
   /// 不列目录，记录清掉；压缩出来的那段不再给「压缩」（U1）
   @Test func partialsAreCleanedAndCompressedVideosAreKnown() async throws {
@@ -176,11 +206,12 @@ struct VideoExportTests {
     defer { defaults.removePersistentDomain(forName: suite) }
     let partial = VideoExport.partialName()
     #expect(partial.hasPrefix(".") && partial.hasSuffix(".mp4"))
-    for name in [partial, "录屏 a.mp4", ".Kitty 压缩中 别人的.mp4"] {
+    let gifPartial = VideoExport.gifStaging(for: folder.appending(path: "final.gif"))
+    for name in [partial, gifPartial.lastPathComponent, "录屏 a.mp4", ".Kitty 压缩中 别人的.mp4"] {
       try Data().write(to: folder.appending(path: name))
     }
     defaults.set(
-      [folder.appending(path: partial).path, folder.appending(path: "不在了.mp4").path],
+      [folder.appending(path: partial).path, gifPartial.path, folder.appending(path: "不在了.mp4").path],
       forKey: Prefs.compressingFiles)
     await VideoExport.removePartials(defaults: defaults)
     #expect(

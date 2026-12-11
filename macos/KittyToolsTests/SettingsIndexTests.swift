@@ -132,6 +132,21 @@ struct SettingsIndexTests {
     navigation.open(.clipboardLens)
     #expect(navigation.highlightRound == round + 1)
   }
+
+  @MainActor @Test func mergedPluginRowsAreSearchableAndReachable() {
+    let navigation = SettingsNavigation(defaults: nil)
+    let rows: [(String, SettingsItem, SettingsPage)] = [
+      ("屏幕录制", .windowSwitcherThumbnails, .windowSwitcher),
+      ("屏幕边缘吸附", .windowLayoutSnapping, .windowLayout),
+      ("当前状态", .presentationStatus, .presentation),
+    ]
+    for (query, item, page) in rows {
+      #expect(SettingsItem.matching(query, hidden: [], limit: .max).contains(item))
+      #expect(!SettingsItem.matching(query, hidden: [page], limit: .max).contains(item))
+      navigation.open(item)
+      #expect(navigation.page == page && navigation.highlighted == item)
+    }
+  }
 }
 
 /// 第 2 批：子页、「高级…」、恢复默认、合起来的两个选单、推进行行尾

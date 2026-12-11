@@ -30,6 +30,7 @@ final class ScrollCapture {
     /// 像素 / 点
     let scale: CGFloat
     let action: Action
+    var clipboard: ScreenshotOutput.PreparedCopy?
   }
 
   /// 选区至少这么高（点）：太矮时两帧之间没几行可比
@@ -40,7 +41,10 @@ final class ScrollCapture {
 
   /// region：选区（点，AppKit 全局坐标）。取消返回 nil；开头截屏失败抛错
   /// hotKeys：长截图期间临时挂面板上的键（nil 时只能点按钮，单测用）
-  static func run(region: CGRect, hotKeys: HotKeyCenter?) async throws -> Result? {
+  static func run(
+    region: CGRect, hotKeys: HotKeyCenter?,
+    prepareClipboard: ((Result) -> ScreenshotOutput.PreparedCopy?)? = nil
+  ) async throws -> Result? {
     guard
       let screen = NSScreen.screens.max(by: {
         area($0.frame.intersection(region)) < area($1.frame.intersection(region))
@@ -48,6 +52,7 @@ final class ScrollCapture {
     else { return nil }
     let capture = try await ScrollCapture(region: region, screen: screen)
     capture.hotKeys = hotKeys
+    capture.prepareClipboard = prepareClipboard
     return await capture.collect()
   }
 
@@ -73,6 +78,8 @@ final class ScrollCapture {
   private var continuation: CheckedContinuation<Result?, Never>?
   private var loop: Task<Void, Never>?
   private var hotKeys: HotKeyCenter?
+  /// HUD 接到出图命令时取票，避免异步交回之前改动系统剪贴板。
+  var prepareClipboard: ((Result) -> ScreenshotOutput.PreparedCopy?)?
   /// 用户开始滚了没有（选区外的滚轮、拖动，或开了自动滚动）：之前画面的变化都不是滚动（restarts）
   private var hasScrolled = false
   private let sessionID = UUID()
@@ -147,18 +154,30 @@ final class ScrollCapture {
   /// 滤掉本 App（含之后才建的轻提示），只把设置窗这类普通窗口列进例外（ScreenCapture.scrolledOwnWindows）；万一列表里
   /// 还是没有本 App，退回按窗口排除此刻建好的边框、面板和别的不照拍的自家窗口
   /// ponytail: 退回时之后才建的轻提示会进画面；真遇到了再连它们一起换过滤器
-  static func filter(display: SCDisplay, content: SCShareableContent) -> SCContentFilter {
+  static func filter(
+    display: SCDisplay, content: SCShareableContent, hidesIcons: Bool? = nil
+  ) -> SCContentFilter {
+    let hidesIcons = hidesIcons ?? UserDefaults.standard.bool(forKey: Prefs.captureHideDesktopIcons)
     let kept = ScreenCapture.scrolledOwnWindows(ScreenCapture.ownWindows())
-    guard let me = content.applications.first(where: { $0.processID == getpid() }) else {
-      return SCContentFilter(
-        display: display,
-        excludingWindows: content.windows.filter {
-          $0.owningApplication?.processID == getpid() && !kept.contains($0.windowID)
-        })
+    let icons = hidesIcons ? ScreenCapture.desktopIconWindows(in: content.windows) : []
+    let finder = hidesIcons
+      ? content.applications.filter { $0.bundleIdentifier == "com.apple.finder" } : []
+    guard let me = content.applications.first(where: { $0.processID == getpid() }),
+      icons.isEmpty || !finder.isEmpty
+    else {
+      let excluded = content.windows.filter {
+        $0.owningApplication?.processID == getpid() && !kept.contains($0.windowID)
+      }
+      return SCContentFilter(display: display, excludingWindows: excluded + icons)
     }
+    let iconIDs = Set(icons.map(\.windowID))
     return SCContentFilter(
-      display: display, excludingApplications: [me],
-      exceptingWindows: content.windows.filter { kept.contains($0.windowID) })
+      display: display, excludingApplications: [me] + finder,
+      exceptingWindows: content.windows.filter {
+        kept.contains($0.windowID) || (hidesIcons
+          && $0.owningApplication?.bundleIdentifier == "com.apple.finder"
+          && !iconIDs.contains($0.windowID))
+      })
   }
 
   /// 边框和 HUD 已创建后获取过滤器，后续重复采集使用相同的选区和配置。
@@ -172,14 +191,61 @@ final class ScrollCapture {
     }
     // 滤掉本 App 的全部窗口（含之后才建的轻提示）；万一列表里还是没有本 App，退回按窗口排除此刻建好的边框和面板
     // ponytail: 退回时之后才建的轻提示会进画面；真遇到了再连它们一起换过滤器
-    let filter = Self.filter(display: display, content: content)
+    let hidesIcons = UserDefaults.standard.bool(forKey: Prefs.captureHideDesktopIcons)
+    let filter = Self.filter(display: display, content: content, hidesIcons: hidesIcons)
     let configuration = SCStreamConfiguration()
     configuration.sourceRect = source
     configuration.width = Int((source.width * scale).rounded())
     configuration.height = Int((source.height * scale).rounded())
     configuration.showsCursor = false
-    return {
-      try await SCScreenshotManager.captureImage(
+    let capture = DisplayCapture(
+      displayID: display.displayID, filter: filter, configuration: configuration, hidesIcons: hidesIcons)
+    return { try await capture.image() }
+  }
+
+  /// 截图沿用当前过滤器。排除整组访达窗口时在后台刷新例外名单，避免每一帧重取窗口表。
+  private final class DisplayCapture {
+    let displayID: CGDirectDisplayID
+    let configuration: SCStreamConfiguration
+    let hidesIcons: Bool
+    var filter: SCContentFilter
+    var nextRefresh = ContinuousClock.now + .seconds(1)
+    var refresh: Task<Void, Never>?
+
+    init(
+      displayID: CGDirectDisplayID, filter: SCContentFilter,
+      configuration: SCStreamConfiguration, hidesIcons: Bool
+    ) {
+      self.displayID = displayID
+      self.filter = filter
+      self.configuration = configuration
+      self.hidesIcons = hidesIcons
+    }
+
+    deinit { refresh?.cancel() }
+
+    func image() async throws -> CGImage {
+      if hidesIcons, refresh == nil, ContinuousClock.now >= nextRefresh {
+        refresh = Task { @MainActor [weak self] in
+          defer {
+            self?.nextRefresh = .now + .seconds(1)
+            self?.refresh = nil
+          }
+          do {
+            let content = try await SCShareableContent.excludingDesktopWindows(
+              false, onScreenWindowsOnly: false)
+            guard let self, !Task.isCancelled,
+              let display = content.displays.first(where: { $0.displayID == displayID })
+            else { return }
+            filter = ScrollCapture.filter(display: display, content: content, hidesIcons: hidesIcons)
+          } catch {
+            if !Task.isCancelled {
+              Log.scroll.error("长截图刷新访达窗口失败，将继续使用上一份窗口名单：\(error)")
+            }
+          }
+        }
+      }
+      return try await SCScreenshotManager.captureImage(
         contentFilter: filter, configuration: configuration)
     }
   }
@@ -208,6 +274,10 @@ final class ScrollCapture {
     case .toggleAuto: toggleAutoScroll()
     case .toggleSampling: toggleSampling()
     case .togglePixelPreview: togglePixelPreview()
+    case .browsePreview(let direction):
+      panel.hudView.movePreview(by: direction)
+    case .nudgeTrim(let delta):
+      panel.hudView.nudgeTrim(by: delta)
     case .trim(let edge, let row):
       guard sampling == .paused else { return }
       let previous = trim
@@ -239,19 +309,9 @@ final class ScrollCapture {
     panel.hudView.onAction = { [unowned self] in perform($0) }
     panel.hudView.speed = Prefs.ScrollSpeed.current()
     if presentsPanel {
-    border.orderFrontRegardless()
-    panel.orderFrontRegardless()
-    // 面板不当 key（键盘留在被截的 App，它不会失焦变样）：面板上的键挂成长截图期间的临时快捷键
-    hotKeys?.registerSessionKeys(
-      ScrollCaptureHUD.sessionKeys(
-        a: HotKey.keyCode(typing: "a", command: false),
-        c: HotKey.keyCode(typing: "c", command: true),
-        s: HotKey.keyCode(typing: "s", command: true)
-      ).map { key in
-        HotKeyCenter.SessionKey(hotKey: key.hotKey, characters: key.characters) {
-          [unowned self] in panel.hudView.press(key.item)
-        }
-      })
+      border.orderFrontRegardless()
+      panel.orderFrontRegardless()
+      registerKeyboardShortcuts()
     }
     updateStatus()
     // 第一帧先摆进预览（原来要等拼上第二段才有，开头预览是空的）；预览按自己的大小出图，先布局
@@ -270,6 +330,25 @@ final class ScrollCapture {
       }
     }
     loop = Task { await run() }
+  }
+
+  /// 面板不当 key，暂停时才接管方向键，把采集时的方向键留给被截的 App。
+  private func registerKeyboardShortcuts() {
+    guard let hotKeys, panel.isVisible else { return }
+    hotKeys.registerSessionKeys(
+      ScrollCaptureHUD.sessionKeys(
+        a: HotKey.keyCode(typing: "a", command: false),
+        c: HotKey.keyCode(typing: "c", command: true),
+        s: HotKey.keyCode(typing: "s", command: true),
+        p: HotKey.keyCode(typing: "p", command: false),
+        i: HotKey.keyCode(typing: "i", command: false),
+        v: HotKey.keyCode(typing: "v", command: false),
+        paused: sampling == .paused
+      ).map { key in
+        HotKeyCenter.SessionKey(hotKey: key.hotKey, characters: key.characters) {
+          [weak self] in self?.panel.hudView.press(key.item)
+        }
+      })
   }
 
   /// 一直截选区：手动滚时尽量密（两帧之间滚得越少越容易对上），自动滚时每截一帧滚一步、等画面画完；
@@ -574,6 +653,7 @@ final class ScrollCapture {
       Log.capture.notice("长截图开始寻找接缝 session=\(self.sessionID.uuidString, privacy: .public)")
     case .stopped: return
     }
+    registerKeyboardShortcuts()
     updateStatus()
   }
 
@@ -887,7 +967,9 @@ final class ScrollCapture {
           "长截图裁剪输出 session=\(self.sessionID.uuidString, privacy: .public) first=\(rows.lowerBound) end=\(rows.upperBound) height=\(image.height)"
         )
       }
-      result = Result(image: image, scale: scale, action: action)
+      var output = Result(image: image, scale: scale, action: action)
+      output.clipboard = prepareClipboard?(output)
+      result = output
     } else {
       result = nil
     }
@@ -1089,6 +1171,7 @@ final class ScrollCaptureHUD: NSView {
   enum Item: Equatable {
     case toggleAuto, toggleSampling, togglePixelPreview, restoreFullImage, cancel
     case trim(ScrollTrim.Edge, Int)
+    case browsePreview(Int), nudgeTrim(Int)
     /// 换了自动滚动的速度（按钮行上面那一行）
     case speed(Prefs.ScrollSpeed)
     /// 按了 Esc（✕ 是 cancel）：长图拼上过东西时第一下只上膛（第四轮体检 U3）
@@ -1690,41 +1773,66 @@ final class ScrollCaptureHUD: NSView {
     }?.button
   }
 
-  /// 长截图期间临时挂的键（HotKeyCenter.registerSessionKeys，面板不当 key、收不到按键，issue #57）：组合、合成按键时打出的字、
-  /// 交给 press 的动作。a / c / s 是当前键盘布局下打出 a（不按修饰键）、c 和 s（按 ⌘ 那一层）的键位
-  /// （HotKey.keyCode(typing:command:)：面板里的字母按打出来的字认，E2）。纯函数，配单测
+  /// 字母取当前布局下打出该字符的位置。暂停时才附加预览和裁剪键。
   static func sessionKeys(
-    a: Int, c: Int, s: Int, p: Int = kVK_ANSI_P, v: Int = kVK_ANSI_V
-  ) -> [(
-    hotKey: HotKey, characters: String, item: Item
-  )] {
+    a: Int, c: Int, s: Int, p: Int = kVK_ANSI_P, i: Int = kVK_ANSI_I,
+    v: Int = kVK_ANSI_V, paused: Bool = false
+  ) -> [(hotKey: HotKey, characters: String, item: Item)] {
     let command = UInt32(cmdKey)
-    return [
-      (HotKey(keyCode: UInt32(kVK_Escape), modifiers: 0), "\u{1b}", .escape),
-      (HotKey(keyCode: UInt32(kVK_Return), modifiers: 0), "\r", .output(.copy)),
-      (HotKey(keyCode: UInt32(kVK_ANSI_KeypadEnter), modifiers: 0), "\u{3}", .output(.copy)),
-      (HotKey(keyCode: UInt32(kVK_Space), modifiers: 0), " ", .toggleAuto),
-      (HotKey(keyCode: UInt32(a), modifiers: 0), "a", .output(.annotate)),
-      (HotKey(keyCode: UInt32(p), modifiers: 0), "p", .toggleSampling),
-      (HotKey(keyCode: UInt32(v), modifiers: 0), "v", .togglePixelPreview),
-      (HotKey(keyCode: UInt32(c), modifiers: command), "c", .output(.copy)),
-      (HotKey(keyCode: UInt32(s), modifiers: command), "s", .output(.save)),
-      (HotKey(keyCode: UInt32(s), modifiers: command | UInt32(shiftKey)), "s", .output(.saveAs)),
+    var keys: [(Int, UInt32, String, Item)] = [
+      (kVK_Escape, 0, "\u{1b}", .escape),
+      (kVK_Return, 0, "\r", .output(.copy)),
+      (kVK_ANSI_KeypadEnter, 0, "\u{3}", .output(.copy)),
+      (kVK_Space, 0, " ", .toggleAuto),
+      (a, 0, "a", .output(.annotate)),
+      (p, 0, "p", .toggleSampling),
+      (c, command, "c", .output(.copy)),
+      (s, command, "s", .output(.save)),
+      (s, command | UInt32(shiftKey), "s", .output(.saveAs)),
     ]
+    if paused {
+      keys += [
+        (i, 0, "i", .togglePixelPreview),
+        (v, 0, "v", .togglePixelPreview),
+        (kVK_UpArrow, 0, "\u{f700}", .browsePreview(-1)),
+        (kVK_DownArrow, 0, "\u{f701}", .browsePreview(1)),
+        (kVK_LeftArrow, 0, "\u{f702}", .nudgeTrim(-1)),
+        (kVK_RightArrow, 0, "\u{f703}", .nudgeTrim(1)),
+      ]
+    }
+    var used: Set<HotKey> = []
+    return keys.compactMap { code, modifiers, characters, item in
+      let key = HotKey(keyCode: UInt32(code), modifiers: modifiers)
+      return used.insert(key).inserted ? (key, characters, item) : nil
+    }
   }
 
-  /// 按了面板上的某个键（长截图期间临时挂的快捷键交进来）：先收起开着的存储菜单。空格按住不放不反复开关自动滚动
+  func movePreview(by direction: Int) {
+    guard sampling == .paused else { return }
+    _ = scrubber.adjust(by: CGFloat(direction) * 0.1)
+  }
+
+  func nudgeTrim(by delta: Int) {
+    guard sampling == .paused else { return }
+    _ = trimOverlay.nudgeActive(by: delta)
+  }
+
+  /// 收起菜单。同一个开关的重复按键略过，暂停后可马上打开实际像素预览。
   func press(_ item: Item) {
     openMenu?.dismiss()
+    if item == .toggleAuto && sampling != .capturing { return }
+    if item == .togglePixelPreview && sampling != .paused { return }
     if item == .toggleAuto || item == .toggleSampling || item == .togglePixelPreview {
       let now = ContinuousClock.now
-      // ponytail: 0.3 秒内的第二下当成按住不放（Carbon 热键按住时会不会重复没实测）；真要连点两下开关，隔开一点
-      guard now - lastToggle > .milliseconds(300) else { return }
-      lastToggle = now
+      if let lastToggle, lastToggle.item == item, now - lastToggle.time <= .milliseconds(300) {
+        return
+      }
+      lastToggle = (item, now)
     }
     onAction(item)
   }
-  private var lastToggle = ContinuousClock.now - .seconds(1)
+
+  private var lastToggle: (item: Item, time: ContinuousClock.Instant)?
 
   private static func symbol(_ name: String) -> NSImage {
     NSImage(systemSymbolName: name, accessibilityDescription: nil)!

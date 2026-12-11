@@ -538,18 +538,9 @@ struct ShotHistoryView: View {
       Button("删除 \(chosen.count) 项", role: .destructive) {
         model.deleting = chosen.map(\.id)
       }
-    } else if item.filePath == nil {
-      if item.supportsQuickPreview { Button("快速预览") { openQuickPreview(item) } }
-      Button("改标注") { edit(item) }
-      Button("拷贝") { model.actions.copy(item) }
-      Button(ScreenshotOutput.saveTitle) { model.actions.save(item) }
-      Button("另存为…") { model.actions.saveAs(item) }
-      Button("钉到屏幕") { model.actions.pin(item) }
-      Button("识字并拷贝") { model.actions.recognize(item) }
-      Button("查看识字结果") { model.actions.inspect(item) }
     } else {
-      // 单张：「在访达中显示」「删除」只在这一支（原来写在 if 外面，多选时菜单底下又多一套单张的）
       if item.filePath == nil {
+        if item.supportsQuickPreview { Button("快速预览") { openQuickPreview(item) } }
         Button("改标注") { edit(item) }
         Button("拷贝") { model.actions.copy(item) }
         Button(ScreenshotOutput.saveTitle) { model.actions.save(item) }
@@ -557,6 +548,7 @@ struct ShotHistoryView: View {
         Button(ShelfCard.Command.share.title) { model.actions.share(item) }
         Button("钉到屏幕") { model.actions.pin(item) }
         Button("识字并拷贝") { model.actions.recognize(item) }
+        Button("查看识字结果") { model.actions.inspect(item) }
       } else {
         Button("打开") { model.open(item) }
         Button("拷贝") { model.actions.copy(item) }
@@ -571,18 +563,12 @@ struct ShotHistoryView: View {
           Button(ShelfCard.Command.trim.title) { model.trim(item) }
         }
       }
+      Button("编辑标签…") { editTags([item]) }
       Button("在访达中显示") { model.reveal(item) }
         .disabled(!model.hasFile(item))
       Divider()
       Button("删除", role: .destructive) { model.deleting = [item.id] }
     }
-    if chosen.count <= 1 || !chosen.contains(where: { $0.id == item.id }) {
-      Button("编辑标签…") { editTags([item]) }
-    }
-    Button("在访达中显示") { model.reveal(item) }
-      .disabled(!model.hasFile(item))
-    Divider()
-    Button("删除", role: .destructive) { model.deleting = [item.id] }
   }
 
   /// 双击 / 「改标注」：录制的那几条双击是用默认 App 打开（拍板 C3）
@@ -835,22 +821,23 @@ struct ShotThumbnail<Content: View>: View {
   let history: ShotHistory?
   var generation = 0
   @ViewBuilder let content: (NSImage?) -> Content
-  @State private var loaded: (id: UUID, image: NSImage?)?
+  @State private var loaded: (load: Load, image: NSImage?)?
+  private var load: Load { Load(id: item.id, generation: generation) }
 
   /// 缓存里的（别处刚读好的新图也在这儿）优先，其次是自己读回来的那张（缓存满了被挤掉也还在）
   private var image: NSImage? {
     if let cached = ShotThumbnails.shared.cached(item.id) { return cached }
-    guard let loaded, loaded.id == item.id else { return nil }
+    guard let loaded, loaded.load == load else { return nil }
     return loaded.image
   }
 
   var body: some View {
     content(image)
-      .task(id: Load(id: item.id, generation: generation)) {
+      .task(id: load) {
         guard let history else { return }
         let image = await ShotThumbnails.shared.image(for: item, in: history)
         guard !Task.isCancelled else { return }
-        loaded = (item.id, image)
+        loaded = (load, image)
       }
   }
 

@@ -122,14 +122,18 @@ struct ShotAccessibilityTests {
     let actions = try #require(view.accessibilityCustomActions())
     // 翻译这个功能关着（跟本机的功能开关）时没有「翻译」这一项
     let translates = Feature.translate.isOn
-    #expect(
-      actions.map(\.name)
-        == ["拷贝", "识字并拷贝"] + (translates ? ["翻译"] : []) + [
-          ScreenshotOutput.saveTitle, "另存为…", "共享…", "放大", "缩小", "原始大小", "关闭",
-        ])
-    for action in actions.prefix(translates ? 5 : 4) { #expect(action.handler?() == true) }
-    #expect(outputs == [.copy, .recognize] + (translates ? [.translate] : []) + [.save, .saveAs])
-    #expect(actions.last?.handler?() == true)
+    let outputNames = ["拷贝", "识字并拷贝", "查看识字结果"]
+      + (translates ? ["翻译"] : []) + [ScreenshotOutput.saveTitle, "另存为…"]
+    let names = Set(actions.map(\.name))
+    #expect(names.contains("翻译") == translates)
+    #expect(names.isSuperset(of: ["共享…", "继续标注", "原位选字", "放大", "缩小", "原始大小"]))
+    for name in outputNames + ["拷贝为 PNG 文件", "关闭"] {
+      let matching = actions.filter { $0.name == name }
+      #expect(matching.count == 1)
+      #expect(matching.first?.handler?() == true)
+    }
+    #expect(outputs == [.copy, .recognize, .inspect] + (translates ? [.translate] : []) + [.save, .saveAs])
+    #expect(fileCopies == 1)
     #expect(board.panels.isEmpty)
   }
 

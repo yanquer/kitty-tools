@@ -36,6 +36,9 @@ import VisionKit
   /// 选中的字的拷贝 / 翻译 / 搜索，由 AppDelegate 接（拷贝走 Paster.write(string:record: true) + 刘海岛、翻译开翻译浮窗、
   /// 搜索用启动器排第一的搜索引擎）；单测接住看，不碰真的剪贴板。查询（系统词典的小窗）钉图自己弹
   @ObservationIgnored var textOutput: @MainActor (TextAction, String) -> Void = { _, _ in }
+  @ObservationIgnored var searchEngine: () -> SearchEngine? = {
+    Feature.launcher.isOn ? WebSearch.primary() : nil
+  }
 
   /// 选中的字能不能查询：一行、不超过 40 个字（词典查的就是词和短语；一大段交给它会画成伸出钉图的一长行、什么也查不到）
   nonisolated static func looksUp(_ text: String) -> Bool {
@@ -47,10 +50,18 @@ import VisionKit
   /// 继续标注由 AppDelegate 接到同一套标注遮罩。
   @ObservationIgnored var edit: (PinPanel) -> Void = { _ in }
 
+  /// 截图直接钉出时，将可编辑的底图、标注和窗口截图外观一起交给钉图。
+  func pin(_ capture: RegionSelector.Capture) {
+    pin(
+      capture.image, frame: capture.frame, original: capture.original,
+      annotations: capture.annotations, scale: capture.scale, window: capture.isWindow)
+  }
+
   /// frame：截图时选区的位置（点，全局坐标）。钉图不抢键盘、VoiceOver 的焦点不在它上面：主动播报
   func pin(
     _ image: CGImage, frame: CGRect, original: CGImage? = nil,
-    annotations: [Annotation] = [], scale: CGFloat? = nil, window: Bool = false
+    annotations: [Annotation] = [], scale: CGFloat? = nil, window: Bool = false,
+    windowTransform: CGAffineTransform = .identity
   ) {
     // 钉图归截图这个功能（Feature）：关着时哪条路过来（剪贴板、角落的缩略图…）都不钉，入口那边也藏了
     guard Feature.screenshot.isOn else { return }
@@ -59,7 +70,7 @@ import VisionKit
     syncVisibility()
     let panel = PinPanel(
       image: image, frame: frame, board: self, original: original,
-      annotations: annotations, scale: scale, window: window)
+      annotations: annotations, scale: scale, window: window, windowTransform: windowTransform)
     panel.onProblem = { [weak self] in self?.problem($0) }
     panels.append(panel)
     panel.popIn()
@@ -329,22 +340,29 @@ final class PinPanel: NSPanel {
   private(set) var isLocked = false
   var isEditing = false {
     didSet {
-      if isEditing { textSelection?.stop() }
+      if isEditing {
+        setOpaquePreview(false)
+        textSelection?.stop()
+      }
     }
   }
   var textSelection: PinTextSelection? { (contentView as? PinView)?.textSelection }
   var selectedText: String? { textSelection?.selectedText }
+
+  private func resetScrollAnchor() { (contentView as? PinView)?.resetScrollAnchor() }
 
   func prepareText() async {
     (contentView as? PinView)?.prepareAutomaticText()
     await textSelection?.waitUntilAnalyzed()
   }
   private var expandedFrame: CGRect?
+  private var isFadingOut = false
 
   /// 保留原图与可编辑标注，显示与输出仍使用合成图。
   init(
     image: CGImage, frame: CGRect, board: PinBoard, original: CGImage? = nil,
-    annotations: [Annotation] = [], scale: CGFloat? = nil, window: Bool = false
+    annotations: [Annotation] = [], scale: CGFloat? = nil, window: Bool = false,
+    windowTransform: CGAffineTransform = .identity
   ) {
     self.original = original ?? image
     sourceImage = original ?? image
@@ -364,7 +382,8 @@ final class PinPanel: NSPanel {
     backgroundColor = .clear
     hasShadow = !window
     animationBehavior = .none
-    let view = PinView(image: image, size: frame.size, board: board, shaped: window)
+    let margins = window ? ImageTransform.margins(WindowShot.margins, through: windowTransform) : nil
+    let view = PinView(image: image, size: frame.size, board: board, windowMargins: margins)
     contentView = view
     initialFirstResponder = view
     setFrame(frame, display: false)
@@ -385,6 +404,7 @@ final class PinPanel: NSPanel {
   func setMiniature(_ miniature: Bool) {
     guard !isLocked, miniature != isMiniature else { return }
     finishPopIn()
+    resetScrollAnchor()
     isMiniature = miniature
     if miniature { textSelection?.stop() }
     if miniature {
@@ -417,13 +437,23 @@ final class PinPanel: NSPanel {
   }
 
   /// 应用标注时只更新当前钉图，不新建副本，也不改动当前窗口位置。
-  func applyEdits(image: CGImage, annotations: [Annotation], base: CGImage? = nil) {
+  func applyEdits(
+    image: CGImage, annotations: [Annotation], base: CGImage? = nil, cropped: Bool = false,
+    transform: CGAffineTransform = .identity
+  ) {
     if let base {
       original = base
       transformUndo = []
       transformRedo = []
     }
     self.annotations = annotations
+    let view = contentView as? PinView
+    if cropped {
+      hasShadow = true
+      view?.clearWindowShape()
+    } else {
+      view?.transformWindowMargins(through: transform)
+    }
     replaceTransformedImage(image)
   }
 
@@ -432,6 +462,7 @@ final class PinPanel: NSPanel {
     guard !isLocked, !isTransforming, !isEditing, let composed = image else { return }
     setMiniature(false)
     finishPopIn()
+    setOpaquePreview(false)
     textSelection?.stop()
     isTransforming = true
     let base = original
@@ -457,6 +488,8 @@ final class PinPanel: NSPanel {
           transformRedo = []
           if transformUndo.count > 100 { transformUndo.removeFirst() }
         }
+        (contentView as? PinView)?.transformWindowMargins(
+          through: ImageTransform.mapping(action, size: size))
         replaceTransformedImage(changed, resetView: true)
         isTransforming = false
         Log.capture.notice("钉图变换完成 operation=\(operation, privacy: .public)")
@@ -504,16 +537,31 @@ final class PinPanel: NSPanel {
       let screen = NSScreen.screens.first { $0.frame.intersects(oldFrame) }?.visibleFrame
       setFrame(Self.restoredMiniature(desired, size: size, within: screen), display: true)
     }
+    (contentView as? PinView)?.placeControls()
     invalidateShadow()
   }
 
   /// 当前合成图供编辑完成后的完整性验证与输出使用。
   var image: CGImage? { (contentView as? PinView)?.image }
 
-  /// 选字在本窗口分发，避免文字层吞掉钉图操作。
+  /// 先处理本窗口的空格预览，再把选字事件交给文字层。
   override func sendEvent(_ event: NSEvent) {
+    if handleOpaquePreviewKey(event, ownsKeyboard: isKeyWindow) { return }
     if let view = contentView as? PinView, view.interceptTextEvent(event) { return }
     super.sendEvent(event)
+  }
+
+  /// 失去键盘后可能收不到松键，先恢复设定透明度。
+  override func resignKey() {
+    setOpaquePreview(false)
+    super.resignKey()
+  }
+
+  /// 隐藏或调出专注的其它钉图后，保留设定透明度。
+  override func orderOut(_ sender: Any?) {
+    setOpaquePreview(false)
+    resetScrollAnchor()
+    super.orderOut(sender)
   }
 
   override var canBecomeKey: Bool { true }
@@ -557,8 +605,34 @@ final class PinPanel: NSPanel {
   }
   static let opacityPercentRange = 10...100
   var opacityPercent: Int { Int((opacity * 100).rounded()) }
+  private(set) var showsOpaquePreview = false
   /// 长截图期间让开着（B40）
   private(set) var isSuspended = false
+
+  /// 只接当前窗口的无修饰空格。松键恢复，自动重复不能在切回窗口时重启全亮。
+  func handleOpaquePreviewKey(_ event: NSEvent, ownsKeyboard: Bool) -> Bool {
+    guard event.type == .keyDown || event.type == .keyUp, event.keyCode == kVK_Space else {
+      return false
+    }
+    if event.type == .keyUp {
+      guard showsOpaquePreview else { return false }
+      setOpaquePreview(false)
+      return true
+    }
+    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    guard ownsKeyboard, flags.isEmpty, !isSuspended, !isEditing, !isTransforming, !isFadingOut
+    else { return false }
+    if !event.isARepeat { setOpaquePreview(true) }
+    return true
+  }
+
+  /// 临时全亮只改变有效合成透明度，保持原设定及旁白状态。
+  private func setOpaquePreview(_ showing: Bool) {
+    guard showing != showsOpaquePreview else { return }
+    showsOpaquePreview = showing
+    updatePictureOpacity()
+    if let contentView { NSAccessibility.post(element: contentView, notification: .valueChanged) }
+  }
 
   /// 滑块和滚动共用整数百分比及取值范围，改变时同步旁白值。
   @discardableResult func setOpacityPercent(_ percent: Int) -> Bool {
@@ -572,13 +646,15 @@ final class PinPanel: NSPanel {
 
   /// 在单独的图片层应用浏览透明度，保留按钮和 HUD 的原本对比度。
   private func updatePictureOpacity() {
-    (contentView as? PinView)?.setPictureOpacity(isSuspended ? 1 : opacity)
+    (contentView as? PinView)?.setPictureOpacity(isSuspended || showsOpaquePreview ? 1 : opacity)
   }
 
   func suspend() {
     guard !isSuspended else { return }
     finishPopIn()
     isSuspended = true
+    setOpaquePreview(false)
+    resetScrollAnchor()
     ignoresMouseEvents = true
     updatePictureOpacity()
     alphaValue = min(opacity, 0.3)
@@ -652,6 +728,8 @@ final class PinPanel: NSPanel {
 
   /// 关闭：内容缩到 0.92（以中心为准）并淡出 0.16 s，完了再收窗口
   func fadeOut() {
+    isFadingOut = true
+    setOpaquePreview(false)
     textSelection?.stop()
     finishPopIn()
     if !Style.reduceMotion, let layer = contentView?.layer {
@@ -703,12 +781,12 @@ private final class PinView: NSView {
   private var hovering = false
   /// 每次更新加一，只有最后一次操作负责淡出提示。
   private var percentageGeneration = 0
-  private let shaped: Bool
+  private var windowMargins: NSEdgeInsets?
   private let shotRadius = CGFloat(UserDefaults.standard.double(forKey: Prefs.screenshotCornerRadius))
 
-  init(image: CGImage, size: CGSize, board: PinBoard, shaped: Bool) {
+  init(image: CGImage, size: CGSize, board: PinBoard, windowMargins: NSEdgeInsets?) {
     self.image = image
-    self.shaped = shaped
+    self.windowMargins = windowMargins
     originalSize = size
     self.board = board
     let buttons = NSStackView()
@@ -845,6 +923,14 @@ private final class PinView: NSView {
     CATransaction.commit()
   }
 
+  func clearWindowShape() { windowMargins = nil }
+
+  func transformWindowMargins(through transform: CGAffineTransform) {
+    if let windowMargins {
+      self.windowMargins = ImageTransform.margins(windowMargins, through: transform)
+    }
+  }
+
   override func updateLayer() {
     let crop = RegionSelector.pixelRect(
       localZoom.viewport,
@@ -861,7 +947,7 @@ private final class PinView: NSView {
     picture.contentsGravity = miniature ? .resizeAspect : .resize
     picture.backgroundColor = miniature ? Style.HUD.solidFill.cgColor : nil
     let zoom = originalSize.width > 0 ? bounds.width / originalSize.width : 1
-    let usesWindowShape = shaped && !miniature && !localZoom.isEnabled
+    let usesWindowShape = windowMargins != nil && !miniature && !localZoom.isEnabled
     let radius = usesWindowShape ? 0 : max(Style.Radius.card, shotRadius * zoom)
     let curve: CALayerCornerCurve = shotRadius > 0 ? .circular : .continuous
     picture.cornerRadius = radius
@@ -882,6 +968,7 @@ private final class PinView: NSView {
   private var scale: CGFloat { CGFloat(image.width) / originalSize.width }
 
   override func mouseDown(with event: NSEvent) {
+    resetScrollAnchor()
     if panel?.isLocked == true || panel?.isTransforming == true {
       window?.makeKey()
       return
@@ -914,6 +1001,7 @@ private final class PinView: NSView {
   /// 锁定时结束已有拖动并更新可见解锁按钮，不改变窗口位置或激活前台。
   func lockChanged() {
     panStart = nil
+    resetScrollAnchor()
     let locked = panel?.isLocked == true
     let title = locked ? "解锁钉图" : "锁定钉图"
     lockButton?.image = NSImage(
@@ -927,6 +1015,7 @@ private final class PinView: NSView {
   /// 更换合成图时保留查看倍率，下一次重画使用新内容。
   func replaceImage(_ image: CGImage, resetView: Bool = false) {
     textSelection.stop()
+    resetScrollAnchor()
     self.image = image
     if let panel {
       originalSize = CGSize(
@@ -942,6 +1031,17 @@ private final class PinView: NSView {
 
   /// 这一下手势开始时按没按 ⌘：同一下的变化和惯性都照它（妙控鼠标按着 ⌘ 滑完马上松开，惯性不会接着缩放）
   private var gestureCommand = false
+
+  /// 一次普通滚动的屏幕锚点及其在窗口内的归一化位置。
+  private struct ScrollAnchor {
+    let point: CGPoint
+    let fraction: CGPoint
+    var wheelTimestamp: TimeInterval?
+  }
+  private var fixesScrollEdge = false
+  private var scrollAnchor: ScrollAnchor?
+
+  func resetScrollAnchor() { scrollAnchor = nil }
 
   override func scrollWheel(with event: NSEvent) {
     let momentum = !event.momentumPhase.isEmpty
@@ -960,8 +1060,12 @@ private final class PinView: NSView {
       magicMouse: phased && !command && Self.isMagicMouse(event))
     {
     case .zoom(let delta):
-      if delta != 0 { zoom(by: exp(delta * 0.01)) }
+      // 妙控鼠标的零增量开始与结束事件也会建立或结束这一段的锚点。
+      if delta != 0 || (fixesScrollEdge && phased && !localZoom.isEnabled) {
+        zoom(by: exp(delta * 0.01), scrollEvent: event)
+      }
     case .opacity(let delta):
+      resetScrollAnchor()
       guard let panel, !panel.isSuspended, !panel.isEditing, !panel.isTransforming,
         delta.isFinite, delta != 0
       else { return }
@@ -976,7 +1080,7 @@ private final class PinView: NSView {
         width + inset.left + inset.right + HUDBar.materialInset * 2 <= bounds.width
           ? title : "\(panel.opacityPercent)%",
         accessibilityLabel: title)
-    case .none: break
+    case .none: resetScrollAnchor()
     }
   }
 
@@ -992,19 +1096,62 @@ private final class PinView: NSView {
     return found
   }
 
+  /// 首次滚动时把指针投影到最近边，松手后的惯性继续用同一个点。
+  private func fixedAnchor(for event: NSEvent, in frame: CGRect) -> ScrollAnchor? {
+    let phase = event.phase
+    let momentum = event.momentumPhase
+    if phase.contains(.cancelled) || momentum.contains(.cancelled) || phase.contains(.mayBegin) {
+      scrollAnchor = nil
+      return nil
+    }
+    let wheel = phase.isEmpty && momentum.isEmpty
+    // 无手势阶段的鼠标滚轮以相邻事件的间隔划分，连续拨动不跳边。
+    let previousTick = scrollAnchor?.wheelTimestamp
+    let continuesWheel = previousTick.map { (0...0.25).contains(event.timestamp - $0) } ?? false
+    if phase.contains(.began) || (wheel && !continuesWheel) || (!wheel && previousTick != nil) {
+      scrollAnchor = nil
+    }
+    defer {
+      if momentum.contains(.ended) { scrollAnchor = nil }
+    }
+    if scrollAnchor == nil {
+      let point =
+        event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+      let x = min(max(point.x, frame.minX), frame.maxX)
+      let y = min(max(point.y, frame.minY), frame.maxY)
+      let candidates = [
+        (abs(point.x - frame.minX), CGPoint(x: frame.minX, y: y)),
+        (abs(point.x - frame.maxX), CGPoint(x: frame.maxX, y: y)),
+        (abs(point.y - frame.minY), CGPoint(x: x, y: frame.minY)),
+        (abs(point.y - frame.maxY), CGPoint(x: x, y: frame.maxY)),
+      ]
+      guard let anchor = candidates.min(by: { $0.0 < $1.0 })?.1 else { return nil }
+      let fraction = CGPoint(
+        x: (anchor.x - frame.minX) / frame.width, y: (anchor.y - frame.minY) / frame.height)
+      scrollAnchor = ScrollAnchor(point: anchor, fraction: fraction)
+    }
+    if wheel { scrollAnchor?.wheelTimestamp = event.timestamp }
+    return scrollAnchor
+  }
+
   override func magnify(with event: NSEvent) { zoom(by: 1 + event.magnification) }
 
-  /// 以指针为锚点等比缩放。
-  private func zoom(by factor: CGFloat) {
+  /// 普通缩放跟随指针，整窗滚动可固定到这段滚动开始时的最近边。
+  private func zoom(by factor: CGFloat, aroundCenter: Bool = false, scrollEvent: NSEvent? = nil) {
     guard panel?.isTransforming != true, panel?.isLocked != true, panel?.isMiniature != true,
+      panel?.isSuspended != true, panel?.isEditing != true,
       let window, factor.isFinite,
       factor > 0
     else {
+      resetScrollAnchor()
       return
     }
     panel?.finishPopIn()
+    let frame = window.frame
+    let pointer = aroundCenter ? CGPoint(x: frame.midX, y: frame.midY) : NSEvent.mouseLocation
     if localZoom.isEnabled {
-      let point = convert(NSEvent.mouseLocation, from: nil)
+      resetScrollAnchor()
+      let point = convert(window.convertPoint(fromScreen: pointer), from: nil)
       localZoom.zoom(
         by: factor,
         at: CGPoint(x: point.x / max(bounds.width, 1), y: point.y / max(bounds.height, 1)))
@@ -1012,24 +1159,32 @@ private final class PinView: NSView {
       showZoom(localZoom.magnification)
       return
     }
-    let frame = window.frame
     let minimum = max(min(1, max(0.1, 24 / originalSize.width)), min(1, 24 / originalSize.height))
     let scale = min(max(frame.width / originalSize.width * factor, minimum), 5)
     let size = CGSize(width: originalSize.width * scale, height: originalSize.height * scale)
-    let ratio = size.width / frame.width
-    let anchor = NSEvent.mouseLocation
-    let origin = CGPoint(
-      x: anchor.x - (anchor.x - frame.minX) * ratio,
-      y: anchor.y - (anchor.y - frame.minY) * ratio)
+    let origin: CGPoint
+    if fixesScrollEdge, let scrollEvent {
+      guard let anchor = fixedAnchor(for: scrollEvent, in: frame), factor != 1 else { return }
+      origin = CGPoint(
+        x: anchor.point.x - anchor.fraction.x * size.width,
+        y: anchor.point.y - anchor.fraction.y * size.height)
+    } else {
+      resetScrollAnchor()
+      let ratio = size.width / frame.width
+      origin = CGPoint(
+        x: pointer.x - (pointer.x - frame.minX) * ratio,
+        y: pointer.y - (pointer.y - frame.minY) * ratio)
+    }
     window.setFrame(CGRect(origin: origin, size: size), display: true)
     window.invalidateShadow()
     showZoom(scale)
   }
 
   /// 中央 HUD 显示当前倍数，停手 0.7 s 后淡出
-  private func placeControls() {
+  func placeControls() {
     let zoom = originalSize.width > 0 ? bounds.width / originalSize.width : 1
-    let inset = shaped && panel?.isMiniature != true && !localZoom.isEnabled ? WindowShot.margins : NSEdgeInsets()
+    let inset = panel?.isMiniature != true && !localZoom.isEnabled
+      ? windowMargins ?? NSEdgeInsets() : NSEdgeInsets()
     controls.frame.origin = CGPoint(
       x: bounds.maxX - inset.right * zoom - controls.frame.width - 6,
       y: bounds.maxY - inset.top * zoom - controls.frame.height - 6)
@@ -1108,10 +1263,17 @@ private final class PinView: NSView {
   /// 按键和右键菜单、VoiceOver 动作查同一张 commands 表（单测经 keyDown 锁住）：修饰键只比 ⌘⌃⌥⇧、不看大写锁定；
   /// 按住不放不反复执行（O 不反复识别、⌘S 不连存几张）
   private func perform(_ event: NSEvent) -> Bool {
-    let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    var flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+    var code = event.typedKeyCode
+    switch code {
+    case kVK_ANSI_KeypadPlus: code = kVK_ANSI_Equal
+    case kVK_ANSI_KeypadMinus: code = kVK_ANSI_Minus
+    case kVK_ANSI_Equal: flags.remove(.shift)
+    default: break
+    }
     guard
       let command = commands.first(where: {
-        $0.keyCode == Int(event.keyCode) && $0.modifiers == flags
+        $0.keyCode == code && $0.modifiers == flags
       })
     else { return false }
     if !event.isARepeat, commandIsEnabled(command.action) {
@@ -1132,14 +1294,24 @@ private final class PinView: NSView {
 
   /// 按输出、图像操作和关闭排列，截图家族的共用动作同名同键。
   private var commands: [Command] {
-    [
+    let selectedText = textSelection.selectedText ?? ""
+    let line = selectedText.split(whereSeparator: \.isNewline).joined(separator: " ")
+    let excerpt = line.count > 12 ? line.prefix(12) + "…" : line
+    let engine = selectedText.isEmpty ? nil : board.searchEngine()
+    return [
       Command(
         title: textSelection.hasSelection || textSelection.isManual ? "复制所选文字" : "拷贝",
         key: "c", keyCode: kVK_ANSI_C, modifiers: .command, action: #selector(copyImage)),
       Command(title: "拷贝图像", key: "", keyCode: nil, modifiers: [], action: #selector(copyFullImage)),
-      Command(title: "翻译所选文字", key: "", keyCode: nil, modifiers: [], action: #selector(translateSelectedText)),
-      Command(title: "搜索所选文字", key: "", keyCode: nil, modifiers: [], action: #selector(searchSelectedText)),
-      Command(title: "查询所选文字", key: "", keyCode: nil, modifiers: [], action: #selector(lookUpSelectedText(_:))),
+      Command(
+        title: String(localized: "翻译「\(excerpt)」"), key: "", keyCode: nil, modifiers: [],
+        action: #selector(translateSelectedText)),
+      Command(
+        title: String(localized: "用 \(engine?.displayName ?? "") 搜索"), key: "", keyCode: nil,
+        modifiers: [], action: #selector(searchSelectedText)),
+      Command(
+        title: String(localized: "查询「\(excerpt)」"), key: "", keyCode: nil, modifiers: [],
+        action: #selector(lookUpSelectedText(_:))),
       Command(title: "全选文字", key: "a", keyCode: kVK_ANSI_A, modifiers: .command, action: #selector(selectAllText)),
       Command(
         title: "拷贝为 PNG 文件", key: "", keyCode: nil, modifiers: [],
@@ -1201,6 +1373,16 @@ private final class PinView: NSView {
     ]
   }
 
+  /// 缩放锚点只有菜单和旁白入口，跟随指针排在默认位置。
+  private var scrollAnchorCommands: [Command] {
+    [
+      Command(
+        title: String(localized: "跟随指针"), key: "", keyCode: nil, modifiers: [], action: #selector(followScrollPointer)),
+      Command(
+        title: String(localized: "固定最近边"), key: "", keyCode: nil, modifiers: [], action: #selector(fixScrollEdge)),
+    ]
+  }
+
   /// 锁定期间拒绝改变几何和编辑，复制、识字、透明度、专注、解锁与明确关闭仍可用。
   private func commandIsEnabled(_ action: Selector) -> Bool {
     if panel?.isTransforming == true { return action == #selector(close) }
@@ -1212,7 +1394,7 @@ private final class PinView: NSView {
       return textSelection.hasSelection && Feature.translate.isOn
     }
     if action == #selector(searchSelectedText) {
-      return textSelection.hasSelection && Feature.launcher.isOn
+      return textSelection.hasSelection && board.searchEngine() != nil
     }
     if action == #selector(lookUpSelectedText(_:)) {
       return textSelection.selectedText.map(PinBoard.looksUp) ?? false
@@ -1254,6 +1436,17 @@ private final class PinView: NSView {
       let zoomItem = menu.items[index]
       zoomItem.state = localZoom.isEnabled ? .on : .off
       zoomItem.toolTip = "固定窗口大小，滚轮或捏合缩放、拖动查看；⌥ 拖动移动窗口。复制与保存保留完整图片。"
+      let anchor = NSMenuItem(title: String(localized: "缩放锚点"), action: nil, keyEquivalent: "")
+      anchor.toolTip = String(localized: "整窗滚动缩放时使用。")
+      let submenu = NSMenu()
+      submenu.autoenablesItems = false
+      for command in scrollAnchorCommands {
+        let item = menuItem(for: command)
+        item.state = (command.action == #selector(fixScrollEdge)) == fixesScrollEdge ? .on : .off
+        submenu.addItem(item)
+      }
+      anchor.submenu = submenu
+      menu.insertItem(anchor, at: index + 1)
     }
     for item in menu.items {
       if item.action == #selector(toggleLock) { item.state = panel?.isLocked == true ? .on : .off }
@@ -1292,9 +1485,12 @@ private final class PinView: NSView {
   override func accessibilityValue() -> Any? {
     let size = window?.frame.size ?? bounds.size
     let percent = panel?.opacityPercent ?? PinPanel.opacityPercentRange.upperBound
-    let opacity = "透明度 \(percent)%"
+    let opacity = panel?.showsOpaquePreview == true
+      ? String(localized: "临时全亮，设定透明度 \(percent)%")
+      : String(localized: "透明度 \(percent)%")
     return "\(Int(size.width.rounded())) × \(Int(size.height.rounded())) 点，\(opacity)"
       + (localZoom.isEnabled ? "，局部放大 \(Int(localZoom.magnification * 100))%" : "")
+      + (fixesScrollEdge ? String(localized: "，滚动缩放固定最近边") : "")
       + (panel?.isMiniature == true ? "，已收纳" : "")
       + (isFocused ? "，专注" : "")
       + (panel?.isLocked == true ? "，已锁定" : "")
@@ -1302,7 +1498,7 @@ private final class PinView: NSView {
   }
 
   override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
-    commands.filter {
+    (commands + scrollAnchorCommands).filter {
       commandIsEnabled($0.action)
         && ($0.action != #selector(translateImage) || Feature.translate.isOn)
     }.map {
@@ -1312,6 +1508,20 @@ private final class PinView: NSView {
         MainActor.assumeIsolated { NSApp.sendAction(action, to: self, from: nil) }
       }
     }
+  }
+
+  /// 恢复当前钉图的默认滚动方式。
+  @objc private func followScrollPointer() { setScrollAnchorMode(fixed: false) }
+
+  /// 为当前钉图预设滚动时固定最近边。
+  @objc private func fixScrollEdge() { setScrollAnchorMode(fixed: true) }
+
+  /// 切换只作用于当前钉图，下一次滚动重新取锚点。
+  private func setScrollAnchorMode(fixed: Bool) {
+    guard panel?.isTransforming != true, fixesScrollEdge != fixed else { return }
+    fixesScrollEdge = fixed
+    scrollAnchor = nil
+    NSAccessibility.post(element: self, notification: .valueChanged)
   }
 
   /// 右键与旁白共享四个显式图像方向操作。
@@ -1347,6 +1557,7 @@ private final class PinView: NSView {
     panel?.setMiniature(false)
     localZoom.toggle()
     panStart = nil
+    resetScrollAnchor()
     needsDisplay = true
     Island.announce(localZoom.isEnabled ? "局部放大：滚轮或捏合缩放、拖动查看，⌥ 拖动移动窗口" : "已显示完整图片")
   }
@@ -1434,12 +1645,13 @@ private final class PinView: NSView {
       positioning: nil, at: CGPoint(x: anchor.minX, y: anchor.minY - 4), in: self)
   }
 
-  @objc private func zoomIn() { zoom(by: 1.1) }
-  @objc private func zoomOut() { zoom(by: 1 / 1.1) }
+  @objc private func zoomIn() { zoom(by: AnnotateOverlay.zoomStep, aroundCenter: true) }
+  @objc private func zoomOut() { zoom(by: 1 / AnnotateOverlay.zoomStep, aroundCenter: true) }
 
   /// 回到钉上时的大小，左上角不动
   @objc private func actualSize() {
     guard panel?.isLocked != true else { return }
+    resetScrollAnchor()
     panel?.setMiniature(false)
     localZoom = PinZoom()
     needsDisplay = true

@@ -7,6 +7,7 @@
 // 整个本 App 都排除）；悬停出 ✕，只关字幕窗，照录照转。语言模型没装、这台 Mac 认不了这种语言时这次不出字，岛上说一声。
 
 import AppKit
+import AVFoundation
 import OSLog
 import SwiftUI
 
@@ -96,22 +97,129 @@ final class LiveCaptions {
     }
   }
 
-  /// 录完：等识别收尾，文字稿存成文件旁边的 .md。没录下东西（取消、放弃）就不存
-  func finish(file: URL?, duration: Double, dataDirectory: URL) async {
+  /// 录完：等识别收尾，按最后保存的可播放文件写对应的 .md。
+  func finish(_ result: ScreenRecorder.Result, dataDirectory: URL) async {
     close()
     guard #available(macOS 26, *), let live = transcriber as? LiveTranscriber else { return }
     await starting?.value
-    guard let file else { return live.cancel() }
+    let hasSaved = result.file != nil && result.transcriptFiles?.isEmpty != true
+    guard result.reason != .discarded, result.reason != .cancelled,
+      hasSaved || !result.deferredTranscripts.isEmpty || result.deferredSingleTranscript != nil
+    else { return live.cancel() }
     let segments = await live.finish()
     guard !segments.isEmpty, let locale = live.locale else { return }
+    let components = result.duration.components
+    let duration = max(0, Double(components.seconds) + Double(components.attoseconds) / 1e18)
+    let ranges = live.timeline.fileRanges(duration: duration)
+    if let targets = result.transcriptFiles {
+      for target in targets {
+        let selected = target.spans.compactMap { ranges.indices.contains($0) ? ranges[$0] : nil }
+        let fallback = selected.reduce(0) { $0 + $1.upperBound - $1.lowerBound }
+        let seconds = (try? await AVURLAsset(url: target.url).load(.duration))?.seconds
+        let length = seconds.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? fallback
+        let matched = Self.segments(
+          segments, in: selected, duration: length, outputStarts: target.outputStarts)
+        await write(matched, to: target.url, duration: length, locale: locale, dataDirectory: dataDirectory)
+      }
+    } else if hasSaved, result.deferredSingleTranscript == nil, let file = result.file {
+      let matched = Self.segments(segments, in: [0..<duration], duration: duration)
+      await write(matched, to: file, duration: duration, locale: locale, dataDirectory: dataDirectory)
+    }
+    for target in result.deferredTranscripts {
+      let selected = target.spans.compactMap { ranges.indices.contains($0) ? ranges[$0] : nil }
+      let length = zip(selected.indices, selected).reduce(0.0) { total, entry in
+        let (index, range) = entry
+        let span = range.upperBound - range.lowerBound
+        if let starts = target.outputStarts, starts.indices.contains(index) {
+          return max(total, starts[index] + span)
+        }
+        return total + span
+      }
+      let matched = Self.segments(
+        segments, in: selected, duration: length, outputStarts: target.outputStarts)
+      await stage(matched, for: target.url, duration: length, locale: locale, dataDirectory: dataDirectory)
+    }
+    if let file = result.deferredSingleTranscript {
+      let matched = Self.segments(segments, in: [0..<duration], duration: duration)
+      await stage(matched, for: file, duration: duration, locale: locale, dataDirectory: dataDirectory)
+    }
+  }
+
+  /// 录制工作卷离线时，把字幕留在应用数据目录供恢复后发布。
+  private func stage(
+    _ segments: [Transcript.Segment], for file: URL, duration: Double, locale: Locale,
+    dataDirectory: URL
+  ) async {
+    guard !segments.isEmpty else { return }
+    let draft = Transcript(
+      locale: locale.identifier, segments: segments, duration: duration, created: .now, summary: nil,
+      media: file.lastPathComponent)
+    do {
+      try await TranscriptFiles.saveRecoveryDraft(draft, for: file, in: dataDirectory)
+    } catch {
+      Log.storage.error("录制恢复文字稿暂存失败：\(error.localizedDescription, privacy: .public)")
+    }
+  }
+
+  /// 拼接时把相邻的区间保留为一段，单独存储或跳过坏段时重新映射时间。
+  static func segments(
+    _ segments: [Transcript.Segment], in ranges: [Range<Double>], duration: Double,
+    outputStarts: [Double]? = nil
+  ) -> [Transcript.Segment] {
+    var contiguous: [(range: Range<Double>, start: Double)] = []
+    var offset = 0.0
+    for (index, range) in ranges.enumerated() where !range.isEmpty {
+      let start = outputStarts.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? offset
+      let length = range.upperBound - range.lowerBound
+      if let last = contiguous.last, last.range.upperBound == range.lowerBound,
+        abs(last.start + (last.range.upperBound - last.range.lowerBound) - start) < 0.000_001
+      {
+        contiguous[contiguous.count - 1].range = last.range.lowerBound..<range.upperBound
+      } else {
+        contiguous.append((range, start))
+      }
+      offset = start + length
+    }
+    var output: [Transcript.Segment] = []
+    for (range, start) in contiguous {
+      let local = { (time: Double) in
+        min(duration, max(0, start + min(max(time, range.lowerBound), range.upperBound) - range.lowerBound))
+      }
+      for original in segments where original.start < range.upperBound && original.end >= range.lowerBound {
+        var segment = original
+        let timed = segment.words.isEmpty ? segment.originalWords : segment.words
+        if !timed.isEmpty && (!range.contains(segment.start) || segment.end > range.upperBound) {
+          // 纠错可能改动字数。跨段时用有时间的原词切分，整句落在同一段仍使用纠错稿。
+          segment.words = timed.filter { range.contains($0.start) }
+          guard let first = segment.words.first, let last = segment.words.last else { continue }
+          segment.start = first.start
+          segment.end = last.end
+          segment.text = Transcript.clean(segment.words.map(\.text).joined())
+          segment.original = nil
+        } else if !range.contains(segment.start) {
+          // 识别器没有提供逐字时间时，整句只归到开口的文件里。
+          continue
+        }
+        segment.start = local(segment.start)
+        guard segment.start < duration, !segment.text.isEmpty else { continue }
+        segment.end = max(segment.start, local(segment.end))
+        segment.words = segment.words.map { word in
+          .init(start: local(word.start), end: local(word.end), text: word.text)
+        }
+        segment.originalWords = []
+        output.append(segment)
+      }
+    }
+    return output
+  }
+
+  /// 沿用成品旁边的文字稿格式及应用数据目录回退。
+  private func write(
+    _ segments: [Transcript.Segment], to file: URL, duration: Double, locale: Locale, dataDirectory: URL
+  ) async {
+    guard !segments.isEmpty else { return }
     let transcript = Transcript(
-      locale: locale.identifier,
-      segments: segments.map { segment in
-        var segment = segment
-        segment.start = min(segment.start, duration)
-        segment.end = min(max(segment.start, segment.end), duration)
-        return segment
-      },
+      locale: locale.identifier, segments: segments,
       duration: duration, created: .now, summary: nil, media: file.lastPathComponent)
     do {
       _ = try await TranscriptFiles.write(
@@ -120,7 +228,8 @@ final class LiveCaptions {
           language: TranscribeCenter.languageName(locale)),
         for: file, dataDirectory: dataDirectory)
     } catch {
-      Log.storage.error("边录边转的文字稿没存上：\(error.localizedDescription, privacy: .public)")
+      Log.storage.error(
+        "边录边转的文字稿没存上 file=\(file.lastPathComponent, privacy: .private)：\(error.localizedDescription, privacy: .public)")
     }
   }
 

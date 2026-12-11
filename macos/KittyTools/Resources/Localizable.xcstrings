@@ -1,6 +1,2922 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "无法保留可编辑标注，请重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not preserve editable annotations. Try again."
+          }
+        }
+      }
+    },
+    "确认同步删除后继续切换" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confirm the sync deletions to continue switching."
+          }
+        }
+      }
+    },
+    "本机同步数据已变化，请重新切换" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Local sync data changed. Try switching again."
+          }
+        }
+      }
+    },
+    "录制暂时等待恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording recovery is pending."
+          }
+        }
+      }
+    },
+    "卷重新挂载或下次启动时会重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kitty Tools will retry when the volume is mounted or the app next opens."
+          }
+        }
+      }
+    },
+    "部分录制等待恢复" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some recording segments are waiting to be recovered."
+          }
+        }
+      }
+    },
+    "原录像所在卷暂时无法访问" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The volume containing the original recording is unavailable."
+          }
+        }
+      }
+    },
+    "重新挂载后会尝试恢复原录像" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kitty Tools will retry recovery when the volume is mounted again."
+          }
+        }
+      }
+    },
+    "截图历史未能删除" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not delete from Screenshot History."
+          }
+        }
+      }
+    },
+    "正在检查 iCloud 同步库…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking the iCloud sync library…"
+          }
+        }
+      }
+    },
+    "暂时无法加入 iCloud 同步。%@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not join iCloud Sync yet. %@"
+          }
+        }
+      }
+    },
+    "无法读取 iCloud 上的「%@」记录，请检查云盘同步状态后重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read iCloud records for %@. Check the iCloud Drive sync status and try again."
+          }
+        }
+      }
+    },
+    "iCloud 上的「%@」记录由更新版本写入，请先更新 Kitty Tools" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iCloud records for %@ were written by a newer version. Update Kitty Tools to continue."
+          }
+        }
+      }
+    },
+    "已复制，截图历史未更新" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copied. Screenshot History could not be updated."
+          }
+        }
+      }
+    },
+    "标注操作未完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annotation action did not finish."
+          }
+        }
+      }
+    },
+    "文件已保存，截图历史未更新" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File saved. Screenshot History could not be updated."
+          }
+        }
+      }
+    },
+    "无法读取 iCloud 上的便签删除记录，请检查云盘同步状态后重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read note deletion records in iCloud. Check the iCloud Drive sync status and try again."
+          }
+        }
+      }
+    },
+    "iCloud 上的便签删除记录由更新版本写入，请先更新 Kitty Tools" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iCloud note deletion records were written by a newer version. Update Kitty Tools to continue."
+          }
+        }
+      }
+    },
+    "和 iCloud 上已经在同步的电脑合在一起？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Merge with the Macs already syncing in iCloud?"
+          }
+        }
+      }
+    },
+    "有分段无法播放，未生成 GIF" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some segments could not be played. A GIF was not created."
+          }
+        }
+      }
+    },
+    "录制分段未能拼接，未生成 GIF" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The recording segments could not be joined. A GIF was not created."
+          }
+        }
+      }
+    },
+    "录制提前停止，未生成 GIF" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording stopped early. A GIF was not created."
+          }
+        }
+      }
+    },
+    "GIF 转换未完成" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GIF conversion did not finish."
+          }
+        }
+      }
+    },
+    "系统翻译的仅离线模式在本机处理，在线模式或自动回退到在线时，原文可能交由苹果服务器处理。其他服务会联网接收原文。拖动调整结果顺序。最靠前的成功结果用于历史、自动复制和收藏。点一行进入设置，删掉的内置服务可从「+」加回来，密钥会保留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Translation processes text on this Mac in Offline Only mode. In Online mode or when Automatic falls back to online translation, Apple servers may process the text. Other services receive the source text over the internet. Drag to reorder the results. The first successful result is used for history, automatic copying, and favorites. Select a service to open its settings. You can restore removed built-in services with + and keep their keys."
+          }
+        }
+      }
+    },
+    "iCloud 同步库已变化，请重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iCloud sync library has changed. Try again."
+          }
+        }
+      }
+    },
+    "无法读取 iCloud 上本机的设备记录，请检查云盘同步状态后重试" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not read this Mac’s device record in iCloud. Check the iCloud Drive sync status and try again."
+          }
+        }
+      }
+    },
+    "无法存回截图历史，编辑草稿已保留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save to Screenshot History. Your edits are still open."
+          }
+        }
+      }
+    },
+    "左半屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Half"
+          }
+        }
+      }
+    },
+    "右半屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Half"
+          }
+        }
+      }
+    },
+    "最大化" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maximize"
+          }
+        }
+      }
+    },
+    "高度最大化" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Maximize Height"
+          }
+        }
+      }
+    },
+    "上一个显示器" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Previous Display"
+          }
+        }
+      }
+    },
+    "下一个显示器" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Next Display"
+          }
+        }
+      }
+    },
+    "放大窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enlarge Window"
+          }
+        }
+      }
+    },
+    "缩小窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shrink Window"
+          }
+        }
+      }
+    },
+    "下半屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Half"
+          }
+        }
+      }
+    },
+    "上半屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Half"
+          }
+        }
+      }
+    },
+    "左下四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left Quarter"
+          }
+        }
+      }
+    },
+    "右下四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right Quarter"
+          }
+        }
+      }
+    },
+    "左上四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left Quarter"
+          }
+        }
+      }
+    },
+    "右上四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right Quarter"
+          }
+        }
+      }
+    },
+    "还原窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Window"
+          }
+        }
+      }
+    },
+    "左侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Third"
+          }
+        }
+      }
+    },
+    "左侧三分之二" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Two Thirds"
+          }
+        }
+      }
+    },
+    "中间三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Center Third"
+          }
+        }
+      }
+    },
+    "右侧三分之二" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Two Thirds"
+          }
+        }
+      }
+    },
+    "右侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Third"
+          }
+        }
+      }
+    },
+    "移到左边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Left Edge"
+          }
+        }
+      }
+    },
+    "移到右边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Right Edge"
+          }
+        }
+      }
+    },
+    "移到上边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Top Edge"
+          }
+        }
+      }
+    },
+    "移到下边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Bottom Edge"
+          }
+        }
+      }
+    },
+    "接近最大化" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Almost Maximize"
+          }
+        }
+      }
+    },
+    "中间半屏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Center Half"
+          }
+        }
+      }
+    },
+    "左侧四分之三" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Three Quarters"
+          }
+        }
+      }
+    },
+    "右侧四分之三" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Three Quarters"
+          }
+        }
+      }
+    },
+    "自定义尺寸" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Custom Size"
+          }
+        }
+      }
+    },
+    "左右镜像所有窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mirror All Windows Horizontally"
+          }
+        }
+      }
+    },
+    "平铺所有窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile All Windows"
+          }
+        }
+      }
+    },
+    "层叠所有窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cascade All Windows"
+          }
+        }
+      }
+    },
+    "左侧待办窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Sidebar Layout"
+          }
+        }
+      }
+    },
+    "右侧待办窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Sidebar Layout"
+          }
+        }
+      }
+    },
+    "层叠当前 App 的窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cascade Current App Windows"
+          }
+        }
+      }
+    },
+    "显著居中" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Center Prominently"
+          }
+        }
+      }
+    },
+    "向上加倍高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double Height Upward"
+          }
+        }
+      }
+    },
+    "向下加倍高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double Height Downward"
+          }
+        }
+      }
+    },
+    "向左加倍宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double Width Leftward"
+          }
+        }
+      }
+    },
+    "向右加倍宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double Width Rightward"
+          }
+        }
+      }
+    },
+    "保留上半高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Top Half Height"
+          }
+        }
+      }
+    },
+    "保留下半高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Bottom Half Height"
+          }
+        }
+      }
+    },
+    "保留左半宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Left Half Width"
+          }
+        }
+      }
+    },
+    "保留右半宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Right Half Width"
+          }
+        }
+      }
+    },
+    "增加宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Increase Width"
+          }
+        }
+      }
+    },
+    "减小宽度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decrease Width"
+          }
+        }
+      }
+    },
+    "增加高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Increase Height"
+          }
+        }
+      }
+    },
+    "减小高度" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Decrease Height"
+          }
+        }
+      }
+    },
+    "中间三分之二" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Center Two Thirds"
+          }
+        }
+      }
+    },
+    "中间四分之三" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Center Three Quarters"
+          }
+        }
+      }
+    },
+    "平铺当前 App 的窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile Current App Windows"
+          }
+        }
+      }
+    },
+    "上部三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Third"
+          }
+        }
+      }
+    },
+    "中部三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Third"
+          }
+        }
+      }
+    },
+    "下部三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Third"
+          }
+        }
+      }
+    },
+    "上部三分之二" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Two Thirds"
+          }
+        }
+      }
+    },
+    "下部三分之二" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Two Thirds"
+          }
+        }
+      }
+    },
+    "上部四分之三" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Three Quarters"
+          }
+        }
+      }
+    },
+    "下部四分之三" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Three Quarters"
+          }
+        }
+      }
+    },
+    "按行平铺窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile Windows in Rows"
+          }
+        }
+      }
+    },
+    "按列平铺窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tile Windows in Columns"
+          }
+        }
+      }
+    },
+    "切换重叠窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cycle Stacked Windows"
+          }
+        }
+      }
+    },
+    "反向切换重叠窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cycle Stacked Windows Backward"
+          }
+        }
+      }
+    },
+    "分屏布局" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Split Layouts"
+          }
+        }
+      }
+    },
+    "细分网格" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Grid Layouts"
+          }
+        }
+      }
+    },
+    "尺寸与位置" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Size and Position"
+          }
+        }
+      }
+    },
+    "多个窗口" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Multiple Windows"
+          }
+        }
+      }
+    },
+    "选择布局…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose Layout…"
+          }
+        }
+      }
+    },
+    "窗口管理设置…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window Management Settings…"
+          }
+        }
+      }
+    },
+    "无法识别的动作" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unknown Action"
+          }
+        }
+      }
+    },
+    "布局快捷键" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Layout Shortcuts"
+          }
+        }
+      }
+    },
+    "搜索动作" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Search Actions"
+          }
+        }
+      }
+    },
+    "新建窗口自动布局" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "New Window Layout"
+          }
+        }
+      }
+    },
+    "双击标题栏" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double-click Title Bar"
+          }
+        }
+      }
+    },
+    "鼠标中键" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Mouse Button"
+          }
+        }
+      }
+    },
+    "鼠标按钮" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mouse Buttons"
+          }
+        }
+      }
+    },
+    "鼠标按钮 %lld" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mouse Button %lld"
+          }
+        }
+      }
+    },
+    "屏幕边缘与角落" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Edges and Corners"
+          }
+        }
+      }
+    },
+    "自动操作与鼠标" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Automation and Mouse"
+          }
+        }
+      }
+    },
+    "拖离布局区域时还原原始大小" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restore Original Size When Dragged Away"
+          }
+        }
+      }
+    },
+    "吸附需要按住" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold to Snap"
+          }
+        }
+      }
+    },
+    "直接拖拽" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Drag Without a Modifier"
+          }
+        }
+      }
+    },
+    "上边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Edge"
+          }
+        }
+      }
+    },
+    "下边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Edge"
+          }
+        }
+      }
+    },
+    "左边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Left Edge"
+          }
+        }
+      }
+    },
+    "右边缘" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right Edge"
+          }
+        }
+      }
+    },
+    "拖拽" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dragging"
+          }
+        }
+      }
+    },
+    "布局" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Layout"
+          }
+        }
+      }
+    },
+    "窗口间距  %lld 点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window Gap  %lld pt"
+          }
+        }
+      }
+    },
+    "屏幕边缘间距  %lld 点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Screen Edge Gap  %lld pt"
+          }
+        }
+      }
+    },
+    "放大缩小步长  %lld 点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Resize Step  %lld pt"
+          }
+        }
+      }
+    },
+    "接近最大化  %lld%%" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Almost Maximize  %lld%%"
+          }
+        }
+      }
+    },
+    "层叠错位  %lld 点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cascade Offset  %lld pt"
+          }
+        }
+      }
+    },
+    "待办预留宽度  %lld 点" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sidebar Width  %lld pt"
+          }
+        }
+      }
+    },
+    "分区按屏幕方向排列" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Arrange Regions by Display Orientation"
+          }
+        }
+      }
+    },
+    "跨屏时按比例保留位置和尺寸" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Relative Position and Size Across Displays"
+          }
+        }
+      }
+    },
+    "放大缩小时保持窗口中心" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep the Window Centered When Resizing"
+          }
+        }
+      }
+    },
+    "缩小最小宽度  %lld%%" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimum Width When Shrinking  %lld%%"
+          }
+        }
+      }
+    },
+    "缩小最小高度  %lld%%" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Minimum Height When Shrinking  %lld%%"
+          }
+        }
+      }
+    },
+    "重复执行同一布局" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repeat the Same Layout"
+          }
+        }
+      }
+    },
+    "%@（当前不可用）" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (Unavailable)"
+          }
+        }
+      }
+    },
+    "正在检查 iCloud，同步继续使用原连接…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Checking iCloud. Sync continues using the current connection…"
+          }
+        }
+      }
+    },
+    "iCloud 切换失败，已保留原连接。%@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not switch to iCloud. The previous connection is still active. %@"
+          }
+        }
+      }
+    },
+    "第一列四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Column 1 (1/4)"
+          }
+        }
+      }
+    },
+    "第一行四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 1 (1/4)"
+          }
+        }
+      }
+    },
+    "第二列四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Column 2 (1/4)"
+          }
+        }
+      }
+    },
+    "第二行四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 2 (1/4)"
+          }
+        }
+      }
+    },
+    "第三列四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Column 3 (1/4)"
+          }
+        }
+      }
+    },
+    "第三行四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 3 (1/4)"
+          }
+        }
+      }
+    },
+    "第四列四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Column 4 (1/4)"
+          }
+        }
+      }
+    },
+    "第四行四分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 4 (1/4)"
+          }
+        }
+      }
+    },
+    "移到显示器 1" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 1"
+          }
+        }
+      }
+    },
+    "移到显示器 2" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 2"
+          }
+        }
+      }
+    },
+    "移到显示器 3" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 3"
+          }
+        }
+      }
+    },
+    "移到显示器 4" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 4"
+          }
+        }
+      }
+    },
+    "移到显示器 5" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 5"
+          }
+        }
+      }
+    },
+    "移到显示器 6" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 6"
+          }
+        }
+      }
+    },
+    "移到显示器 7" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 7"
+          }
+        }
+      }
+    },
+    "移到显示器 8" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 8"
+          }
+        }
+      }
+    },
+    "移到显示器 9" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Display 9"
+          }
+        }
+      }
+    },
+    "第 1 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 1 (1/8)"
+          }
+        }
+      }
+    },
+    "第 1 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 1 (1/8)"
+          }
+        }
+      }
+    },
+    "第 2 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 2 (1/8)"
+          }
+        }
+      }
+    },
+    "第 2 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 2 (1/8)"
+          }
+        }
+      }
+    },
+    "第 3 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 3 (1/8)"
+          }
+        }
+      }
+    },
+    "第 3 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 3 (1/8)"
+          }
+        }
+      }
+    },
+    "第 4 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 4 (1/8)"
+          }
+        }
+      }
+    },
+    "第 4 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 4 (1/8)"
+          }
+        }
+      }
+    },
+    "第 5 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 5 (1/8)"
+          }
+        }
+      }
+    },
+    "第 5 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 5 (1/8)"
+          }
+        }
+      }
+    },
+    "第 6 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 6 (1/8)"
+          }
+        }
+      }
+    },
+    "第 6 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 6 (1/8)"
+          }
+        }
+      }
+    },
+    "第 7 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 7 (1/8)"
+          }
+        }
+      }
+    },
+    "第 7 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 7 (1/8)"
+          }
+        }
+      }
+    },
+    "第 8 条八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 8 (1/8)"
+          }
+        }
+      }
+    },
+    "第 8 行八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 8 (1/8)"
+          }
+        }
+      }
+    },
+    "第 1 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 1 (1/6)"
+          }
+        }
+      }
+    },
+    "第 1 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 1 (1/6)"
+          }
+        }
+      }
+    },
+    "第 2 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 2 (1/6)"
+          }
+        }
+      }
+    },
+    "第 2 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 2 (1/6)"
+          }
+        }
+      }
+    },
+    "第 3 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 3 (1/6)"
+          }
+        }
+      }
+    },
+    "第 3 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 3 (1/6)"
+          }
+        }
+      }
+    },
+    "第 4 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 4 (1/6)"
+          }
+        }
+      }
+    },
+    "第 4 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 4 (1/6)"
+          }
+        }
+      }
+    },
+    "第 5 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 5 (1/6)"
+          }
+        }
+      }
+    },
+    "第 5 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 5 (1/6)"
+          }
+        }
+      }
+    },
+    "第 6 条六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Strip 6 (1/6)"
+          }
+        }
+      }
+    },
+    "第 6 行六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Row 6 (1/6)"
+          }
+        }
+      }
+    },
+    "上排左侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/3)"
+          }
+        }
+      }
+    },
+    "上排左侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/6)"
+          }
+        }
+      }
+    },
+    "上排左侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/8)"
+          }
+        }
+      }
+    },
+    "上排左侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/9)"
+          }
+        }
+      }
+    },
+    "上排左侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/12)"
+          }
+        }
+      }
+    },
+    "上排左侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Left (1/16)"
+          }
+        }
+      }
+    },
+    "上排右侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/3)"
+          }
+        }
+      }
+    },
+    "上排右侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/6)"
+          }
+        }
+      }
+    },
+    "上排右侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/8)"
+          }
+        }
+      }
+    },
+    "上排右侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/9)"
+          }
+        }
+      }
+    },
+    "上排右侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/12)"
+          }
+        }
+      }
+    },
+    "上排右侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Right (1/16)"
+          }
+        }
+      }
+    },
+    "上排中间六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center (1/6)"
+          }
+        }
+      }
+    },
+    "上排中间九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center (1/9)"
+          }
+        }
+      }
+    },
+    "上排中间十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center (1/12)"
+          }
+        }
+      }
+    },
+    "上排中左八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Left (1/8)"
+          }
+        }
+      }
+    },
+    "上排中左十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Left (1/12)"
+          }
+        }
+      }
+    },
+    "上排中左十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Left (1/16)"
+          }
+        }
+      }
+    },
+    "上排中右八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Right (1/8)"
+          }
+        }
+      }
+    },
+    "上排中右十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Right (1/12)"
+          }
+        }
+      }
+    },
+    "上排中右十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Top Center Right (1/16)"
+          }
+        }
+      }
+    },
+    "中排左侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Left (1/6)"
+          }
+        }
+      }
+    },
+    "中排左侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Left (1/9)"
+          }
+        }
+      }
+    },
+    "中排左侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Left (1/12)"
+          }
+        }
+      }
+    },
+    "中排右侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Right (1/6)"
+          }
+        }
+      }
+    },
+    "中排右侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Right (1/9)"
+          }
+        }
+      }
+    },
+    "中排右侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Right (1/12)"
+          }
+        }
+      }
+    },
+    "中排中间九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Center (1/9)"
+          }
+        }
+      }
+    },
+    "中排中左十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Center Left (1/12)"
+          }
+        }
+      }
+    },
+    "中排中右十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Middle Center Right (1/12)"
+          }
+        }
+      }
+    },
+    "下排左侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/3)"
+          }
+        }
+      }
+    },
+    "下排左侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/6)"
+          }
+        }
+      }
+    },
+    "下排左侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/8)"
+          }
+        }
+      }
+    },
+    "下排左侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/9)"
+          }
+        }
+      }
+    },
+    "下排左侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/12)"
+          }
+        }
+      }
+    },
+    "下排左侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Left (1/16)"
+          }
+        }
+      }
+    },
+    "下排右侧三分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/3)"
+          }
+        }
+      }
+    },
+    "下排右侧六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/6)"
+          }
+        }
+      }
+    },
+    "下排右侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/8)"
+          }
+        }
+      }
+    },
+    "下排右侧九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/9)"
+          }
+        }
+      }
+    },
+    "下排右侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/12)"
+          }
+        }
+      }
+    },
+    "下排右侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Right (1/16)"
+          }
+        }
+      }
+    },
+    "下排中间六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center (1/6)"
+          }
+        }
+      }
+    },
+    "下排中间九分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center (1/9)"
+          }
+        }
+      }
+    },
+    "下排中间十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center (1/12)"
+          }
+        }
+      }
+    },
+    "下排中左八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Left (1/8)"
+          }
+        }
+      }
+    },
+    "下排中左十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Left (1/12)"
+          }
+        }
+      }
+    },
+    "下排中左十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Left (1/16)"
+          }
+        }
+      }
+    },
+    "下排中右八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Right (1/8)"
+          }
+        }
+      }
+    },
+    "下排中右十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Right (1/12)"
+          }
+        }
+      }
+    },
+    "下排中右十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bottom Center Right (1/16)"
+          }
+        }
+      }
+    },
+    "第二排左侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Left (1/8)"
+          }
+        }
+      }
+    },
+    "第二排左侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Left (1/12)"
+          }
+        }
+      }
+    },
+    "第二排左侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Left (1/16)"
+          }
+        }
+      }
+    },
+    "第二排右侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Right (1/8)"
+          }
+        }
+      }
+    },
+    "第二排右侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Right (1/12)"
+          }
+        }
+      }
+    },
+    "第二排右侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Right (1/16)"
+          }
+        }
+      }
+    },
+    "第二排中间十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Center (1/12)"
+          }
+        }
+      }
+    },
+    "第二排中左十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Center Left (1/16)"
+          }
+        }
+      }
+    },
+    "第二排中右十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Second Row Center Right (1/16)"
+          }
+        }
+      }
+    },
+    "第三排左侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Left (1/8)"
+          }
+        }
+      }
+    },
+    "第三排左侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Left (1/12)"
+          }
+        }
+      }
+    },
+    "第三排左侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Left (1/16)"
+          }
+        }
+      }
+    },
+    "第三排右侧八分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Right (1/8)"
+          }
+        }
+      }
+    },
+    "第三排右侧十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Right (1/12)"
+          }
+        }
+      }
+    },
+    "第三排右侧十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Right (1/16)"
+          }
+        }
+      }
+    },
+    "第三排中间十二分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Center (1/12)"
+          }
+        }
+      }
+    },
+    "第三排中左十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Center Left (1/16)"
+          }
+        }
+      }
+    },
+    "第三排中右十六分之一" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Third Row Center Right (1/16)"
+          }
+        }
+      }
+    },
+    "翻译模式" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Translation Mode"
+          }
+        }
+      }
+    },
+    "复制上次区域" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Last Region"
+          }
+        }
+      }
+    },
+    "存储上次区域" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Last Region"
+          }
+        }
+      }
+    },
+    "复制前台窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Frontmost Window"
+          }
+        }
+      }
+    },
+    "存储前台窗口" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Frontmost Window"
+          }
+        }
+      }
+    },
+    "复制当前屏幕" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Copy Current Screen"
+          }
+        }
+      }
+    },
+    "存储当前屏幕" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Current Screen"
+          }
+        }
+      }
+    },
+    "开启后将替换当前同步方式" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turning this on replaces the current sync method"
+          }
+        }
+      }
+    },
+    "切换到 iCloud 同步？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to iCloud Sync?"
+          }
+        }
+      }
+    },
+    "切换到 iCloud" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to iCloud"
+          }
+        }
+      }
+    },
+    "正在切换到 iCloud" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switching to iCloud"
+          }
+        }
+      }
+    },
+    "将停止 WebDAV 同步并移除本机保存的服务器密码和镜像。服务器和这台 Mac 上的数据会保留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "WebDAV sync will stop, and the saved server password and local mirror will be removed. Data on the server and this Mac will be kept."
+          }
+        }
+      }
+    },
+    "将停止使用当前同步文件夹，改用 iCloud 云盘中的固定目录。原文件夹和这台 Mac 上的数据会保留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sync will move from the current folder to a dedicated folder in iCloud Drive. Data in the original folder and on this Mac will be kept."
+          }
+        }
+      }
+    },
+    "iCloud 同步记录缺失或已变更。请等待云盘下载完成，或从云盘历史版本恢复同步记录。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The iCloud sync record is missing or has changed. Wait for iCloud Drive to finish downloading, or restore an earlier version of the sync record."
+          }
+        }
+      }
+    },
+    "暂停 / 继续采集" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pause or resume capture"
+          }
+        }
+      }
+    },
+    "暂停时打开或关闭实际像素预览" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toggle Actual Pixels preview while paused"
+          }
+        }
+      }
+    },
+    "暂停时浏览长图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Browse the long screenshot while paused"
+          }
+        }
+      }
+    },
+    "暂停时逐行微调选中的裁剪端点" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Adjust the selected trim edge by one pixel while paused"
+          }
+        }
+      }
+    },
+    "缩放锚点" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zoom Anchor"
+          }
+        }
+      }
+    },
+    "跟随指针" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Follow Pointer"
+          }
+        }
+      }
+    },
+    "固定最近边" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Keep Nearest Edge Fixed"
+          }
+        }
+      }
+    },
+    "整窗滚动缩放时使用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applies when scrolling to resize the pin window."
+          }
+        }
+      }
+    },
+    "，滚动缩放固定最近边" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : ", nearest edge fixed when scrolling to zoom"
+          }
+        }
+      }
+    },
+    "临时全亮，设定透明度 %lld%%" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full opacity preview, opacity set to %lld%%"
+          }
+        }
+      }
+    },
+    "按住空格" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hold Space"
+          }
+        }
+      }
+    },
+    "点击钉图后临时全亮，松开恢复设定透明度" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click a pin, then hold Space to preview it at full opacity. Release to restore its opacity."
+          }
+        }
+      }
+    },
+    "右键「缩放锚点」可为整窗滚动缩放选择「固定最近边」" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Right-click a pin and choose Zoom Anchor › Keep Nearest Edge Fixed for scroll zoom."
+          }
+        }
+      }
+    },
     "窗口,布局,分屏,吸附,window layout,tiling" : {
       "localizations" : {
         "en" : {
@@ -27,6 +2943,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Presentation, Canvas, Whiteboard, Mouse Focus, Pointer Spotlight"
+          }
+        }
+      }
+    },
+    "窗口与演示" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Windows and Presentation"
+          }
+        }
+      }
+    },
+    "窗口工具" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window Tools"
           }
         }
       }
@@ -14298,6 +17234,16 @@
         }
       }
     },
+    "保存失败" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save Failed"
+          }
+        }
+      }
+    },
     "保存失败，截图已复制到剪贴板" : {
       "localizations" : {
         "en" : {
@@ -28242,6 +31188,16 @@
         }
       }
     },
+    "当前状态" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Current Status"
+          }
+        }
+      }
+    },
     "当前版本" : {
       "localizations" : {
         "en" : {
@@ -41322,6 +44278,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Couldn’t end “%@”"
+          }
+        }
+      }
+    },
+    "重新连接录制文件所在的卷后再继续" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reconnect the volume containing the recording before resuming."
           }
         }
       }

@@ -111,8 +111,8 @@ struct NoteSyncerTests {
     Issue.record("iCloud 测试未在两秒内完成")
   }
 
-  /// 每台只开启一个开关，自动加入同一应用空间并同步便签。
-  @Test func iCloudSwitchAutomaticallyJoinsSharedContainer() async throws {
+  /// 空库直接开启。另一台首次入库前确认，取消不会连接或导入数据。
+  @Test func iCloudFirstJoinWaitsForConfirmation() async throws {
     try makeShared()
     defer { cleanUp() }
     let a = try Mac(host: "a", root: root)
@@ -129,6 +129,18 @@ struct NoteSyncerTests {
     a.syncer.enableICloud()
     try await waitForCloud(a.syncer)
     b.syncer.enableICloud()
+    for _ in 0..<200 where b.syncer.pendingICloudJoin == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(b.syncer.pendingICloudJoin?.devices == 1)
+    #expect(b.syncer.folder == nil && b.store.note(note.id) == nil)
+    b.syncer.dismissICloudJoin()
+    #expect(!b.syncer.iCloudEnabled && b.syncer.folder == nil)
+    b.syncer.enableICloud()
+    for _ in 0..<200 where b.syncer.pendingICloudJoin == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    b.syncer.confirmICloudJoin(try #require(b.syncer.pendingICloudJoin))
     try await waitForCloud(b.syncer)
     #expect(a.syncer.iCloudEnabled && b.syncer.iCloudEnabled)
     #expect(a.syncer.library == b.syncer.library && b.store.note(note.id)?.body == "自动同步")
@@ -136,6 +148,98 @@ struct NoteSyncerTests {
     b.syncer.disable()
     #expect(!b.syncer.iCloudEnabled && b.syncer.folder == nil)
     #expect(b.store.note(note.id)?.body == "自动同步")
+  }
+
+  /// 设备记录晚于正文、墓碑和设置到达时，对端等待记录后才采用这三部分。
+  @Test(arguments: ["absent", "placeholder", "invalid", "previous"])
+  func iCloudWaitsForDeviceRecordBeforeApplyingData(_ arrival: String) async throws {
+    try makeShared()
+    defer { cleanUp() }
+    let reader = try Mac(host: "reader", root: root)
+    let writer = try Mac(host: "writer", root: root)
+    defer { reader.syncer.stop(); writer.syncer.stop() }
+    let cloud = shared
+    reader.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    let original = reader.store.create(body: "先保持本机这条", now: .now)
+    reader.syncer.enableICloud()
+    try await waitForCloud(reader.syncer)
+    #expect(await writer.syncer.enable(folder: cloud) == nil)
+    await writer.syncer.round()
+    try #require(writer.store.note(original.id) != nil)
+    let device = cloud.appending(path: NoteSyncFolder.devicesName).appending(
+      path: writer.store.deviceID)
+    let info = device.appending(path: NoteSyncFolder.deviceInfoName)
+    let previous = try Data(contentsOf: info)
+    writer.store.delete(original.id)
+    writer.store.erase(original.id)
+    let incoming = writer.store.create(body: "等设备记录到齐再采用", now: .now)
+    writer.defaults.set(23.0, forKey: Prefs.notesFontSize)
+    await writer.syncer.round()
+
+    if arrival == "previous" {
+      let current = try JSONDecoder().decode(
+        NoteSyncFolder.DeviceInfo.self, from: Data(contentsOf: info))
+      let stage = UUID()
+      let written = try await NoteSyncDisk.stageICloudDevice(
+        .init(), folder: cloud, id: stage, device: writer.store.deviceID, name: "writer",
+        epoch: (current.epoch ?? 0) + 1, images: nil, kinds: [:], secretAccess: nil)
+      #expect(written.problem == nil)
+      try await NoteSyncDisk.publishICloudDevice(
+        folder: cloud, library: try #require(writer.syncer.library), device: writer.store.deviceID,
+        id: stage)
+    }
+    let committed = try Data(contentsOf: info)
+    try FileManager.default.removeItem(at: info)
+    let placeholder = device.appending(path: ".device.json.icloud")
+    if arrival == "placeholder" { try Data([0]).write(to: placeholder) }
+    if arrival == "invalid" { try Data([0]).write(to: info) }
+    if arrival == "previous" { try previous.write(to: info, options: .atomic) }
+
+    await reader.syncer.round()
+    #expect(reader.syncer.status == .stopped(.downloading))
+    #expect(reader.store.note(original.id)?.deletedAt == nil && reader.store.note(original.id) != nil)
+    #expect(reader.store.note(incoming.id) == nil)
+    #expect(reader.stored(Prefs.notesFontSize) == nil)
+
+    if arrival == "placeholder" { try FileManager.default.removeItem(at: placeholder) }
+    if arrival == "absent" {
+      var oldDevice = try #require(JSONSerialization.jsonObject(with: committed) as? [String: Any])
+      oldDevice.removeValue(forKey: "epoch")
+      try JSONSerialization.data(withJSONObject: oldDevice).write(to: info, options: .atomic)
+    } else {
+      try committed.write(to: info, options: .atomic)
+    }
+    await reader.syncer.round()
+    #expect(reader.syncer.status == .idle)
+    #expect(reader.store.note(original.id)?.deletedAt != nil || reader.store.note(original.id) == nil)
+    #expect(reader.store.note(incoming.id)?.body == incoming.body)
+    #expect(reader.stored(Prefs.notesFontSize) as? Double == 23)
+  }
+
+  /// 系统账户暂不可用时保留开启意愿，恢复后下一轮自动接入。
+  @Test func iCloudRechecksPeersFromTheFirstMergeSnapshot() async throws {
+    try makeShared()
+    defer { cleanUp() }
+    let a = try Mac(host: "a", root: root)
+    let b = try Mac(host: "b", root: root)
+    defer { a.syncer.stop(); b.syncer.stop() }
+    let cloud = shared
+    a.syncer.iCloudLocation = { .init(folder: cloud, account: "account-a") }
+    a.syncer.enableICloud()
+    try await waitForCloud(a.syncer)
+    let library = try #require(a.syncer.library)
+    // 模拟空库检查已通过、首轮尚未读快照。另一台抢先公布一条便签。
+    a.defaults.set(library, forKey: Prefs.syncICloudUnconfirmedLibrary)
+    let note = b.store.create(body: "等待同意后再合并", now: .now)
+    #expect(await b.syncer.enable(folder: cloud) == nil)
+    await b.syncer.round()
+    await a.syncer.round()
+    let joining = try #require(a.syncer.pendingICloudJoin)
+    #expect(joining.devices == 1 && a.store.note(note.id) == nil)
+    a.syncer.confirmICloudJoin(joining)
+    try await waitForCloud(a.syncer)
+    #expect(a.store.note(note.id)?.body == "等待同意后再合并")
+    #expect(a.defaults.object(forKey: Prefs.syncICloudUnconfirmedLibrary) == nil)
   }
 
   /// 系统账户暂不可用时保留开启意愿，恢复后下一轮自动接入。
@@ -980,6 +1084,7 @@ struct NoteSyncerTests {
     let combo = try JSONDecoder().decode(
       HotKey.self, from: Data(#"{"keyCode":0,"modifiers":2048}"#.utf8))
     a.defaults.set(17, forKey: Prefs.notesFontSize)
+    a.defaults.set(AppleTranslation.Mode.online.rawValue, forKey: Prefs.translateAppleMode)
     a.defaults.set(false, forKey: Feature.launcher.prefsKey)
     a.defaults.set(HotKeyAction.stored(combo), forKey: HotKeyAction.noteAll.prefsKey)
     a.defaults.set(HotKeyAction.stored(nil), forKey: HotKeyAction.clipboard.prefsKey)
@@ -992,6 +1097,8 @@ struct NoteSyncerTests {
     #expect(await b.syncer.enable(folder: shared) == nil)
     await settle([b, a])
     #expect(b.defaults.integer(forKey: Prefs.notesFontSize) == 17)
+    #expect(b.stored(Prefs.translateAppleMode) as? String == AppleTranslation.Mode.online.rawValue)
+    #expect(AppleTranslation.mode(in: b.defaults) == .online)
     #expect(b.stored(Prefs.notesMarkdown) == nil)
     #expect(b.stored(Feature.launcher.prefsKey) as? Bool == false)
     let received = try b.defaults.data(forKey: HotKeyAction.noteAll.prefsKey).map {
@@ -1002,8 +1109,11 @@ struct NoteSyncerTests {
     #expect(b.stored(Prefs.launchpadColumns) == nil, "启动台跟着这台 Mac")
     // B 把字号改回默认（删掉这一项）→ A 也回到默认
     b.defaults.removeObject(forKey: Prefs.notesFontSize)
+    b.defaults.removeObject(forKey: Prefs.translateAppleMode)
     await settle([b, a])
     #expect(a.stored(Prefs.notesFontSize) == nil)
+    #expect(a.stored(Prefs.translateAppleMode) == nil)
+    #expect(AppleTranslation.mode(in: a.defaults) == .automatic)
   }
 
   /// 一项一项后改的赢，按真正改的时刻：A 先改（记下了改的时刻，之后才合到）、B 后改 → 两边都是 B 的；
@@ -1028,6 +1138,64 @@ struct NoteSyncerTests {
       #expect(mac.defaults.integer(forKey: Prefs.notesFontSize) == 13)
       #expect(mac.stored(Prefs.notesMarkdown) as? Bool == false)
     }
+  }
+
+  /// 模拟旧版本设备文件，校验旧键落到新偏好、新值回写旧编号以及旧设备删除。
+  @Test func screenshotCursorSyncsAcrossPreferenceNames() async throws {
+    try makeShared()
+    defer { cleanUp() }
+    let old = try Mac(host: "old", root: root)
+    let new = try Mac(host: "new", root: root)
+    #expect(await new.syncer.enable(folder: shared) == nil)
+    let legacy = "pref:" + Prefs.screenshotShowsCursorLegacy
+    let canonical = "pref:" + Prefs.screenshotCursor
+    let devices = shared.appending(path: NoteSyncFolder.devicesName)
+    let oldFolder = devices.appending(path: old.store.deviceID)
+    try FileManager.default.createDirectory(at: oldFolder, withIntermediateDirectories: true)
+    let oldFile = oldFolder.appending(path: SyncRecords.Kind.settings.fileName)
+    let newFile = devices.appending(path: new.store.deviceID)
+      .appending(path: SyncRecords.Kind.settings.fileName)
+    func writeOld(_ file: SyncRecords.File) throws {
+      try SyncRecords.data(of: file, kind: .settings).write(to: oldFile, options: .atomic)
+    }
+    func readNew() throws -> SyncRecords.File {
+      guard case .read(let file) = SyncRecords.file(from: try Data(contentsOf: newFile), kind: .settings)
+      else { throw CocoaError(.fileReadCorruptFile) }
+      return file
+    }
+    let enabled = String(decoding: try JSONEncoder().encode(SettingsArchive.Value.bool(true)), as: UTF8.self)
+    try writeOld(.init(records: [
+      legacy: .init(value: enabled, clock: [old.store.deviceID: 1], modified: 1)
+    ]))
+    await new.syncer.round()
+    #expect(new.stored(Prefs.screenshotCursor) as? Bool == true)
+    #expect(try readNew().records[legacy] == readNew().records[canonical])
+
+    new.defaults.set(false, forKey: Prefs.screenshotCursor)
+    new.settings.recordChanges()
+    await new.syncer.round()
+    let updated = try readNew()
+    let record = try #require(updated.records[legacy])
+    #expect(record == updated.records[canonical])
+    #expect(SyncRecords.decodeExact(SettingsArchive.Value.self, from: record.value) == .bool(false))
+
+    // 旧设备更改旧键，尽管它仍透传着上一版的新键，新设备也应采用更新的值。
+    var later = record
+    later.value = enabled
+    later.modified += 1
+    later.clock[old.store.deviceID, default: 0] += 1
+    try writeOld(.init(records: [legacy: later, canonical: record]))
+    await new.syncer.round()
+    #expect(new.stored(Prefs.screenshotCursor) as? Bool == true)
+
+    // 旧版把开关改回默认，新版清除当前值，并把删除同时写给两种编号。
+    let current = try #require(try readNew().records[legacy])
+    try writeOld(.init(records: [canonical: record], erased: [legacy: current.clock]))
+    await new.syncer.round()
+    #expect(new.stored(Prefs.screenshotCursor) == nil)
+    let deleted = try readNew()
+    #expect(deleted.records[canonical] == nil && deleted.records[legacy] == nil)
+    #expect(deleted.erased[canonical] == current.clock && deleted.erased[legacy] == current.clock)
   }
 
   /// 状态屏的状态一个一条：第一次合两台各自写的都留下；之后两台同时各加一个，两个都留下

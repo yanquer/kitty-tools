@@ -15,6 +15,7 @@ import OSLog
 final class ScrollCanvas: NSView, NSTextViewDelegate {
   private(set) var image: CGImage
   private let sourceImage: CGImage
+  private(set) var baseTransform = CGAffineTransform.identity
   var replacesOriginal: Bool { image !== sourceImage || isCropped }
   private(set) var isTransforming = false
   private var transformTask: Task<Void, Never>?
@@ -402,6 +403,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
           CGSize(width: CGFloat(result.width) / scale, height: CGFloat(result.height) / scale))
         overlay.frame = bounds
         let mapping = ImageTransform.mapping(action, size: size)
+        baseTransform = baseTransform.concatenating(mapping)
         crop = crop?.applying(mapping)
         cropBefore = cropBefore?.applying(mapping)
         isTransforming = false

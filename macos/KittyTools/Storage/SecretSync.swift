@@ -56,12 +56,18 @@ import Observation
   var syncBusy: Bool { access == nil }
 
   /// 同步开启后自动准备密钥；已有云盘配置时等待对应钥匙串条目，禁止另造密钥覆盖。
-  func prepare(folder: URL, library: String) async {
+  func prepare(folder: URL, library: String, createsConfiguration: Bool = true) async {
     let operation = generation
     do {
       var configuration = try await NoteSyncDisk.secretConfiguration(in: folder, library: library)
       guard operation == generation else { return }
       if configuration == nil {
+        // 试切换只读现有密钥配置。新的钥匙串条目和共享配置在提交后下一轮创建。
+        guard createsConfiguration else {
+          access = nil
+          status = .preparing
+          return
+        }
         configuration = try await createConfiguration(folder: folder, library: library)
       }
       guard operation == generation, let configuration else { return }

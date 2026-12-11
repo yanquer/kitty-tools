@@ -30,8 +30,10 @@ struct HomeTests {
       sections.last?.tiles.map(\.target) == [
         .action(.noteCapture), .action(.noteNew), .action(.noteAll), .action(.noteDeck),
         .action(.reminderNew),
-        .action(.statusScreen), .action(.launchpad), .action(.keepAwake), .action(.appShortcuts),
-        .action(.island),
+        .action(.statusScreen), .action(.launchpad), .action(.windowSwitch),
+        .action(.windowSwitchPrevious), .action(.appWindowSwitch), .action(.appWindowSwitchPrevious),
+        .action(.windowLayoutPicker), .action(.keepAwake), .action(.appShortcuts),
+        .action(.island), .action(.presentation),
       ])
     #expect(tiles.first { $0.target == .action(.screenshot) }?.key == "⌥A")
     #expect(tiles.first { $0.target == .action(.clipboard) }?.key == nil)
@@ -92,10 +94,11 @@ struct HomeTests {
     state.features = all.subtracting([.screenshot])
     #expect(Home.sections(state: state, keys: [:]).contains { $0.title == "录制" })
 
-    // 新装默认（五个功能，产品体检 A5 并进录制）：三节，没有「插件」；再添加一个提醒：最后多一节「插件」，里面一格
+    // 新装默认含快捷截图和图片处理；添加提醒后才出现插件一节。
     state.features = Feature.core
     #expect(
-      Home.sections(state: state, keys: [:]).map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制"])
+      Home.sections(state: state, keys: [:]).map(\.title)
+        == ["剪贴板与启动器", "翻译", "截图与录制", "快捷截图", "图片处理"])
     #expect(Home.offCount(enabled: Feature.core, available: all) == 0)
     state.features = Feature.core.union([.reminders])
     let one = Home.sections(state: state, keys: [:])
@@ -130,15 +133,14 @@ struct HomeTests {
     var state = LauncherItem.ActionState()
     state.features = all
     let sections = Home.sections(state: state, keys: [:])
-    // 3 / 4 / 8 / 9（2026-12-05 剪贴板那一节加了片段；截图与录制 8 格折成 5 + 3，第五轮体检 N2 加了延时截图；插件 9 格折成
-    // 5 + 4：便签三格、新建提醒、状态屏、启动台、保持唤醒、显示 App 快捷键、刘海岛）
-    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 5])
-    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<25))
+    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 1, 3, 5, 5, 5, 1])
+    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<40))
     // 没传快捷键：每一行都不留快捷键那行小字（产品体检 V4）
-    let rows: CGFloat = 6
+    let rows: CGFloat = 11
+    let titles: CGFloat = 6
     let expected =
-      Home.top + Home.bottom + 4 * Home.titleHeight + rows * (Home.tile.height - Home.keyLine)
-      + (rows - 4) * Home.gap + Home.barHeight
+      Home.top + Home.bottom + titles * Home.titleHeight
+      + rows * (Home.tileHeight(sections) - Home.keyLine) + (rows - titles) * Home.gap + Home.barHeight
     #expect(Home.height(sections, offCount: 0) == expected)
     #expect(Home.height(sections, offCount: 2) == expected + Home.noteHeight)
     // 安全输入挡着快捷键那一行（issue #27）：和关着的功能那一行各占一行
@@ -147,11 +149,8 @@ struct HomeTests {
     #expect(Home.width == 2 * Home.inset + 5 * Home.tile.width + 4 * Home.gap)
   }
 
-  /// 名字一行放不下（英文）：整块面板的格子都高一行、面板跟着高；中文都是一行，高度不变（多语言第 1 批）
+  /// 名字一行放不下时，整块面板的格子都高一行，面板跟着高。
   @Test func longNamesWrapToTwoLines() {
-    var state = LauncherItem.ActionState()
-    state.features = all
-    #expect(Home.tileHeight(Home.sections(state: state, keys: [:])) == Home.tile.height)
     let long = Home.Tile(
       target: .action(.translateReplace), title: "Translate and Replace Selection",
       symbol: "kitty.translate.replace", color: HotKeyAction.translateReplace.color, key: nil)
@@ -159,6 +158,7 @@ struct HomeTests {
       target: .action(.launcher), title: "Launcher", symbol: "kitty.launcher",
       color: HotKeyAction.launcher.color, key: nil)
     #expect(Home.fitsOneLine(short) && !Home.fitsOneLine(long))
+    #expect(Home.tileHeight([Home.Section(title: nil, tiles: [short])]) == Home.tile.height)
     let wide = [Home.Section(title: nil, tiles: [short, long])]
     #expect(Home.tileHeight(wide) == Home.tile.height + Home.secondLine)
     #expect(
@@ -362,7 +362,7 @@ struct HomeTests {
   /// 设置里列的格子：关着的功能、没添加的插件也列（设置里灰着），不列 unlisted；插件收在最后一节
   @Test func catalogListsEverythingAvailable() {
     let groups = Home.catalog(available: all)
-    #expect(groups.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "插件"])
+    #expect(groups.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "快捷截图", "图片处理", "插件"])
     #expect(groups.last?.isPlugins == true)
     let tiles = groups.flatMap(\.tiles)
     #expect(
@@ -407,8 +407,8 @@ struct HomeTests {
       target: .command("builtin:port"), title: "查看端口占用", symbol: "network",
       color: Style.Family.command, key: nil)
     let sections = Home.sections(state: allOn, keys: [:], commands: [port])
-    #expect(sections.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "命令", "插件"])
-    #expect(ids(sections[3]) == ["builtin:port"])
+    #expect(sections.map(\.title) == ["剪贴板与启动器", "翻译", "截图与录制", "快捷截图", "图片处理", "命令", "插件"])
+    #expect(ids(sections[5]) == ["builtin:port"])
     var state = allOn
     state.features = Feature.core
     #expect(Home.sections(state: state, keys: [:], commands: [port]).last?.title == "命令")
@@ -418,7 +418,7 @@ struct HomeTests {
     #expect(flat[0].tiles.first?.id == "builtin:port")
     #expect(
       Home.catalog(available: all, commands: [port]).map(\.isCommands) == [
-        false, false, false, true, false,
+        false, false, false, false, false, true, false,
       ])
   }
 

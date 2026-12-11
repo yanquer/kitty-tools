@@ -12,16 +12,16 @@
 import Foundation
 import NaturalLanguage
 
-nonisolated struct Transcript: Equatable, Sendable {
+nonisolated struct Transcript: Codable, Equatable, Sendable {
   /// 一个字（中文）或一个词（英文）和它的起止时间（秒，从文件开头算）
-  struct Word: Equatable, Sendable {
+  struct Word: Codable, Equatable, Sendable {
     var start: Double
     var end: Double
     var text: String
   }
 
   /// 一段：识别器给的一段，或者太长时按句号拆开的一截
-  struct Segment: Equatable, Sendable {
+  struct Segment: Codable, Equatable, Sendable {
     var start: Double
     var end: Double
     var text: String
@@ -33,6 +33,8 @@ nonisolated struct Transcript: Equatable, Sendable {
     /// 大模型纠错前的字（改过才有；第 4 批的「纠错」、第 5 批的边录边改）：.md 里那段后面一行看不见的注释，
     /// 重新打开时照样标出改过的字、能撤回
     var original: String?
+    /// 实时纠错前的逐字时间，供分文件切分。单文件文字稿继续使用纠错后的文本。
+    var originalWords: [Word] = []
     /// 译文（第 6 批「翻译」，X1）：窗口里每段下面对照，.md 里那段后面一行「> 译文」，能导出双语字幕
     var translation: String?
   }

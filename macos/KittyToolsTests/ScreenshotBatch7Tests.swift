@@ -189,20 +189,31 @@ struct ScreenshotBatch7Tests {
     scrubber.mouseUp(with: try mouse(.leftMouseUp, y: oppositeEdge))
     #expect(!hud.isScrubbing && requests.count == 2)
     #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 100 : 0))
-    let arrow = try #require(
-      NSEvent.keyEvent(
-        with: .keyDown, location: .zero, modifierFlags: [],
-        timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "",
-        charactersIgnoringModifiers: "", isARepeat: false,
-        keyCode: UInt16(growingUp ? kVK_UpArrow : kVK_DownArrow)))
-    hud.keyDown(with: arrow)
+    let arrow = UInt32(growingUp ? kVK_UpArrow : kVK_DownArrow)
+    func sessionKeys() -> [(hotKey: HotKey, characters: String, item: ScrollCaptureHUD.Item)] {
+      ScrollCaptureHUD.sessionKeys(
+        a: kVK_ANSI_A, c: kVK_ANSI_C, s: kVK_ANSI_S, paused: hud.sampling == .paused)
+    }
+    #expect(!sessionKeys().contains { $0.hotKey.keyCode == arrow })
+    hud.onAction = { item in
+      switch item {
+      case .toggleSampling: hud.sampling = .paused
+      case .browsePreview(let direction): hud.movePreview(by: direction)
+      default: break
+      }
+      actions.append(item)
+    }
+    hud.press(try #require(sessionKeys().first { $0.hotKey.keyCode == UInt32(kVK_ANSI_P) }).item)
+    let browse = try #require(sessionKeys().first { $0.hotKey.keyCode == arrow }).item
+    hud.press(browse)
     #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 90 : 10))
     #expect(
       growingUp
         ? scrubber.accessibilityPerformDecrement() : scrubber.accessibilityPerformIncrement())
     #expect(scrubber.accessibilityValue() as? Int == (growingUp ? 80 : 20))
     scrubber.mouseDown(with: try mouse(.leftMouseDown, y: scrubber.bounds.midY, clicks: 2))
-    #expect(hud.browseFrom == nil && !hud.isScrubbing && actions.isEmpty && !window.isKeyWindow)
+    #expect(hud.browseFrom == nil && !hud.isScrubbing && !window.isKeyWindow)
+    #expect(actions == [.toggleSampling, .browsePreview(growingUp ? -1 : 1)])
   }
 
   /// 从原生布局查找目标控件，无需打开可成为前台的窗口。
@@ -340,6 +351,7 @@ struct ScreenshotBatch7Tests {
     hud.onAction = { [weak hud] action in
       switch action {
       case .trim(let edge, let row): trim.move(edge, to: row, in: stitcher.rows)
+      case .nudgeTrim(let delta): hud?.nudgeTrim(by: delta)
       case .restoreFullImage: trim = ScrollTrim()
       default: return
       }
@@ -362,12 +374,10 @@ struct ScreenshotBatch7Tests {
     top.mouseUp(with: try mouse(.leftMouseUp, dy: -25))
     // 400 像素宽的图片显示为 196 点，实际高度为 98 点。
     #expect(trim.kept(in: stitcher.rows) == 51..<200)
-    hud.keyDown(
-      with: try #require(
-        NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-          context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false,
-          keyCode: UInt16(kVK_RightArrow))))
+    let keys = ScrollCaptureHUD.sessionKeys(
+      a: kVK_ANSI_A, c: kVK_ANSI_C, s: kVK_ANSI_S, paused: true)
+    let right = try #require(keys.first { $0.hotKey.keyCode == UInt32(kVK_RightArrow) })
+    hud.press(right.item)
     #expect(trim.kept(in: stitcher.rows) == 52..<200)
     #expect(bottom.accessibilityPerformDecrement())
     #expect(trim.kept(in: stitcher.rows) == 52..<199)
@@ -399,16 +409,11 @@ struct ScreenshotBatch7Tests {
     pixels.performClick(nil)
     hud.showsPixelPreview = true
     #expect(pixels.accessibilityLabel() == "关闭实际像素（I）")
-    for (code, key, repeating) in [
-      (kVK_Space, " ", false), (kVK_ANSI_I, "i", true), (kVK_ANSI_I, "i", false),
-      (kVK_ANSI_P, "p", true), (kVK_ANSI_P, "p", false),
-    ] {
-      let event = try #require(
-        NSEvent.keyEvent(
-          with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0,
-          context: nil, characters: key, charactersIgnoringModifiers: key,
-          isARepeat: repeating, keyCode: UInt16(code)))
-      hud.keyDown(with: event)
+    let pausedKeys = ScrollCaptureHUD.sessionKeys(
+      a: kVK_ANSI_A, c: kVK_ANSI_C, s: kVK_ANSI_S, paused: true)
+    for (code, count) in [(kVK_Space, 1), (kVK_ANSI_I, 2), (kVK_ANSI_P, 2)] {
+      let action = try #require(pausedKeys.first { $0.hotKey.keyCode == UInt32(code) })
+      for _ in 0..<count { hud.press(action.item) }
     }
     #expect(
       actions == [.toggleSampling, .togglePixelPreview, .togglePixelPreview, .toggleSampling])
@@ -466,11 +471,26 @@ struct ScreenshotBatch7Tests {
     let want: [(Int, UInt32, ScrollCaptureHUD.Item)] = [
       (kVK_Escape, 0, .escape), (kVK_Return, 0, .output(.copy)),
       (kVK_ANSI_KeypadEnter, 0, .output(.copy)), (kVK_Space, 0, .toggleAuto),
-      (kVK_ANSI_Q, 0, .output(.annotate)), (kVK_ANSI_C, command, .output(.copy)),
+      (kVK_ANSI_Q, 0, .output(.annotate)), (kVK_ANSI_P, 0, .toggleSampling),
+      (kVK_ANSI_C, command, .output(.copy)),
       (kVK_ANSI_S, command, .output(.save)),
       (kVK_ANSI_S, command | UInt32(shiftKey), .output(.saveAs)),
     ]
     #expect(table == want.map { "\($0.0)/\($0.1)/\($0.2)" })
+    let session = keys.map {
+      HotKeyCenter.SessionKey(hotKey: $0.hotKey, characters: $0.characters, handler: {})
+    }
+    #expect(HotKeyCenter.sessionEscapeIndex(session) == 0)
+    #expect(HotKeyCenter.sessionEscapeIndex(Array(session.dropFirst())) == nil)
+    let paused = ScrollCaptureHUD.sessionKeys(
+      a: kVK_ANSI_Q, c: kVK_ANSI_C, s: kVK_ANSI_S, paused: true)
+    #expect(paused.suffix(6).map(\.item) == [
+      .togglePixelPreview, .togglePixelPreview, .browsePreview(-1), .browsePreview(1),
+      .nudgeTrim(-1), .nudgeTrim(1),
+    ])
+    #expect(paused.suffix(6).map { Int($0.hotKey.keyCode) } == [
+      kVK_ANSI_I, kVK_ANSI_V, kVK_UpArrow, kVK_DownArrow, kVK_LeftArrow, kVK_RightArrow,
+    ])
     let hud = ScrollCaptureHUD()
     var actions: [ScrollCaptureHUD.Item] = []
     hud.onAction = { actions.append($0) }
@@ -501,12 +521,11 @@ struct ScreenshotBatch7Tests {
     let folder = FileManager.default.displayName(atPath: ScreenshotOutput.saveDirectory.path)
     // 翻译这个功能关着（跟本机的功能开关）时没有「翻译」这一项
     let translates = Feature.translate.isOn
-    #expect(
-      menu.items.map(\.title)
-        == ["拷贝", "识字并拷贝"] + (translates ? ["翻译"] : []) + [
-          "存储到「\(folder)」", "另存为…", "共享…", "", "透明度", "放大", "缩小", "原始大小", "",
-          "关闭",
-        ])
+    let outputTitles = ["拷贝", "拷贝图像", "识字并拷贝", "查看识字结果"]
+      + (translates ? ["翻译"] : []) + ["存储到「\(folder)」", "另存为…"]
+    let titles = Set(menu.items.map(\.title))
+    #expect(titles.contains("翻译") == translates)
+    #expect(titles.isSuperset(of: ["共享…", "透明度", "继续标注", "原位选字", "锁定钉图", "关闭"]))
     func key(_ title: String) -> String? {
       menu.items.first { $0.title == title }.map {
         "\($0.keyEquivalentModifierMask.rawValue):\($0.keyEquivalent)"
@@ -519,10 +538,13 @@ struct ScreenshotBatch7Tests {
     #expect(key("原始大小") == "\(command):0" && key("关闭") == "\(command):w")
     #expect(key("放大") == "\(command):+" && key("缩小") == "\(command):-")
     // 菜单项点下去走对应的输出
-    for item in menu.items.prefix(translates ? 5 : 4) {
-      NSApp.sendAction(try #require(item.action), to: item.target, from: item)
+    for title in outputTitles + ["拷贝为 PNG 文件"] {
+      let items = menu.items.filter { $0.title == title }
+      #expect(items.count == 1)
+      let item = try #require(items.first)
+      #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
     }
-    #expect(outputs == [.copy, .recognize] + (translates ? [.translate] : []) + [.save, .saveAs])
+    #expect(outputs == [.copy, .copy, .recognize, .inspect] + (translates ? [.translate] : []) + [.save, .saveAs])
     // 按键和菜单查同一张表（performKeyEquivalent 要钉图真是 key，经 keyDown 走同一个查表）：
     // ⌘C 拷贝、⌘S 快速保存、⇧⌘S 另存为、单键 O 识字并拷贝；按住不放不反复执行
     outputs = []
@@ -543,7 +565,8 @@ struct ScreenshotBatch7Tests {
     try press(kVK_ANSI_O, "o")
     try press(kVK_ANSI_O, "o", repeating: true)
     #expect(outputs == [.copy, .save, .saveAs, .save, .recognize])
-    #expect(fileCopies.count == 3)
+    let fileCopy = try #require(fileCopies.first)
+    #expect(fileCopies.count == 1 && fileCopy.0 === image && fileCopy.1 == 2)
   }
 
   // 滚动拿来做什么（2026-11-24 拍板）：滚轮、平滑滚动换出来的滚轮、妙控鼠标缩放；触控板两指滑不管（缩放交给捏合）；
@@ -713,6 +736,73 @@ struct ScreenshotBatch7Tests {
     #expect(pin.frame == narrow && abs(picture.opacity - 0.95) < 0.01)
     #expect(label.stringValue == "95%" && label.accessibilityLabel() == "透明度 95%")
     #expect(hud.frame.width <= view.bounds.width)
+  }
+
+  /// 锁定时按住空格也只改变图片层，松开保留当前设定，重复按键不会重新触发。
+  @Test func pinSpaceTemporarilyShowsOpaqueImage() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let picture = try pictureLayer(in: pin)
+    pin.setOpacityPercent(35)
+    pin.setLocked(true)
+    let down = try pinSpaceEvent(.keyDown)
+    let repeated = try pinSpaceEvent(.keyDown, repeating: true)
+    #expect(!pin.handleOpaquePreviewKey(down, ownsKeyboard: pin.isKeyWindow))
+    let shiftedDown = try pinSpaceEvent(.keyDown, flags: .shift)
+    #expect(!pin.handleOpaquePreviewKey(shiftedDown, ownsKeyboard: true))
+    #expect(pin.handleOpaquePreviewKey(repeated, ownsKeyboard: true) && !pin.showsOpaquePreview)
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    #expect(pin.showsOpaquePreview && pin.opacityPercent == 35 && picture.opacity == 1)
+    #expect(pin.frame == frame && pin.image === Self.image)
+    let value = pin.contentView?.accessibilityValue() as? String
+    #expect(value?.contains("临时全亮，设定透明度 35%") == true)
+    let view = try #require(pin.contentView)
+    view.scrollWheel(with: try pinScrollEvent(2, command: true))
+    #expect(picture.opacity == 1 && pin.opacityPercent == 45)
+    let modifiedUp = try pinSpaceEvent(.keyUp, flags: .option)
+    #expect(pin.handleOpaquePreviewKey(modifiedUp, ownsKeyboard: true))
+    #expect(!pin.showsOpaquePreview && abs(picture.opacity - 0.45) < 0.01)
+  }
+
+  /// 失焦、收起、让位和进入编辑会恢复，晚到的松键或重复按键不把临时状态带回来。
+  @Test func pinOpaquePreviewClearsOnLifecycleChanges() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let picture = try pictureLayer(in: pin)
+    pin.setOpacityPercent(60)
+    let down = try pinSpaceEvent(.keyDown)
+    let up = try pinSpaceEvent(.keyUp)
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.resignKey()
+    #expect(!pin.showsOpaquePreview && abs(picture.opacity - 0.6) < 0.01)
+    #expect(!pin.handleOpaquePreviewKey(up, ownsKeyboard: false))
+    let repeated = try pinSpaceEvent(.keyDown, repeating: true)
+    #expect(pin.handleOpaquePreviewKey(repeated, ownsKeyboard: true) && !pin.showsOpaquePreview)
+
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.orderOut(nil)
+    #expect(!pin.showsOpaquePreview && abs(picture.opacity - 0.6) < 0.01)
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.suspend()
+    #expect(!pin.showsOpaquePreview && abs(pin.alphaValue - 0.3) < 0.01)
+    #expect(!pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.resume()
+    #expect(abs(picture.opacity - 0.6) < 0.01)
+
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.isEditing = true
+    #expect(!pin.showsOpaquePreview && abs(picture.opacity - 0.6) < 0.01)
+    #expect(!pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.isEditing = false
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.transform(.right)
+    #expect(pin.isTransforming && !pin.showsOpaquePreview)
+    pin.cancelTransform()
+    #expect(pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
+    pin.fadeOut()
+    #expect(!pin.showsOpaquePreview && !pin.handleOpaquePreviewKey(down, ownsKeyboard: true))
   }
 
   // MARK: D18 截完图放哪（2026-10-26 晾衣绳拍板 B1 起是三选一）

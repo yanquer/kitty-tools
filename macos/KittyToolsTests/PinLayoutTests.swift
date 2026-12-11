@@ -10,10 +10,22 @@ import Testing
 
 @testable import KittyTools
 
+/// 构造仅交给钉图窗口的空格事件，不发到系统队列。
+@MainActor func pinSpaceEvent(
+  _ type: NSEvent.EventType, flags: NSEvent.ModifierFlags = [], repeating: Bool = false
+) throws -> NSEvent {
+  try #require(
+    NSEvent.keyEvent(
+      with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+      context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: repeating,
+      keyCode: UInt16(kVK_Space)))
+}
+
 /// 构造交给钉图本地响应方法的滚动事件，不发到系统事件队列。
 @MainActor func pinScrollEvent(
   _ delta: Int32, precise: Bool = false, command: Bool = false,
-  phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase? = nil
+  phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase? = nil,
+  at screenPoint: CGPoint? = nil, timestamp: TimeInterval? = nil
 ) throws -> NSEvent {
   let event = try #require(
     CGEvent(
@@ -27,6 +39,11 @@ import Testing
   if let momentum {
     event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: Int64(momentum.rawValue))
   }
+  if let screenPoint {
+    event.location = CGPoint(
+      x: screenPoint.x, y: CGDisplayBounds(CGMainDisplayID()).height - screenPoint.y)
+  }
+  if let timestamp { event.timestamp = UInt64(timestamp * 1_000_000_000) }
   return try #require(NSEvent(cgEvent: event))
 }
 
@@ -65,6 +82,72 @@ struct PinLayoutTests {
     #expect(pin.opacityPercent == 60 && pin.frame == frame)
     view.scrollWheel(with: try pinScrollEvent(1))
     #expect(pin.frame.width > frame.width && pin.opacityPercent == 60 && !pin.isKeyWindow)
+  }
+
+  /// 在屏外经原生菜单和响应方法核对四条边的缩放位置。
+  @Test func fixedScrollZoomAnchorsNearestEdge() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let edges: [(CGPoint, KeyPath<CGRect, CGFloat>)] = [
+      (CGPoint(x: frame.minX + 6, y: frame.midY), \.minX),
+      (CGPoint(x: frame.maxX - 6, y: frame.midY), \.maxX),
+      (CGPoint(x: frame.midX, y: frame.minY + 6), \.minY),
+      (CGPoint(x: frame.midX, y: frame.maxY - 6), \.maxY),
+    ]
+    for (point, edge) in edges {
+      let pin = PinPanel(image: Self.image, frame: frame, board: board)
+      let view = try #require(pin.contentView)
+      let scroll = try pinScrollEvent(1, at: point)
+      let menu = try #require(view.menu(for: scroll)?.item(withTitle: "缩放锚点")?.submenu)
+      #expect(menu.items.map(\.state) == [.on, .off])
+      let fixed = try #require(menu.item(withTitle: "固定最近边"))
+      #expect(NSApp.sendAction(try #require(fixed.action), to: fixed.target, from: fixed))
+      #expect(
+        view.menu(for: scroll)?.item(withTitle: "缩放锚点")?.submenu?.items.map(\.state) == [.off, .on])
+      view.scrollWheel(with: scroll)
+      #expect(pin.frame.width > frame.width)
+      #expect(abs(pin.frame[keyPath: edge] - frame[keyPath: edge]) <= 0.5)
+      #expect(!pin.isKeyWindow)
+    }
+  }
+
+  @Test func fixedScrollEdgeKeepsWheelSequenceAndRespectsDeviceRouting() throws {
+    let board = PinBoard()
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let view = try #require(pin.contentView)
+    let action = try #require(view.accessibilityCustomActions()?.first { $0.name == "固定最近边" })
+    #expect(action.handler?() == true)
+
+    let left = CGPoint(x: frame.minX + 5, y: frame.midY)
+    view.scrollWheel(with: try pinScrollEvent(1, at: left, timestamp: 1))
+    let right = CGPoint(x: pin.frame.maxX - 5, y: pin.frame.midY)
+    view.scrollWheel(with: try pinScrollEvent(1, at: right, timestamp: 1.1))
+    #expect(abs(pin.frame.minX - frame.minX) <= 0.5)
+
+    let before = pin.frame
+    let newRight = CGPoint(x: before.maxX - 5, y: before.midY)
+    view.scrollWheel(with: try pinScrollEvent(1, at: newRight, timestamp: 1.5))
+    #expect(abs(pin.frame.maxX - before.maxX) <= 0.5 && pin.frame.width > before.width)
+
+    let scaled = pin.frame
+    view.scrollWheel(with: try pinScrollEvent(20, precise: true, phase: .began))
+    #expect(pin.frame == scaled)
+    view.scrollWheel(with: try pinScrollEvent(-1, command: true))
+    #expect(pin.frame == scaled && pin.opacityPercent == 95)
+    pin.setLocked(true)
+    view.scrollWheel(with: try pinScrollEvent(1, at: left))
+    #expect(pin.frame == scaled && !pin.isKeyWindow)
+  }
+
+  @Test func scrollSessionKeysStayWithCaptureWhenAPinHasFocus() {
+    let frame = CGRect(x: -20000, y: -20000, width: 200, height: 100)
+    let board = PinBoard()
+    let pin = PinPanel(image: Self.image, frame: frame, board: board)
+    let otherPanel = NSPanel(
+      contentRect: frame, styleMask: .borderless, backing: .buffered, defer: true)
+    #expect(!HotKeyCenter.forwardsSessionKey(to: pin))
+    #expect(HotKeyCenter.forwardsSessionKey(to: otherPanel))
   }
 
   // 回弹、滚轮缩放、原始大小都不卡在布局里，圆钮一直贴右上角、百分比居中（1x 上差不过半个点）

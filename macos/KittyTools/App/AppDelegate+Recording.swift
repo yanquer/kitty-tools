@@ -157,18 +157,14 @@ extension AppDelegate {
   /// 系统设置的麦克风页（录音被拒时岛说「需要麦克风授权」，第 5 批）；开着显示按键但没有辅助功能授权的同样这时去授权（Permissions.grant）
   private func recorded(_ result: ScreenRecorder.Result, _ medium: ScreenRecorder.Medium) {
     if medium == .screen { recorder = nil } else { audioRecorder = nil }
-    // 边录边转：等识别收尾，文字稿存到录下的文件旁边（取消、放弃的不存）
-    // ponytail: 暂停过的几段没能拼成一个文件时（pieces > 1）文字稿按全程写在第一个文件旁边，后几段的时刻对不上它；
-    // 要准就按 RecordingJoin 的分段把文字稿也拆开
+    // 边录边转：各成品只保存属于该文件的文字稿，取消、放弃的不存。
     if let live = liveCaptions {
       liveCaptions = nil
-      let duration = Double(result.duration.components.seconds)
-      let file = result.reason == .discarded ? nil : result.file
       let previous = liveFinishing
       let data = dataDirectory
       liveFinishing = Task {
         await previous?.value
-        await live.finish(file: file, duration: duration, dataDirectory: data)
+        await live.finish(result, dataDirectory: data)
       }
     }
     // 关掉待录的录音控制条也走到这里（按取消收尾）：另一种在录时不替它放开更新
@@ -188,15 +184,28 @@ extension AppDelegate {
     // 麦克风页刚打开的这次不管它（再弹框、再开一页会把前一个盖掉，用户只看得到后一个）：开关已经弹回，下次打开显示按键再提示
     if result.keysDenied, !result.microphoneDenied { Permissions.grant(.accessibility) }
     // 录成 GIF（issue #73）：录像还没挪，先转
+    if !result.recoveryPending, !ScreenRecorder.pendingRecordingRecovery(medium: medium).isEmpty {
+      retryRecordingRecovery?()
+    }
     if result.gif, let video = result.file { return convertRecording(video, result) }
     presentRecording(result, medium)
   }
 
   /// 录屏 / 录音存好之后：挪不进去的在访达里选中，岛说结果，挪进去了飞卡片、留视频卡 / 录音卡（landRecording）
   private func presentRecording(_ result: ScreenRecorder.Result, _ medium: ScreenRecorder.Medium) {
+    if result.recoveryPending {
+      retryRecordingRecovery?()
+      if result.file == nil {
+        island.show(
+          "录制暂时等待恢复", detail: "卷重新挂载或下次启动时会重试", tone: .warning)
+        return
+      }
+    }
+    let partURLs = result.savedParts.map(\.url)
+    let revealsParts = partURLs.count > 1
     // 挪不进快速保存目录：在访达里选中留下的文件，马上能拖走
-    if let file = result.file, !result.moved {
-      NSWorkspace.shared.activateFileViewerSelecting([file])
+    if !result.filesLeftInPlace.isEmpty {
+      NSWorkspace.shared.activateFileViewerSelecting(result.filesLeftInPlace)
     }
     // 存下的名字，不去问保存目录（可能在卡住的网络盘上，第五轮体检 P2）
     let folder = ScreenshotOutput.saveFolderName
@@ -204,7 +213,11 @@ extension AppDelegate {
       return Island.announce("已取消")
     }
     var leading = Island.Leading.tone
-    if result.moved, let file = result.file {
+    let cardFile = result.cardFile
+    if !result.historyOnlyParts.isEmpty {
+      rememberRecordingParts(result.historyOnlyParts, medium: medium)
+    }
+    if let file = cardFile {
       // 飞过去了：落地的角标已写目录名，正常停的不再出岛（同截图快速保存），只给 VoiceOver 说一句
       if landRecording(file, result, medium), summary.tone == .success {
         let spoken = ScreenRecorder.spoken(Int(result.duration.components.seconds))
@@ -218,13 +231,36 @@ extension AppDelegate {
     let symbol = medium == .screen ? "video.circle.fill" : "waveform.circle.fill"
     // 挪不进去是没有写权限（U7）：出路换成「打开系统设置」「更改保存位置」（文件已经在访达里选中了）。
     // 开录时报没有屏幕录制授权（上面已经打开了系统设置）：多半是开关开着、还没重开本 App——给「重新打开本 App」（产品体检 D5）
-    let actions =
+    var actions =
       result.reason == .denied
       ? [.relaunch]
       : result.moveDenied ? saveFolderActions : result.file.map([Island.Action].file) ?? []
+    if revealsParts, !result.moveDenied {
+      actions = [Island.Action("在访达中显示", opens: true) {
+        NSWorkspace.shared.activateFileViewerSelecting(partURLs)
+      }]
+    }
     island.show(
       "\(summary.title)", detail: "\(summary.detail)", tone: summary.tone,
       symbol: summary.tone == .success ? symbol : nil, leading: leading, actions: actions)
+  }
+
+  /// 拼接回退后，每个可播放分段各自进历史，可分别打开并读取它自己的文字稿。
+  private func rememberRecordingParts(
+    _ parts: [ScreenRecorder.Result.SavedPart], medium: ScreenRecorder.Medium
+  ) {
+    guard shotHistory.isOn else { return }
+    let source = frontmostAppName()
+    let previous = recordingHistoryFinishing
+    recordingHistoryFinishing = Task {
+      await previous?.value
+      for part in parts {
+        let poster = medium == .screen
+          ? await ScreenRecorder.poster(of: part.url, pixels: CGSize(width: 480, height: 480)) : nil
+        await shotHistory.record(
+          file: part.url, poster: poster, kind: medium == .screen ? .video : .audio, source: source)
+      }
+    }
   }
 
   /// 录成 GIF（issue #73）：停下后把还没挪的那段录像转成 GIF（进度岛带「取消」，同视频卡的「转成 GIF」：VideoJob），
@@ -256,16 +292,34 @@ extension AppDelegate {
 
   /// 录成 GIF 没转成：录像照常挪进快速保存目录，照录屏收尾（飞卡片、视频卡、结果岛）
   private func saveRecording(_ video: URL, _ result: ScreenRecorder.Result) async {
+    if await ScreenRecorder.pendingGIFAvailability(video) == .unavailable {
+      return waitForGIFSource(video)
+    }
+    let directory = ScreenshotOutput.recoveryDirectory()
+    guard await ScreenRecorder.recoveryAvailability(of: directory) == .present else {
+      return waitForGIFSource(video)
+    }
     let settled = await ScreenRecorder.settle(
-      video, into: ScreenshotOutput.saveDirectory, medium: .screen, keeps: true)
+      video, into: directory, medium: .screen, keeps: true)
+    if settled.file == nil, await ScreenRecorder.pendingGIFAvailability(video) == .unavailable {
+      return waitForGIFSource(video)
+    }
     ScreenRecorder.forget(video)
     var saved = result
     saved.gif = false
+    if settled.file != nil { saved.gifFallback = .conversion }
     saved.reason = .user
     saved.file = settled.file
     saved.moved = settled.moved
     saved.moveDenied = settled.denied
     presentRecording(saved, .screen)
+  }
+
+  /// 保留待恢复记录，等原录像所在卷可以访问再保存。
+  private func waitForGIFSource(_ video: URL) {
+    deferGIFRecovery?(video)
+    island.show(
+      "原录像所在卷暂时无法访问", detail: "重新挂载后会尝试恢复原录像", tone: .warning)
   }
 
   /// 录成的 GIF 转好了（结果岛 VideoJob 已出）：记进截图历史，按「截完图放哪」在角落弹 GIF 卡 / 挂到晾衣绳上
@@ -288,6 +342,17 @@ extension AppDelegate {
     }
   }
 
+  /// 恢复完成后把可播放的媒体补进历史，重复交付同一文件时保留已有条目。
+  func registerRecoveredRecording(_ file: URL, audio: Bool) async -> Bool {
+    guard shotHistory.isOn else { return true }
+    if shotHistory.items.contains(where: { $0.filePath == file.path }) { return true }
+    let poster = audio ? nil : await ScreenRecorder.poster(of: file, pixels: CGSize(width: 480, height: 480))
+    guard shotHistory.isOn else { return true }
+    if shotHistory.items.contains(where: { $0.filePath == file.path }) { return true }
+    _ = await shotHistory.record(file: file, poster: poster, kind: audio ? .audio : .video)
+    return shotHistory.items.contains { $0.filePath == file.path }
+  }
+
   /// 录屏存进快速保存目录后（拍板 R11-a）：最后一帧从选区（整屏录制就是那块屏）按 S1 飞到右下角，没有快门声，落地弹文件夹
   /// 角标，再交给常驻缩略图的视频卡（设置里关了常驻缩略图就停 0.9 s 自己滑走）。减弱动态效果、没取到最后一帧时不飞，
   /// 视频卡在角落淡入（关了常驻缩略图就只有岛）。录音（第 5 批，A5-a）同一套：波形图从 HUD 的位置（result.region，和图同比例的
@@ -295,7 +360,8 @@ extension AppDelegate {
   private func landRecording(
     _ file: URL, _ result: ScreenRecorder.Result, _ medium: ScreenRecorder.Medium
   ) -> Bool {
-    let seconds = Int(result.duration.components.seconds)
+    let seconds = Int(result.cardDuration.components.seconds)
+    let partURLs = result.savedParts.count > 1 ? result.savedParts.map(\.url) : []
     let audio = medium == .audio
     // 录制的也进同一个历史（拍板 B1）：只记文件路径和一张封面，不复制那个文件。
     // 挂到晾衣绳上要它的编号：记完再挂（R4：原来异步赋值、不飞的那条路同步就挂，编号一定是空的，绳子空着下来又收回）
@@ -316,7 +382,7 @@ extension AppDelegate {
       case .corner:
         shelf.add(
           recording: file, seconds: seconds, audio: audio, poster: result.poster,
-          source: result.region, at: rect, fadesIn: !flies)
+          source: result.region, at: rect, fadesIn: !flies, relatedFiles: partURLs)
       case .clothesline: peg()
       case .none: break
       }

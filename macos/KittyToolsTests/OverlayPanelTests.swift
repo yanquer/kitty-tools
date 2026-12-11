@@ -62,6 +62,18 @@ struct OverlayPanelTests {
     return (view as? T) ?? view.subviews.lazy.compactMap { find(type, in: $0) }.first
   }
 
+  @Test func firstMouseHostKeepsTheWindowInControlOfSizing() throws {
+    let panel = OverlayPanel(
+      size: NSSize(width: 320, height: 100), firstMouse: true, autoHide: .clickOutside,
+      isPinned: { false }, content: Text("快捷键").frame(width: 640, height: 280))
+    let host = try #require(find(NSHostingView<AnyView>.self, in: panel.contentView))
+    #expect(host.acceptsFirstMouse(for: nil))
+    #expect(host.sizingOptions.isEmpty)
+    panel.layoutIfNeeded()
+    #expect(panel.frame.size == NSSize(width: 320, height: 100))
+    #expect(!panel.isVisible && !panel.isKeyWindow)
+  }
+
   /// macOS 27：窗口自己排版的半路内容要改高度（启动器、翻译浮窗的 setContentHeight），要排完再改。没修时排完
   /// contentView 多出 / 少了一次改动量（变高 100 → 260 得 420，变矮 260 → 150 得 40：内容上下被裁），order 时玻璃底的
   /// 约束还会把窗口改成过时的高度（412 收起、变 172 再 order，窗口停在 250）。排版直接调 layoutIfNeeded（order 里也是它）；

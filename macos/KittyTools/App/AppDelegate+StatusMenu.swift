@@ -186,6 +186,43 @@ extension AppDelegate {
       if let on = extra.isOn(state) { item.state = on ? .on : .off }
       if extra == .settings, WhatsNew.inSettingsOnly(fresh) { item.badge = WhatsNew.menuBadge }
     }
+    func addEntries(_ entries: [StatusMenuLayout.Entry], to menu: NSMenu) {
+      for entry in entries {
+        switch entry {
+        case .action(let action): addAction(action, to: menu)
+        case .extra(let extra): addExtra(extra, to: menu)
+        case .submenu(let title, let actions, let extras, let children):
+          // 父项的符号、颜色用这一节的第一项（同快捷键页那一节的色块）
+          if actions.first == .windowLayoutPicker { addWindowLayoutMenu(to: menu); continue }
+          if case .quickScreenshot? = actions.first { addQuickScreenshotMenu(to: menu); continue }
+          let first = actions.first ?? .windowSwitch
+          let item = menu.addAction("\(title)", symbol: first.symbol, color: NSColor(first.color)) {}
+          let submenu = NSMenu()
+          for action in actions { addAction(action, to: submenu) }
+          for extra in extras { addExtra(extra, to: submenu) }
+          if !children.isEmpty {
+            if submenu.numberOfItems > 0 { submenu.addItem(.separator()) }
+            addEntries(children, to: submenu)
+          }
+          item.submenu = submenu
+          if actions.contains(where: freshActions.contains) { item.badge = WhatsNew.menuBadge }
+        case .reminders: addReminderMenu(to: menu, isNew: freshActions.contains(.reminderNew))
+        case .keepAwake: addKeepAwakeMenu(to: menu, isNew: freshActions.contains(.keepAwake))
+        case .statusScreen:
+          addStatusScreenMenu(to: menu, state: state, isNew: freshActions.contains(.statusScreen))
+        case .hotKeyBlock: addHotKeyBlockItem(to: menu)
+        case .statusScreenExit(let title):
+          // 设了退出密码的同按住满了：浮出密码框（requestExit）
+          menu.addAction(
+            "退出「\(title)」", symbol: HotKeyAction.statusScreen.symbol,
+            color: NSColor(HotKeyAction.statusScreen.color)
+          ) { [unowned self] in statusScreen.requestExit() }
+        case .separator:
+          // 停用快捷键那一项画不出来时别留两条挨着的分隔线
+          if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
+        }
+      }
+    }
     // 在状态屏里只给「退出「X」」（StatusMenuLayout），安全输入、更新这几行也不加
     let inStatusScreen = state.statusExitTitle != nil
     // 别的 App 开着安全输入、挡着只带 ⌥ 的快捷键（issue #27）：最上面一行说是谁开着、小字说怎么关。只是说明，点不了
@@ -215,37 +252,7 @@ extension AppDelegate {
       }
       menu.addItem(.separator())
     }
-    for entry in StatusMenuLayout.entries(state) {
-      switch entry {
-      case .action(let action): addAction(action, to: menu)
-      case .extra(let extra): addExtra(extra, to: menu)
-      case .submenu(let title, let actions, let extras):
-        // 父项的符号、颜色用这一节的第一项（同快捷键页那一节的色块）
-        guard let first = actions.first else { continue }
-        if first == .windowLayoutPicker { addWindowLayoutMenu(to: menu); continue }
-        if case .quickScreenshot = first { addQuickScreenshotMenu(to: menu); continue }
-        let item = menu.addAction("\(title)", symbol: first.symbol, color: NSColor(first.color)) {}
-        let submenu = NSMenu()
-        for action in actions { addAction(action, to: submenu) }
-        for extra in extras { addExtra(extra, to: submenu) }
-        item.submenu = submenu
-        if actions.contains(where: freshActions.contains) { item.badge = WhatsNew.menuBadge }
-      case .reminders: addReminderMenu(to: menu, isNew: freshActions.contains(.reminderNew))
-      case .keepAwake: addKeepAwakeMenu(to: menu, isNew: freshActions.contains(.keepAwake))
-      case .statusScreen:
-        addStatusScreenMenu(to: menu, state: state, isNew: freshActions.contains(.statusScreen))
-      case .hotKeyBlock: addHotKeyBlockItem(to: menu)
-      case .statusScreenExit(let title):
-        // 设了退出密码的同按住满了：浮出密码框（requestExit）
-        menu.addAction(
-          "退出「\(title)」", symbol: HotKeyAction.statusScreen.symbol,
-          color: NSColor(HotKeyAction.statusScreen.color)
-        ) { [unowned self] in statusScreen.requestExit() }
-      case .separator:
-        // 停用快捷键那一项画不出来时别留两条挨着的分隔线
-        if menu.items.last?.isSeparatorItem == false { menu.addItem(.separator()) }
-      }
-    }
+    addEntries(StatusMenuLayout.entries(state), to: menu)
     if menu.items.last?.isSeparatorItem == true { menu.removeItem(at: menu.items.count - 1) }
   }
 
@@ -316,7 +323,7 @@ extension AppDelegate {
       let global = HotKeyAction.quickScreenshot(action)
       let key = hotKeys.bindings[global]
       submenu.addAction(
-        "\(action.title)", symbol: global.symbol, color: NSColor(global.color),
+        action.titleResource, symbol: global.symbol, color: NSColor(global.color),
         key: key?.menuKeyEquivalent ?? "", modifiers: key?.modifierFlags ?? []
       ) { [unowned self] in run(global) }
     }
@@ -333,14 +340,14 @@ extension AppDelegate {
     ) { [unowned self] in run(.windowLayoutPicker) }
     for group in ["分屏布局", "尺寸与位置", "显示器", "多个窗口", "细分网格"] {
       let heading = submenu.addAction(
-        "\(group)", symbol: "square.grid.2x2", color: NSColor(Style.Family.dockPreview)
+        WindowLayoutAction.groupResource(group), symbol: "square.grid.2x2", color: NSColor(Style.Family.dockPreview)
       ) {}
       let actions = NSMenu()
       for action in WindowLayoutAction.allCases where action.group == group {
         let global = HotKeyAction.windowLayout(action)
         let key = hotKeys.bindings[global]
         actions.addAction(
-          "\(action.displayTitle)", symbol: "rectangle", color: NSColor(Style.Family.dockPreview),
+          action.displayTitleResource, symbol: "rectangle", color: NSColor(Style.Family.dockPreview),
           key: key?.menuKeyEquivalent ?? "", modifiers: key?.modifierFlags ?? []
         ) {
           [unowned self] in run(global)

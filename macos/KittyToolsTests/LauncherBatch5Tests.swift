@@ -275,22 +275,28 @@ struct LauncherBatch5Tests {
   /// 正式版才有检查更新；退出排在最后（第 9 批 M1）；录屏录着时那一项叫「停止录屏」（录屏第 1 批），录音同理（录音第 5 批）
   @Test func builtInActionsFollowTheMenu() {
     let plain = LauncherItem.actions()
-    #expect(
-      plain.map(\.target) == [
+    let base = [
         "clipboard", "snippets", "pause-clipboard", "selectionTranslate", "translate-input",
         "translateReplace",
         "translate-screenshot", "copyToTranslate", "screenshot", "screenshotLastRegion",
         "delayedScreenshot", "ocr",
-        "screenRecord", "audioRecord", "pinClipboard", "shotHistory", "clothesline", "noteCapture",
-        "noteNew",
-        "noteAll", "noteDeck", "noteFromSelection", "reminderNew", "launchpad", "keepAwake",
-        "appShortcuts", "transcribe", "island",
-        "home",
-        "settings",
-        "shortcuts",
-        "about",
-        "quit",
-      ])
+        "screenRecord", "audioRecord", "pinClipboard", "shotHistory", "clothesline",
+    ]
+    let screenshots = [
+      "quickScreenshot.lastCopy", "quickScreenshot.lastSave", "quickScreenshot.windowCopy",
+      "quickScreenshot.windowSave", "quickScreenshot.screenCopy", "quickScreenshot.screenSave",
+      "imageEditFile", "imageEditClipboard", "imageCompose",
+    ]
+    let plugins = [
+      "noteCapture", "noteNew", "noteAll", "noteDeck", "noteFromSelection", "reminderNew", "launchpad",
+      "windowSwitch", "windowSwitchPrevious", "appWindowSwitch", "appWindowSwitchPrevious",
+      "windowLayoutPicker",
+    ] + WindowLayoutAction.allCases.map { "windowLayout.\($0.rawValue)" }
+    let end = [
+      "keepAwake", "appShortcuts", "transcribe", "island", "presentation", "home",
+      "settings", "shortcuts", "about", "quit",
+    ]
+    #expect(plain.map(\.target) == base + screenshots + plugins + end)
     // 状态屏不是一条：每个状态一条（StatusScreenTests.entries）；暂停 / 继续录制只在录着时列（下面）
     for action in HotKeyAction.allCases
     where action != .launcher && action != .statusScreen && action != .recordPause {

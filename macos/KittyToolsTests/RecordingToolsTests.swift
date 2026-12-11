@@ -192,6 +192,26 @@ struct RecordingToolsTests {
     #expect(canvas.focusPath == nil)
   }
 
+  @Test func pausedCanvasSuspendsAndRestoresPointerEffects() throws {
+    let canvas = try #require(RecordingCanvas(region: region))
+    defer { canvas.close() }
+    let pointer = CGPoint(x: region.midX, y: region.midY)
+    canvas.apply(.focus(.halo))
+    canvas.apply(.mode(.laser))
+    canvas.updatePointer(at: pointer, animated: false)
+    #expect(canvas.focusPath != nil && canvas.laserCount == 1)
+
+    canvas.setPointerEffectsPaused(true)
+    canvas.apply(.close)
+    canvas.updatePointer(at: pointer, animated: false)
+    #expect(canvas.state.focus == .halo && canvas.state.mode == .pointer)
+    #expect(canvas.focusPath == nil && canvas.laserCount == 0)
+
+    canvas.setPointerEffectsPaused(false)
+    canvas.updatePointer(at: pointer, animated: false)
+    #expect(canvas.focusPath != nil && canvas.laserCount == 0)
+  }
+
   /// 激光轨迹不会无界增长，换回操作模式或收尾时全部移除。
   @Test func laserLayersAreBoundedAndReleased() throws {
     let canvas = try #require(RecordingCanvas(region: region))

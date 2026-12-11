@@ -569,9 +569,21 @@ extension AppDelegate {
   /// 访达右键「拷贝图中文字」一次最多认几张（一张 0.2–0.5 s，再多就让人分几次）
   private static let maxImageFiles = 50
 
-  func showRecognition(_ image: CGImage) {
+  func showRecognition(_ image: CGImage, returningTo editor: AnnotateOverlay? = nil) {
     guard Feature.screenshot.isOn else { return }
     if recognitionPanel == nil { recognitionPanel = RecognitionPanel() }
-    recognitionPanel?.show(image)
+    if let editor {
+      editor.panel.orderOut(nil)
+      recognitionPanel?.show(image) { [weak self, weak editor] in
+        Task { @MainActor [weak self, weak editor] in
+          guard let self else { return }
+          await untilCaptureEnds()
+          guard let editor, annotateOverlay === editor, Feature.screenshot.isOn else { return }
+          editor.show()
+        }
+      }
+    } else {
+      recognitionPanel?.show(image)
+    }
   }
 }

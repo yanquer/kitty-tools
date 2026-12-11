@@ -537,16 +537,16 @@ import SwiftUI
   }
 
   func delete(_ ids: [UUID]) {
+    guard history.remove(ids) else { return }
     picked.subtract(ids)
     if let anchor, ids.contains(anchor) { self.anchor = picked.first }
-    history.remove(ids)
   }
 
   /// 清空整个历史（不看搜索和筛选；同 设置 › 截图 › 截图历史「现在清空…」）
   func clear() {
+    guard history.clear() else { return }
     picked = []
     anchor = nil
-    history.clear()
   }
 }
 
@@ -682,6 +682,7 @@ import SwiftUI
   private var missing: Set<UUID> = []
   /// 丢过一次就加一：丢之前开始读的那份读回来不进缓存（改完标注时还在读的是旧图）
   private var generation = 0
+  private var invalidated: [UUID: Int] = [:]
 
   /// 已经解好的（不读盘）
   func cached(_ id: UUID) -> NSImage? { cache.object(forKey: id as NSUUID) }
@@ -696,8 +697,9 @@ import SwiftUI
     if let cached = cached(item.id) { return cached }
     guard !missing.contains(item.id) else { return nil }
     let started = generation
+    let version = invalidated[item.id]
     let cg = await loading()
-    guard started == generation else { return cg.map { Self.image($0, scale: item.scale) } }
+    guard started == generation, invalidated[item.id] == version else { return nil }
     guard let cg else {
       missing.insert(item.id)
       return nil
@@ -716,7 +718,7 @@ import SwiftUI
   func forget(_ id: UUID) {
     cache.removeObject(forKey: id as NSUUID)
     missing.remove(id)
-    generation += 1
+    invalidated[id, default: 0] += 1
   }
 
   /// 只留这几张（挂在晾衣绳上的），别的都丢
@@ -724,6 +726,7 @@ import SwiftUI
     let kept = ids.compactMap { id in cached(id).map { (id, $0) } }
     cache.removeAllObjects()
     missing.removeAll()
+    invalidated.removeAll()
     generation += 1
     for (id, image) in kept { cache.setObject(image, forKey: id as NSUUID) }
   }

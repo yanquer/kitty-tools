@@ -489,8 +489,7 @@ extension SelectionView {
 
   /// 设置 › 截图「截图圆角」（点，0 = 直角）
   var shotRadius: CGFloat {
-    let radius = styleDefaults.double(forKey: Prefs.screenshotCornerRadius)
-    return CGFloat(min(max(radius, 0), Prefs.screenshotCornerRadii.upperBound))
+    ScreenCapture.StillOptions.cornerRadius(in: styleDefaults)
   }
 
   /// 整扇窗口自己的圆角（截图模式、开着「窗口截图带阴影」、整个在这块屏里、有窗口号：出图换成单独截的那张时）；别的 nil

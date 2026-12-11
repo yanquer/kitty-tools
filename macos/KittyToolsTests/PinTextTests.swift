@@ -89,22 +89,27 @@ struct PinTextTests {
     let selected = try #require(panel.selectedText)
     #expect(selected.contains("Copy this line"))
     let translates = Feature.translate.isOn
-    let searches = Feature.launcher.isOn && WebSearch.primary() != nil
+    board.searchEngine = { nil }
+    #expect(try !menuTitles(view).contains { $0.hasSuffix(" 搜索") })
+    board.searchEngine = {
+      SearchEngine(
+        id: "test", name: "测试搜索", keyword: "test", urlTemplate: "https://example.test/?q={query}",
+        enabled: true)
+    }
+    let searchTitle = "用 测试搜索 搜索"
     let titles = try menuTitles(view)
     #expect(titles.first == "复制所选文字" && titles.contains("拷贝图像"))
-    #expect(titles.contains("翻译所选文字") == translates)
-    #expect(titles.contains("搜索所选文字") == searches)
-    #expect(!titles.contains("查询所选文字"))
+    #expect(titles.contains { $0.hasPrefix("翻译「Copy this li") } == translates)
+    #expect(titles.contains(searchTitle))
+    #expect(!titles.contains { $0.hasPrefix("查询「") })
     key(view, kVK_ANSI_C, "c", flags: .command)
     #expect(copied == [selected])
     // 翻译、搜索交给 textOutput（查询弹系统词典的小窗，这里不点）
     for item in try menu(view).items
-    where !item.isHidden && ["翻译所选文字", "搜索所选文字"].contains(item.title) {
+    where !item.isHidden && (item.title.hasPrefix("翻译「") || item.title == searchTitle) {
       NSApp.sendAction(try #require(item.action), to: item.target, from: item)
     }
-    #expect(
-      others.map(\.0)
-        == (translates ? [PinBoard.TextAction.translate] : []) + (searches ? [.search] : []))
+    #expect(others.map(\.0) == (translates ? [PinBoard.TextAction.translate] : []) + [.search])
     #expect(others.allSatisfy { $0.1 == selected })
     // 查询只给一行、40 个字以内
     #expect(PinBoard.looksUp("apple") && PinBoard.looksUp(String(repeating: "字", count: 40)))

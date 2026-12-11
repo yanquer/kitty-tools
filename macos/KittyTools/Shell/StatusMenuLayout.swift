@@ -21,7 +21,7 @@ enum StatusMenuLayout {
     /// 一行 MenuExtra（开关打勾、钉图、设置那一组）
     case extra(MenuExtra)
     /// 一族的二级菜单：快捷键页那一节的动作，后面接这一节里的开关（复制即译）
-    case submenu(title: String, actions: [HotKeyAction], extras: [MenuExtra])
+    case submenu(title: String, actions: [HotKeyAction], extras: [MenuExtra], children: [Entry] = [])
     /// 自己画子菜单的三个插件
     case reminders, statusScreen, keepAwake
     /// 在「X」中停用 / 恢复快捷键（前台是普通 App 时才画得出来）
@@ -59,6 +59,8 @@ enum StatusMenuLayout {
     group(top.filter(visible.contains).map(Entry.action))
     // ③ 每一族一行
     var families: [Entry] = []
+    var windowTools: [Entry] = []
+    let windowActions: Set<HotKeyAction> = [.launchpad, .windowSwitch, .windowLayoutPicker, .presentation]
     for section in sections {
       switch section.actions {
       case [.reminderNew]: families.append(.reminders)
@@ -74,12 +76,30 @@ enum StatusMenuLayout {
         // 只有一项不在最上面那组：单列它（一个动作的节；剪贴板与启动器里的「片段」，2026-12-05——不为它开一个把上面两项
         // 再列一遍的子菜单）
         let rest = actions.filter { !top.contains($0) }
-        if rest.count == 1, extras.isEmpty {
-          families.append(.action(rest[0]))
-        } else {
-          families.append(.submenu(title: section.title, actions: actions, extras: extras))
-        }
+        let entry: Entry = if rest.count == 1, extras.isEmpty { .action(rest[0]) }
+          else { .submenu(title: section.title, actions: actions, extras: extras) }
+        if let first = actions.first, windowActions.contains(first) { windowTools.append(entry) }
+        else { families.append(entry) }
       }
+    }
+    // 快捷截图和图片处理归入截图子菜单，右键仍能直达具体动作。
+    if let shot = families.firstIndex(where: {
+      if case .submenu(_, let actions, _, _) = $0 { return actions.contains(.screenshot) }
+      return false
+    }), case .submenu(let title, let actions, let extras, _) = families[shot] {
+      let children = families.filter {
+        guard case .submenu(_, let actions, _, _) = $0, let first = actions.first else { return false }
+        if case .quickScreenshot = first { return true }
+        return first == .imageEditFile
+      }
+      families[shot] = .submenu(title: title, actions: actions, extras: extras, children: children)
+      families.removeAll(where: children.contains)
+    }
+    if windowTools.count > 1 {
+      let title = state.features.contains(.presentation) ? String(localized: "窗口与演示") : String(localized: "窗口工具")
+      families.append(.submenu(title: title, actions: [], extras: [], children: windowTools))
+    } else {
+      families += windowTools
     }
     group(families)
     // ④ 两个开关那一组（停用快捷键那一项前台不是普通 App 时画不出来，组照样留着）

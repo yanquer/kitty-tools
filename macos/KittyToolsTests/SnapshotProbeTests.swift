@@ -6886,6 +6886,7 @@ struct SnapshotProbeTests {
     let states: [(String, (NoteSyncer) -> Void)] = [
       ("first", { $0.status = .syncing }),
       ("first-stopped", { $0.status = .stopped(.downloading) }),
+      ("icloud-record-missing", { $0.status = .stopped(.notTheFolder) }),
       (
         "idle",
         {

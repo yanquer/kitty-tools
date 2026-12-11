@@ -58,7 +58,7 @@ import AppKit
   /// 鼠标停着的那个程序坞图标（DockWatcher.current）
   var hovered: () -> DockWatcher.Item? = { nil }
   /// 图标指向的开着的 App
-  var app: (URL?) -> NSRunningApplication? = { _ in nil }
+  var app: (DockWatcher.Item) -> NSRunningApplication? = { _ in nil }
 
   /// 按下那一刻记下的：点的是哪个 App、要做什么、在哪、什么时候（事件的时间戳）
   private struct Press {
@@ -142,24 +142,22 @@ import AppKit
       let previous = lastPress
       lastPress = nil
       guard let item = hovered(), Self.onIcon(mouse, frame: item.frame),
-        let target = app(item.bundleURL)
+        let target = app(item)
       else { return }
       let pid = target.processIdentifier
       // 记录里的窗口都不再最小化着了（自己点回来了、关掉了）：这份记录没用了，扔掉
       let restorable = remembered[pid].map(DockWindows.anyMinimized) ?? false
       if !restorable { remembered[pid] = nil }
-      guard
-        let action = Self.action(
-          wasFrontmost: NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-          clickCount: event.clickCount, modifiers: event.modifierFlags,
-          excluded: Self.excluded(
-            bundleID: target.bundleIdentifier, isSelf: pid == getpid(), style: Self.style),
-          onlySingle: Self.multiple == .ignore,
-          follows: previous?.pid == pid ? previous?.action : nil, restorable: restorable,
-          look: { DockWindows.look(pid: pid) })
+      guard let selected = Self.targetAction(
+        pid: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+        clickCount: event.clickCount, modifiers: event.modifierFlags,
+        excluded: Self.excluded(
+          bundleID: target.bundleIdentifier, isSelf: pid == getpid(), style: Self.style),
+        onlySingle: Self.multiple == .ignore, previous: previous, restorable: restorable,
+        look: { DockWindows.look(pid: $0) })
       else { return }
-      lastPress = (pid, action)
-      press = Press(app: target, action: action, location: mouse, time: event.timestamp)
+      lastPress = selected
+      press = Press(app: target, action: selected.action, location: mouse, time: event.timestamp)
     } else {
       guard let press else { return }
       self.press = nil
@@ -228,6 +226,20 @@ import AppKit
   }
 
   // MARK: 纯函数（DockPreviewTests）
+
+  /// 双击只承接同一 PID 的第一下，窗口查询也用该图标解析出的 PID。
+  nonisolated static func targetAction(
+    pid: pid_t, frontmostPID: pid_t?, clickCount: Int, modifiers: NSEvent.ModifierFlags,
+    excluded: Bool, onlySingle: Bool, previous: (pid: pid_t, action: Action)?, restorable: Bool,
+    look: (pid_t) -> (visible: Int, uncovered: Bool)
+  ) -> (pid: pid_t, action: Action)? {
+    action(
+      wasFrontmost: frontmostPID == pid, clickCount: clickCount, modifiers: modifiers,
+      excluded: excluded, onlySingle: onlySingle,
+      follows: previous?.pid == pid ? previous?.action : nil,
+      restorable: restorable, look: { look(pid) }
+    ).map { (pid, $0) }
+  }
 
   /// 按下这一下要做什么（nil = 照系统原样）。不带修饰键、不是排除的 App 才看：
   /// - 双击的第二下（follows = 第一下对这个 App 要做的）：第一下是收起 → 收剩下的；第一下是还原、还有没还原的 → 还原；
