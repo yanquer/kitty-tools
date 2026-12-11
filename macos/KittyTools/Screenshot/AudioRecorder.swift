@@ -405,6 +405,7 @@ final class AudioRecorder: NSObject {
     startDeadline?.cancel()
     switch event {
     case .started:
+      ScreenRecorder.rememberRecordingIdentity(for: temp, defaults: defaults, medium: .audio)
       guard stopping == nil, !began, let capture else { return }
       began = true
       resumedAt = .now
@@ -647,11 +648,14 @@ final class AudioRecorder: NSObject {
       }
       let keeps = started && reason != .discarded && reason != .cancelled
       let volume = ScreenRecorder.recordingVolume(for: temp, defaults: defaults, medium: .audio)
-      let (file, moved, denied) = await ScreenRecorder.settle(
+      let (file, moved, denied, identity) = await ScreenRecorder.settle(
         temp, into: directory, medium: .audio, keeps: keeps, sourceVolume: volume)
       let pending = if keeps, !moved {
-        await ScreenRecorder.recoveryAvailability(of: file ?? temp, volume: volume) == .unavailable
-      } else { false }
+          file == nil && volume?["lineage"] != nil
+            ? true
+            : await ScreenRecorder.recoveryAvailability(of: file ?? temp, volume: volume)
+              == .unavailable
+        } else { false }
       if pending {
         ScreenRecorder.preserveRecordingVolume(volume, for: file ?? temp, defaults: defaults, medium: .audio)
       }
@@ -661,6 +665,7 @@ final class AudioRecorder: NSObject {
         file: file, moved: moved, moveDenied: denied, duration: duration, reason: reason,
         region: region)
       result.microphoneDenied = microphoneDenied
+      if let file, let identity { result.deliveryIdentities[file] = identity }
       result.recoveryPending = pending
       if pending { result.deferredSingleTranscript = file ?? temp }
       if moved { result.poster = Self.waveform(levels.envelope) }

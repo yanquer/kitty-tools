@@ -544,7 +544,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             "\(FlyCard.Badge.saved(saved.url).title)", detail: "\(saved.url.lastPathComponent)",
             leading: Island.thumbnail(of: image), actions: .file(saved.url))
         case .saveAs: await saveImageAs(image, scale: scale, fallbackTicket: clipboard?.ticket)
-        case .recognize: await copyRecognizedText(in: image)
+        case .recognize: await copyRecognizedText(in: image, ticket: clipboard?.ticket)
         case .inspect: showRecognition(image)
         case .translate: await translateInPanel(image)
         case .pin: break
@@ -1534,9 +1534,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
     actions.recognize = { [unowned self] item in
+      let ticket = nextCopy()
       Task {
         guard let image = await shotHistory.composed(item) else { return missingShot() }
-        await copyRecognizedText(in: image)
+        await copyRecognizedText(in: image, ticket: ticket)
       }
     }
     actions.inspect = { [unowned self] item in
@@ -1560,11 +1561,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // （修剪版取它自己的最后一帧，取不到才用这张）
     actions.convert = { [unowned self] item, job in
       guard let path = item.filePath, ShotHistory.fileExists(item) else { return missingShotFile() }
+      let media = URL(filePath: path)
+      let revision = TranscriptFiles.RecordingFileIdentity.readNow(media)?.associationKey
       Task {
         let poster = job == .gif ? nil : await shotHistory.thumbnail(for: item.id)
-        job.start(URL(filePath: path), poster: poster, island: island) { [unowned self] output in
+        guard ShotHistory.fileExists(item) else { return missingShotFile() }
+        job.start(media, poster: poster, island: island, expectedRevision: revision) {
+          [unowned self] output in
+          guard let identity = output.identity else { return }
           Task {
-            await shotHistory.record(file: output.file, poster: output.poster, kind: job.kind)
+            await shotHistory.record(
+              file: output.file, poster: output.poster, kind: job.kind, expected: identity)
           }
         }
       }

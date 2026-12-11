@@ -177,6 +177,7 @@ struct ScreenRecorderTests {
 
     let broken = folder.appending(path: "录屏 \(UUID()).mp4")
     try Data().write(to: broken)
+    ScreenRecorder.rememberRecordingIdentity(for: broken, defaults: defaults, medium: .screen)
     defaults.set(broken.path, forKey: Prefs.screenRecordingInProgress)
     let found = try #require(await ScreenRecorder.recover(into: saved, defaults: defaults))
     #expect(found.title == "上次录屏没有正常结束，文件打不开")

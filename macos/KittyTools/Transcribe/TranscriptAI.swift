@@ -492,11 +492,13 @@ extension TranscribeCenter {
   }
 
   /// 开始纠错 / 总结前：那份 .md 在别处改过（修改时间变了）就先读回来，用户在编辑器里改的字不被旧的盖掉
-  private func reloadIfChanged(_ document: TranscriptDocument) async {
-    guard let url = document.saved else { return }
+  func reloadIfChanged(_ document: TranscriptDocument) async {
+    guard let url = document.saved, let revision = document.mediaRevision else { return }
     let modified = await TranscriptFiles.modified(url)
     guard let modified, modified != document.savedModified,
-      let transcript = await TranscriptFiles.reload(url, for: document.media)
+      let transcript = await TranscriptFiles.reload(
+        url, for: document.media, expectedRevision: revision),
+      isCurrent(document)
     else { return }
     document.adopt(transcript)
     document.savedModified = modified

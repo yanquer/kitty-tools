@@ -7,6 +7,638 @@ import Testing
 @testable import KittyTools
 
 struct RecordingJoinTests {
+  /// 原票据仍活跃时，离线成品或换成另一文件的源都不能被当作一轮新移动。
+  @Test(arguments: ["screen", "audio", "gif"], [false, true])
+  func recoveryWaitsForExistingDelivery(_ mode: String, replacedSource: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let saved = root.appending(path: "new-target")
+    try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
+    let source = try await Self.segment(in: root, seconds: 0.4, videoUntil: 0.4, color: (30, 50, 90))
+    let target = root.appending(path: mode == "audio" ? "already.m4a" : "already.mp4")
+    let held = root.appending(path: "held.mp4")
+    try FileManager.default.copyItem(at: source, to: target)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(source))
+    let checksum = try #require(await FileHash.digest(of: source, kind: .sha256))
+    let medium: ScreenRecorder.Medium = mode == "audio" ? .audio : .screen
+    var delivery = TranscriptFiles.RecordingDelivery(
+      source: source, destination: target, volume: nil, audio: medium == .audio,
+      identity: identity, digest: checksum)
+    if replacedSource {
+      try FileManager.default.moveItem(at: source, to: held)
+      try FileManager.default.copyItem(at: held, to: source)
+    } else {
+      // 不存在的卷身份使已有成品暂时无法确认，快速保存此时已经指向新目录。
+      delivery.destinationVolume = ["root": root.path, "uuid": UUID().uuidString]
+    }
+    try await TranscriptFiles.saveRecordingDelivery(delivery, in: root)
+    try await TranscriptFiles.saveRecoveryDraft(Self.draft("original"), for: source, in: root)
+    let suite = "kitty-pending-target-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    if mode == "gif" {
+      await ScreenRecorder.rememberPendingGIF(source, defaults: defaults)
+    } else {
+      defaults.set(source.path, forKey: medium.inProgressKey)
+      _ = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: medium)
+    }
+    func retry(_ prefs: UserDefaults, into destination: URL) async {
+      if mode == "gif" {
+        _ = await ScreenRecorder.recoverPendingGIFs(
+          ScreenRecorder.pendingGIFSources(defaults: prefs), into: destination, defaults: prefs, dataDirectory: root)
+      } else {
+        let jobs = ScreenRecorder.pendingRecordingRecovery(defaults: prefs, medium: medium)
+        _ = await ScreenRecorder.recoverRecordings(
+          jobs, into: destination, defaults: prefs, medium: medium, dataDirectory: root)
+      }
+    }
+    let currentSource = try #require(await TranscriptFiles.RecordingFileIdentity.read(source))
+    await retry(defaults, into: saved)
+    #expect(await TranscriptFiles.RecordingFileIdentity.read(source) == currentSource)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path).isEmpty)
+    #expect(try Self.deliveryCount(in: root) == 1)
+    guard FileManager.default.fileExists(atPath: source.path) else { return }
+    if replacedSource {
+      try FileManager.default.removeItem(at: source)
+      try FileManager.default.moveItem(at: held, to: source)
+    } else {
+      // 模拟原目标卷重新可读。
+      delivery.destinationVolume = nil
+      try await TranscriptFiles.saveRecordingDelivery(delivery, in: root)
+      if mode == "audio" {
+        // 录音覆盖写了票据但还未复制时中断，仍应使用票据目标。
+        try FileManager.default.removeItem(at: target)
+      }
+    }
+    let reopened = try #require(UserDefaults(suiteName: suite))
+    await retry(reopened, into: root.appending(path: "new-target-missing"))
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = reopened
+    for _ in 0..<2 {
+      await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+        await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+      }
+    }
+    #expect(!FileManager.default.fileExists(atPath: source.path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path).isEmpty)
+    #expect(await FileHash.digest(of: target, kind: .sha256) == checksum)
+    #expect(await TranscriptFiles.existing(for: target, dataDirectory: root)?.1.plainText == "original")
+    let reread = try AppDelegate.Stores(in: root)
+    #expect(reread.shots.items.map(\.filePath) == [target.path])
+    #expect(try Self.deliveryCount(in: root) == 0)
+    #expect(ScreenRecorder.pendingRecordingRecovery(defaults: reopened, medium: medium).isEmpty)
+    #expect(ScreenRecorder.pendingGIFSources(defaults: reopened).isEmpty)
+  }
+
+  /// 在移动票据创建前恢复或放弃时，同卷换件仍不能被移动或清理。
+  @Test(arguments: [ScreenRecorder.Medium.screen, .audio], [false, true])
+  func preDeliveryRecoveryOrDiscardRejectsReplacement(
+    _ medium: ScreenRecorder.Medium, _ discard: Bool
+  ) async throws {
+    let directory = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let output = directory.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let source = try await Self.segment(in: directory, seconds: 0.5, videoUntil: 0.5, color: (0, 100, 210))
+    let work = directory.appending(path: "offline").appending(path: source.lastPathComponent)
+    let original = try Data(contentsOf: source)
+    let preserved = directory.appending(path: "original.mp4")
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(source))
+    let lineage = try #require(identity.lineageKey)
+    let suite = "kitty-pre-delivery-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    ScreenRecorder.preserveRecordingVolume(
+      ["root": work.deletingLastPathComponent().path, "uuid": "same-volume", "lineage": lineage],
+      for: work, defaults: defaults, medium: medium)
+    defaults.set(work.path, forKey: medium.inProgressKey)
+    let jobs: [String]
+    if discard {
+      ScreenRecorder.stageDiscardedRecording([work], defaults: defaults, medium: medium)
+      await ScreenRecorder.removeDiscardedRecordings(
+        defaults: defaults, medium: medium, locating: { ($0, $1, .unavailable) })
+      jobs = []
+    } else {
+      jobs = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: medium)
+    }
+    try FileManager.default.moveItem(at: source, to: preserved)
+    let replacement = try await Self.segment(
+      in: directory, seconds: 0.5, videoUntil: 0.5, color: (150, 40, 80))
+    let bytes = try Data(contentsOf: replacement)
+    try FileManager.default.moveItem(at: replacement, to: source)
+    let reread = try #require(UserDefaults(suiteName: suite))
+    let locate: @Sendable (URL, [String: String]?) async -> ScreenRecorder.RecoverySource = { file, volume in
+      if file == work, volume?["uuid"] == "same-volume" { return (source, nil, .present) }
+      return await ScreenRecorder.locateRecoverySource(file, volume: volume)
+    }
+    if discard {
+      await ScreenRecorder.removeDiscardedRecordings(defaults: reread, medium: medium, locating: locate)
+    } else {
+      _ = await ScreenRecorder.recoverRecordings(
+        jobs, into: output, defaults: reread, medium: medium, locating: locate)
+    }
+    #expect((try? Data(contentsOf: source)) == bytes)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+    // 同卷原节点恢复后，前一轮保留的任务能继续。
+    guard (try? Data(contentsOf: source)) == bytes else { return }
+    try FileManager.default.moveItem(at: source, to: replacement)
+    try FileManager.default.moveItem(at: preserved, to: source)
+    #expect(try Data(contentsOf: source) == original)
+    if discard {
+      await ScreenRecorder.removeDiscardedRecordings(defaults: reread, medium: medium, locating: locate)
+    } else {
+      _ = await ScreenRecorder.recoverRecordings(
+        jobs, into: output, defaults: reread, medium: medium, locating: locate)
+      #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 1)
+    }
+    #expect(!FileManager.default.fileExists(atPath: source.path))
+    #expect(try Data(contentsOf: replacement) == bytes)
+  }
+
+  @Test(arguments: [false, true])
+  func legacyPathDoesNotAuthorizeMovingOrDeleting(_ discard: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = try await Self.segment(in: root, seconds: 0.5, videoUntil: 0.5, color: (10, 70, 110))
+    let bytes = try Data(contentsOf: file)
+    let output = root.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let name = "kitty-legacy-path-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    defaults.set(file.path, forKey: Prefs.screenRecordingInProgress)
+    if discard {
+      ScreenRecorder.stageDiscardedRecording([file], defaults: defaults, medium: .screen)
+      await ScreenRecorder.removeDiscardedRecordings(defaults: defaults, medium: .screen)
+      #expect(defaults.stringArray(forKey: Prefs.screenRecordingInProgress + ".discard") == [file.path])
+    } else {
+      let jobs = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: .screen)
+      _ = await ScreenRecorder.recoverRecordings(jobs, into: output, defaults: defaults, medium: .screen)
+      #expect(ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen) == jobs)
+    }
+    #expect((try? Data(contentsOf: file)) == bytes)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+  }
+
+  /// 用真实 GIF 编码及启动恢复验证落盘之后的重启，删除失败的那一轮也要可续跑。
+  @Test(arguments: [false, true])
+  func publishedGIFResumesOnlyCleanup(_ failFirstRemoval: Bool) async throws {
+    let directory = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let source = try await Self.segment(
+      in: directory, seconds: 0.5, videoUntil: 0.5, color: (60, 95, 150))
+    let output = directory.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let gif = output.appending(path: "published.gif")
+    let suite = "kitty-published-gif-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    await ScreenRecorder.rememberPendingGIF(source, defaults: defaults)
+    let revision = try #require(await TranscriptFiles.RecordingFileIdentity.read(source)?.associationKey)
+    _ = try await VideoExport.publishGIF(
+      from: source, to: gif, expectedRevision: revision, recordingDeliveryDirectory: directory)
+    let digest = try #require(await FileHash.digest(of: gif, kind: .sha256))
+    let reopened = try #require(UserDefaults(suiteName: suite))
+    let app = AppDelegate()
+    app.stores = try .init(in: directory)
+    app.shotHistory.defaults = reopened
+    for round in 0..<3 {
+      _ = await ScreenRecorder.recoverPendingGIFs(
+        ScreenRecorder.pendingGIFSources(defaults: reopened), into: output, defaults: reopened,
+        dataDirectory: directory, removingGIFSource: { file in
+          #expect(file == source)
+          if failFirstRemoval && round == 0 { throw CocoaError(.fileWriteNoPermission) }
+          try FileManager.default.removeItem(at: file)
+        }, registerGIF: { file, expected in
+          await app.registerRecoveredGIF(file, expected: expected)
+        })
+      if failFirstRemoval && round == 0 {
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        #expect(ScreenRecorder.pendingGIFSources(defaults: reopened) == [source])
+      }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path) == [gif.lastPathComponent])
+    #expect(await FileHash.digest(of: gif, kind: .sha256) == digest)
+    #expect(try AppDelegate.Stores(in: directory).shots.items.map(\.filePath) == [gif.path])
+    #expect(!FileManager.default.fileExists(atPath: source.path))
+    #expect(ScreenRecorder.pendingGIFSources(defaults: reopened).isEmpty)
+  }
+
+  @Test(arguments: [false, true])
+  func pendingGIFFallsBackToMP4WhenPublishingFails(_ active: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = try await Self.segment(
+      in: root, seconds: 0.5, videoUntil: 0.5, color: (60, 100, 150))
+    let digest = try #require(await FileHash.digest(of: source, kind: .sha256))
+    let output = root.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let target = root.appending(path: "unavailable").appending(path: "final.gif")
+    let suite = "kitty-gif-fallback-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    await ScreenRecorder.rememberPendingGIF(source, defaults: defaults)
+    let revision = try #require(await TranscriptFiles.RecordingFileIdentity.read(source)?.associationKey)
+    do {
+      _ = try await VideoExport.publishGIF(
+        from: source, to: target, expectedRevision: revision, recordingDeliveryDirectory: root)
+      Issue.record("目标目录无效时应停止发布 GIF")
+    } catch {}
+    let reopened = try #require(UserDefaults(suiteName: suite))
+    let activeOutput: URL?
+    if active {
+      let saved = await ScreenRecorder.settle(
+        source, into: output, medium: .screen, keeps: true, expectedRevision: revision,
+        dataDirectory: root)
+      let destination = try #require(saved.file)
+      let identity = try #require(saved.identity)
+      activeOutput = destination
+      // 正常回退的历史已提交，重启的交接应认出同一条。
+      let current = AppDelegate()
+      current.stores = try .init(in: root)
+      current.shotHistory.defaults = reopened
+      #expect(await current.shotHistory.record(file: destination, poster: nil, kind: .video, expected: identity) != nil)
+    } else {
+      activeOutput = nil
+    }
+    let recovered = await ScreenRecorder.recoverPendingGIFs(
+      ScreenRecorder.pendingGIFSources(defaults: reopened), into: output, defaults: reopened,
+      dataDirectory: root)
+    let media = try #require(activeOutput ?? recovered.first.map { output.appending(path: $0.detail) })
+    #expect(media.pathExtension == "mp4")
+    #expect(await FileHash.digest(of: media, kind: .sha256) == digest)
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    #expect(!FileManager.default.fileExists(atPath: source.path))
+    #expect(ScreenRecorder.pendingGIFSources(defaults: reopened).isEmpty)
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = reopened
+    await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+      await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+    }
+    #expect(try AppDelegate.Stores(in: root).shots.items.map(\.filePath) == [media.path])
+    #expect(try Self.deliveryCount(in: root) == 0)
+  }
+
+  /// 输出期间路径换成另一文件时，已渲染的 GIF 也不能发布。
+  @Test func gifExportRejectsAReplacedSourceBeforePublishing() async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = try await Self.segment(
+      in: root, seconds: 0.4, videoUntil: 0.4, color: (50, 80, 140))
+    let replacement = try await Self.segment(
+      in: root, seconds: 0.4, videoUntil: 0.4, color: (10, 60, 20))
+    let target = root.appending(path: "result.gif")
+    let revision = try #require(
+      await TranscriptFiles.RecordingFileIdentity.read(source)?.associationKey)
+    var changed = false
+    do {
+      _ = try await VideoExport.publishGIF(from: source, to: target, expectedRevision: revision) {
+        percent in
+        guard percent >= 50, !changed else { return }
+        do {
+          try Data(contentsOf: replacement).write(to: source, options: .atomic)
+          changed = true
+        } catch { Issue.record(error) }
+      }
+      Issue.record("输入媒体已换，GIF 不应发布")
+    } catch {
+      #expect(error.localizedDescription == String(localized: "文件已经不在了"))
+    }
+    #expect(changed)
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    #expect(
+      try FileManager.default.contentsOfDirectory(atPath: root.path).allSatisfy {
+        !$0.hasSuffix(".gif")
+      })
+  }
+
+  /// 恢复登记使用真实 App 回调和 SQLite，拒绝写入时票据必须留到重试。
+  @Test func deliveryWaitsForPersistedHistory() async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appending(path: "work.m4a")
+    let target = root.appending(path: "saved.m4a")
+    try Data("recording sample".utf8).write(to: target)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(target))
+    try await TranscriptFiles.saveRecordingDelivery(
+      .init(
+        source: source, destination: target, volume: nil, audio: true, moved: true,
+        identity: identity),
+      in: root)
+    let suite = "kitty-delivery-insert-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    let databasePath = root.appending(path: Backup.databaseName).path
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = defaults
+    let db = try Database(path: databasePath)
+    try db.execute(
+      "CREATE TRIGGER fail_history BEFORE INSERT ON shots BEGIN SELECT RAISE(ABORT, 'fault'); END")
+    await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+      await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+    }
+    #expect(app.shotHistory.items.isEmpty)
+    #expect(try Self.deliveryCount(in: root) == 1)
+    #expect(try db.query("SELECT id FROM shots", row: { $0.text(0) }).isEmpty)
+    try db.execute("DROP TRIGGER fail_history")
+    let reopened = AppDelegate()
+    reopened.stores = try .init(in: root)
+    reopened.shotHistory.defaults = defaults
+    for _ in 0..<2 {
+      await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+        await reopened.registerRecoveredRecording(file, audio: audio, expected: expected)
+      }
+    }
+    let reread = try AppDelegate.Stores(in: root)
+    #expect(reread.shots.items.map(\.filePath) == [target.path])
+    #expect(try Self.deliveryCount(in: root) == 0)
+  }
+
+  /// 同名旧录制与没有身份的旧行 / 文字稿都不能确认新成品已经登记。
+  @Test(arguments: [false, true])
+  func reusedDestinationKeepsOldHistoryAndTranscript(legacy: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = root.appending(path: "work.m4a")
+    let target = root.appending(path: "same.m4a")
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    let suite = "kitty-delivery-reuse-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    app.shotHistory.defaults = defaults
+    if !legacy { try Data("old recording".utf8).write(to: target) }
+    let oldID = try #require(await app.shotHistory.record(file: target, poster: nil, kind: .audio))
+    let snapshot = try #require(app.shotHistory.item(oldID))
+    let oldDraft = Self.draft("old transcript")
+    let oldTranscript = TranscriptFiles.sidecar(for: target)
+    if legacy {
+      try Data(oldDraft.markdown(title: "same", language: "English").utf8).write(to: oldTranscript)
+    } else {
+      _ = try await TranscriptFiles.write(
+        oldDraft.markdown(title: "same", language: "English"), for: target, dataDirectory: root)
+    }
+    let oldBytes = try Data(contentsOf: oldTranscript)
+    try Data("replacement recording".utf8).write(to: target, options: .atomic)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(target))
+    for _ in 0..<2 {
+      try await TranscriptFiles.saveRecoveryDraft(
+        Self.draft("new transcript"), for: source, in: root)
+      try await TranscriptFiles.saveRecordingDelivery(
+        .init(
+          source: source, destination: target, volume: nil, audio: true, moved: true,
+          identity: identity),
+        in: root)
+      await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+        await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+      }
+    }
+    let reread = try AppDelegate.Stores(in: root)
+    #expect(reread.shots.items.count == 2)
+    let old = try #require(reread.shots.items.first(where: { $0.id == oldID }))
+    let current = try #require(reread.shots.items.first(where: { $0.id != oldID }))
+    #expect(!ShotHistory.fileExists(old))
+    let dragged = reread.shots.dragFileNow(for: old)
+    defer {
+      if let dragged, dragged != target, ShotHistory.isDisposable(dragged) {
+        try? FileManager.default.removeItem(at: dragged.deletingLastPathComponent())
+      }
+    }
+    #expect(dragged == nil)
+    let delayedDrag = await reread.shots.dragFile(for: snapshot)
+    defer {
+      if let delayedDrag, ShotHistory.isDisposable(delayedDrag) {
+        try? FileManager.default.removeItem(at: delayedDrag.deletingLastPathComponent())
+      }
+    }
+    #expect(delayedDrag == nil)
+    #expect(ShotHistory.revealedFiles([old, current]) == [target])
+    #expect(try Data(contentsOf: oldTranscript) == oldBytes)
+    let restored = try #require(await TranscriptFiles.existing(for: target, dataDirectory: root))
+    #expect(restored.0 != oldTranscript && restored.1.plainText == "new transcript")
+    #expect(try Self.deliveryCount(in: root) == 0)
+    try FileManager.default.removeItem(at: restored.0)
+    #expect(await TranscriptFiles.existing(for: target, dataDirectory: root) == nil)
+  }
+
+  /// 原地编辑保留历史文件关联，替换文件仍被拒绝。字幕继续校验具体内容版本。
+  @Test func historyRecognizesAnInPlaceMediaEdit() async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let media = root.appending(path: "edited.m4a")
+    try Data("original timeline".utf8).write(to: media)
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    let suite = "kitty-history-edit-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    app.shotHistory.defaults = defaults
+    let id = try #require(await app.shotHistory.record(file: media, poster: nil, kind: .audio))
+    let transcript = try await TranscriptFiles.write(
+      Self.draft("original notes").markdown(title: "edited", language: "English"),
+      for: media, dataDirectory: root)
+    let handle = try FileHandle(forWritingTo: media)
+    try handle.seekToEnd()
+    try handle.write(contentsOf: Data("edited timeline".utf8))
+    try handle.close()
+    let reread = try AppDelegate.Stores(in: root)
+    let item = try #require(reread.shots.item(id))
+    #expect(ShotHistory.fileExists(item))
+    #expect(ShotHistory.revealedFiles([item]) == [media])
+    #expect(await TranscriptFiles.existing(for: media, dataDirectory: root) == nil)
+    #expect(try String(contentsOf: transcript, encoding: .utf8).contains("original notes"))
+    try Data("another recording".utf8).write(to: media, options: .atomic)
+    #expect(!ShotHistory.fileExists(item))
+  }
+
+  /// 待转 GIF 还没有交接票据时，也要拒绝启动时或媒体读取过程中换上的另一份录像。
+  @Test(arguments: [false, true])
+  func pendingGIFDoesNotMoveASubstituteBeforeDelivery(_ replaceDuringRead: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let source = try await Self.segment(in: root, seconds: 0.5, videoUntil: 0.5, color: (20, 60, 130))
+    let replacement = try await Self.segment(in: root, seconds: 0.5, videoUntil: 0.5, color: (130, 60, 20))
+    let bytes = try Data(contentsOf: replacement)
+    let output = root.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let suite = "kitty-pending-gif-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    await ScreenRecorder.rememberPendingGIF(source, defaults: defaults)
+    if !replaceDuringRead { try bytes.write(to: source, options: .atomic) }
+
+    let notices = await ScreenRecorder.recoverPendingGIFs(
+      ScreenRecorder.pendingGIFSources(defaults: defaults), into: output, defaults: defaults,
+      dataDirectory: root, checking: { file in
+        #expect(replaceDuringRead && file == source)
+        try bytes.write(to: file, options: .atomic)
+        return true
+      })
+    #expect(notices.isEmpty)
+    #expect(try Data(contentsOf: source) == bytes)
+    #expect(ScreenRecorder.pendingGIFSources(defaults: defaults) == [source])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: root.appending(path: "recording-recovery").path))
+  }
+
+  /// 第一次重挂载后复制成功又中断，第二次仍能从最近的路径取回票据。
+  @Test func gifRecoversAcrossTwoMountPathChanges() async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let oldRoot = root.appending(path: "mount-a")
+    let second = root.appending(path: "mount-b")
+    let third = root.appending(path: "mount-c")
+    let saved = root.appending(path: "saved")
+    for url in [second, third, saved] {
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    }
+    let source = try await Self.segment(in: second, seconds: 0.6, videoUntil: 0.6, color: (8, 90, 200))
+    let original = oldRoot.appending(path: source.lastPathComponent)
+    let finalSource = third.appending(path: source.lastPathComponent)
+    let final = saved.appending(path: "already.mp4")
+    let suite = "kitty-double-mount-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    let oldVolume = ["root": oldRoot.path, "uuid": "fixture"]
+    await ScreenRecorder.rememberPendingGIF(original, defaults: defaults, sourceVolume: oldVolume)
+    try await TranscriptFiles.saveRecoveryDraft(Self.draft("carried"), for: original, in: root)
+    _ = await ScreenRecorder.recoverPendingGIFs(
+      [original], into: saved, defaults: defaults, dataDirectory: root,
+      locating: { path, _ in
+        path == original ? (source, nil, .present) : (path, nil, .missing)
+      },
+      checking: { _ in throw CocoaError(.fileReadUnknown) })
+    #expect(ScreenRecorder.pendingGIFSources(defaults: defaults) == [original])
+    try FileManager.default.copyItem(at: source, to: final)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(source))
+    let digest = try #require(await FileHash.digest(of: source, kind: .sha256))
+    try await TranscriptFiles.saveRecordingDelivery(
+      .init(source: source, destination: final, volume: nil, audio: false, identity: identity, digest: digest),
+      in: root)
+    try FileManager.default.moveItem(at: source, to: finalSource)
+    let reopened = try #require(UserDefaults(suiteName: suite))
+    _ = await ScreenRecorder.recoverPendingGIFs(
+      ScreenRecorder.pendingGIFSources(defaults: reopened), into: saved, defaults: reopened,
+      dataDirectory: root, locating: { path, _ in
+        path == original || path == source ? (finalSource, nil, .present) : (path, nil, .missing)
+      })
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = reopened
+    for _ in 0..<2 {
+      await TranscriptFiles.finishRecordingDeliveries(in: root) { file, audio, expected in
+        await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+      }
+    }
+    #expect(ScreenRecorder.pendingGIFSources(defaults: reopened).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path).sorted() == ["already.md", "already.mp4"])
+    #expect(await FileHash.digest(of: final, kind: .sha256) == digest)
+    #expect(await TranscriptFiles.existing(for: final, dataDirectory: root)?.1.plainText == "carried")
+    #expect(try AppDelegate.Stores(in: root).shots.items.map(\.filePath) == [final.path])
+    #expect(try Self.deliveryCount(in: root) == 0)
+  }
+
+  /// 已经复制的成品跨重挂载续跑，普通录制和待转 GIF 都只交付一次。
+  @Test(arguments: [false, true])
+  func interruptedMoveRemountsFromBothQueues(gif: Bool) async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let originalRoot = root.appending(path: "old-mount")
+    let newRoot = root.appending(path: "new-mount")
+    let saved = root.appending(path: "saved")
+    for directory in [newRoot, saved] {
+      try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    }
+    let remounted = try await Self.segment(
+      in: newRoot, seconds: 0.6, videoUntil: 0.6, color: (0, 100, 210))
+    let original = originalRoot.appending(path: remounted.lastPathComponent)
+    let target = saved.appending(path: "already.mp4")
+    try FileManager.default.copyItem(at: remounted, to: target)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(remounted))
+    let digest = try #require(await FileHash.digest(of: remounted, kind: .sha256))
+    let volume = ["root": originalRoot.path, "uuid": "fixture-volume"]
+    try await TranscriptFiles.saveRecordingDelivery(
+      .init(
+        source: original, destination: target, volume: volume, audio: false, identity: identity,
+        digest: digest),
+      in: root)
+    try await TranscriptFiles.saveRecoveryDraft(
+      Self.draft("same recording"), for: original, in: root)
+    let suite = "kitty-delivery-remount-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(true, forKey: Prefs.shotHistory)
+    let locating: @Sendable (URL, [String: String]?) async -> ScreenRecorder.RecoverySource = {
+      url, recorded in
+      guard url == original, let recorded, let mount = recorded["root"],
+        let uuid = recorded["uuid"],
+        let relocated = ScreenRecorder.relocatedRecoveryURL(
+          url, root: mount, uuid: uuid, mounted: [(newRoot, "fixture-volume")])
+      else { return await ScreenRecorder.locateRecoverySource(url, volume: recorded) }
+      return (relocated, nil, await ScreenRecorder.recoveryAvailability(of: relocated))
+    }
+    if gif {
+      await ScreenRecorder.rememberPendingGIF(original, defaults: defaults, sourceVolume: volume)
+      _ = await ScreenRecorder.recoverPendingGIFs(
+        [original], into: saved, defaults: defaults, dataDirectory: root, locating: locating)
+      #expect(ScreenRecorder.pendingGIFSources(defaults: defaults).isEmpty)
+    } else {
+      defaults.set(original.path, forKey: Prefs.screenRecordingInProgress)
+      ScreenRecorder.preserveRecordingVolume(
+        volume, for: original, defaults: defaults, medium: .screen)
+      let ids = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: .screen)
+      _ = await ScreenRecorder.recoverRecordings(
+        ids, into: saved, defaults: defaults, medium: .screen, dataDirectory: root,
+        locating: locating)
+      #expect(ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen).isEmpty)
+    }
+    let app = AppDelegate()
+    app.stores = try .init(in: root)
+    app.shotHistory.defaults = defaults
+    for _ in 0..<2 {
+      await TranscriptFiles.finishRecordingDeliveries(in: root, locating: locating) { file, audio, expected in
+        await app.registerRecoveredRecording(file, audio: audio, expected: expected)
+      }
+    }
+    let reopened = try AppDelegate.Stores(in: root)
+    #expect(!FileManager.default.fileExists(atPath: remounted.path))
+    #expect(
+      try FileManager.default.contentsOfDirectory(atPath: saved.path).sorted() == [
+        "already.md", "already.mp4",
+      ])
+    #expect(await FileHash.digest(of: target, kind: .sha256) == digest)
+    #expect(
+      await TranscriptFiles.existing(for: target, dataDirectory: root)?.1.plainText
+        == "same recording")
+    #expect(reopened.shots.items.map(\.filePath) == [target.path])
+    #expect(try Self.deliveryCount(in: root) == 0)
+  }
+
+  /// 生成可在实际交接入口读回的测试字幕。
+  private static func draft(_ text: String) -> Transcript {
+    Transcript(
+      locale: "en_US", segments: [.init(start: 0, end: 0.5, text: text)],
+      duration: 0.5, created: .now, summary: nil)
+  }
+
+  /// 检查实际留在恢复数据目录的票据。
+  private static func deliveryCount(in directory: URL) throws -> Int {
+    try FileManager.default.contentsOfDirectory(
+      atPath: directory.appending(path: "recording-recovery").path
+    )
+    .filter { $0.hasSuffix(".delivery") }.count
+  }
+
   /// 每段的起点和视频样本挪多少：起点是前几段时长的累加，挪 = 起点 +（播放时间 − 媒体时间）；几段的编码器各自重排，
   /// 下一段第一个解码时间排不下时整段往后推到刚好排得下（多一个 1/600 s），后面各段跟着推
   @Test func layoutKeepsDecodeOrder() {
@@ -124,6 +756,7 @@ struct RecordingJoinTests {
       try await Self.segment(in: folder, seconds: 0.6, videoUntil: 0.6, color: (220, 30, 30)),
       try await Self.segment(in: folder, seconds: 0.6, videoUntil: 0.3, color: (30, 30, 220)),
     ]
+    for file in parts { ScreenRecorder.rememberRecordingIdentity(for: file, defaults: defaults, medium: .screen) }
     defaults.set(parts[0].path, forKey: Prefs.screenRecordingInProgress)
     defaults.set(parts.map(\.path), forKey: Prefs.screenRecordingParts)
     let found = try #require(await ScreenRecorder.recover(into: saved, defaults: defaults))
@@ -151,12 +784,15 @@ struct RecordingJoinTests {
     let second = try await Self.segment(in: folder, seconds: 0.6, videoUntil: 0.6, color: (30, 30, 220))
     await ScreenRecorder.rememberPendingGIF(first, defaults: defaults)
     await ScreenRecorder.rememberPendingGIF(first, defaults: defaults)
+    ScreenRecorder.rememberRecordingIdentity(for: second, defaults: defaults, medium: .screen)
     defaults.set(second.path, forKey: Prefs.screenRecordingInProgress)
     #expect(await ScreenRecorder.recover(into: saved, defaults: defaults) != nil)
     #expect(defaults.stringArray(forKey: ScreenRecorder.pendingGIFKey) == [first.path])
     let pending = ScreenRecorder.pendingGIFSources(defaults: defaults)
     // 用现有的非挂载目录模拟挂载点退回系统卷，恢复不能就此删除记录。
-    defaults.set([first.path: ["root": folder.path]], forKey: ScreenRecorder.pendingGIFVolumesKey)
+    let revision = try #require(ScreenRecorder.pendingGIFRevision(first, defaults: defaults))
+    defaults.set(
+      [first.path: ["root": folder.path, "revision": revision]], forKey: ScreenRecorder.pendingGIFVolumesKey)
     #expect((await ScreenRecorder.recoverPendingGIFs(pending, into: saved, defaults: defaults)).isEmpty)
     #expect(ScreenRecorder.pendingGIFSources(defaults: defaults) == pending)
     await ScreenRecorder.rememberPendingGIF(first, defaults: defaults)
@@ -175,6 +811,7 @@ struct RecordingJoinTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let video = try await Self.segment(in: folder, seconds: 0.6, videoUntil: 0.6, color: (220, 30, 30))
+    ScreenRecorder.rememberRecordingIdentity(for: video, defaults: defaults, medium: .screen)
     defaults.set(video.path, forKey: Prefs.screenRecordingInProgress)
     let old = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: .screen)
     #expect(defaults.string(forKey: Prefs.screenRecordingInProgress) == nil)
@@ -239,6 +876,7 @@ struct RecordingJoinTests {
     #expect(await ScreenRecorder.recoverRecordings(queued, into: saved, defaults: defaults, medium: .screen).isEmpty)
     #expect(FileManager.default.fileExists(atPath: video.path))
     identity["uuid"] = actual.volumeUUIDString
+    identity["lineage"] = try #require(TranscriptFiles.RecordingFileIdentity.readNow(video)?.lineageKey)
     defaults.set([video.path: identity], forKey: volumes)
     #expect(
       await ScreenRecorder.recordingResumePaths(
@@ -270,6 +908,7 @@ struct RecordingJoinTests {
       try await TranscriptFiles.saveRecoveryDraft(draft, for: file, in: data)
     }
     defaults.set(output.path, forKey: Prefs.screenshotSaveDirectory)
+    for file in files { ScreenRecorder.rememberRecordingIdentity(for: file, defaults: defaults, medium: .screen) }
     defaults.set(files[0].path, forKey: Prefs.screenRecordingInProgress)
     defaults.set(files.map(\.path), forKey: Prefs.screenRecordingParts)
     let ids = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: .screen)
@@ -286,7 +925,7 @@ struct RecordingJoinTests {
     let notice = try #require(notices.first)
     let saved = output.appending(path: notice.detail)
     #expect(FileManager.default.fileExists(atPath: saved.path))
-    await TranscriptFiles.finishRecordingDeliveries(in: data) { file, audio in
+    await TranscriptFiles.finishRecordingDeliveries(in: data) { file, audio, _ in
       #expect(file == saved && !audio)
       return false
     }
@@ -294,11 +933,11 @@ struct RecordingJoinTests {
     #expect(transcript.segments.map(\.text) == ["part-0", "part-1"])
     // Markdown 沿用整秒时间戳，第二段必须落在首段之后。
     #expect(transcript.segments.last.map { $0.start >= 1 } == true)
-    await TranscriptFiles.finishRecordingDeliveries(in: data) { file, audio in
+    await TranscriptFiles.finishRecordingDeliveries(in: data) { file, audio, _ in
       #expect(file == saved && !audio)
       return true
     }
-    await TranscriptFiles.finishRecordingDeliveries(in: data) { _, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: data) { _, _, _ in
       Issue.record("已完成的恢复重复登记历史")
       return true
     }
@@ -317,7 +956,7 @@ struct RecordingJoinTests {
     try await TranscriptFiles.saveRecoveryDraft(draft, for: source, in: folder)
     try await TranscriptFiles.saveRecordingDelivery(
       .init(source: source, destination: target, volume: nil, audio: false), in: folder)
-    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _, _ in
       Issue.record("无证据证明目标属于原录制，却登记了历史")
       return true
     }
@@ -344,12 +983,12 @@ struct RecordingJoinTests {
     try FileManager.default.moveItem(at: source, to: target)
     @MainActor final class Deliveries { var urls: [URL] = [] }
     let recovered = Deliveries()
-    await TranscriptFiles.finishRecordingDeliveries(in: folder) { media, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: folder) { media, _, _ in
       recovered.urls.append(media)
       return true
     }
     #expect(recovered.urls == [target])
-    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _, _ in
       Issue.record("重试时不应再登记这份成品")
       return true
     }
@@ -364,7 +1003,7 @@ struct RecordingJoinTests {
     try Data("replacement".utf8).write(to: target)
     try await TranscriptFiles.saveRecordingDelivery(
       .init(source: source, destination: target, volume: nil, audio: false, moved: true), in: folder)
-    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: folder) { _, _, _ in
       Issue.record("目标身份未知，不能登记替换文件")
       return true
     }
@@ -400,14 +1039,54 @@ struct RecordingJoinTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: saved.path) == [target.lastPathComponent])
     #expect(await FileHash.digest(of: target, kind: .sha256) == digest)
     #expect(ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen).isEmpty)
-    await TranscriptFiles.finishRecordingDeliveries(in: root) { url, audio in
+    await TranscriptFiles.finishRecordingDeliveries(in: root) { url, audio, _ in
       #expect(url == target && !audio)
       return true
     }
-    await TranscriptFiles.finishRecordingDeliveries(in: root) { _, _ in
+    await TranscriptFiles.finishRecordingDeliveries(in: root) { _, _, _ in
       Issue.record("已交付的同一个成品不能重复登记")
       return false
     }
+  }
+
+  /// 已交付的分段仍须报告，另一段读失败时继续排队。
+  @Test func recoveredPartIsReportedWhileAnotherPartWaits() async throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try await Self.segment(in: root, seconds: 0.5, videoUntil: 0.5, color: (20, 60, 130))
+    let second = try await Self.segment(in: root, seconds: 0.5, videoUntil: 0.5, color: (130, 60, 20))
+    let output = root.appending(path: "saved")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: false)
+    let target = output.appending(path: "first.mp4")
+    try FileManager.default.copyItem(at: first, to: target)
+    let identity = try #require(await TranscriptFiles.RecordingFileIdentity.read(first))
+    let digest = try #require(await FileHash.digest(of: first, kind: .sha256))
+    try await TranscriptFiles.saveRecordingDelivery(
+      .init(source: first, destination: target, volume: nil, audio: false,
+        identity: identity, digest: digest), in: root)
+    let suite = "kitty-recovery-notice-\(UUID())"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    defer { defaults.removePersistentDomain(forName: suite) }
+    ScreenRecorder.rememberRecordingIdentity(for: second, defaults: defaults, medium: .screen)
+    defaults.set(first.path, forKey: Prefs.screenRecordingInProgress)
+    defaults.set([first.path, second.path], forKey: Prefs.screenRecordingParts)
+    let ids = ScreenRecorder.stageInterruptedRecordings(defaults: defaults, medium: .screen)
+    let partial = await ScreenRecorder.recoverRecordings(
+      ids, into: output, defaults: defaults, medium: .screen, checking: { file in
+        #expect(file == second)
+        throw CocoaError(.fileReadUnknown)
+      }, dataDirectory: root)
+    #expect(partial.first?.detail == target.lastPathComponent)
+    #expect(!FileManager.default.fileExists(atPath: first.path))
+    #expect(FileManager.default.fileExists(atPath: second.path))
+    #expect(ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen) == ids)
+
+    let final = await ScreenRecorder.recoverRecordings(
+      ids, into: output, defaults: defaults, medium: .screen, dataDirectory: root)
+    #expect(final.count == 1 && final.first?.detail != target.lastPathComponent)
+    #expect(ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen).isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: output.path).count == 2)
+    #expect(await FileHash.digest(of: target, kind: .sha256) == digest)
   }
 
   /// 写完成标记前中断后，旧挂载点离线，原卷新路径已确认源不存在。
@@ -437,7 +1116,7 @@ struct RecordingJoinTests {
           #expect(volume == originalVolume)
           return (relocated, originalVolume, state)
         }
-      ) { file, _ in
+      ) { file, _, _ in
         registration.files.append(file)
         return true
       }
@@ -463,7 +1142,8 @@ struct RecordingJoinTests {
     let suite = "kitty-recording-remount-\(UUID())"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let identity = ["root": old.path, "uuid": "recording-volume"]
+    let lineage = try #require(TranscriptFiles.RecordingFileIdentity.readNow(remounted)?.lineageKey)
+    let identity = ["root": old.path, "uuid": "recording-volume", "lineage": lineage]
     let remountedIdentity = ["root": current.path, "uuid": "recording-volume"]
     ScreenRecorder.preserveRecordingVolume(
       identity, for: original, defaults: defaults, medium: .screen)
@@ -488,7 +1168,7 @@ struct RecordingJoinTests {
     #expect(resumed.parts == [remounted] && resumed.directory.path == renamed.path)
     #expect(
       ScreenRecorder.recordingVolume(for: remounted, defaults: defaults, medium: .screen)
-        == remountedIdentity)
+        == remountedIdentity.merging(["lineage": lineage]) { _, value in value })
 
     defaults.set(original.path, forKey: Prefs.screenRecordingInProgress)
     ScreenRecorder.stageDiscardedRecording([original], defaults: defaults, medium: .screen)
@@ -562,6 +1242,7 @@ struct RecordingJoinTests {
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
     let file = try await Self.segment(in: folder, seconds: 0.6, videoUntil: 0.6, color: (220, 30, 30))
+    ScreenRecorder.rememberRecordingIdentity(for: file, defaults: defaults, medium: .screen)
     defaults.set(file.path, forKey: Prefs.screenRecordingInProgress)
     ScreenRecorder.finishRecordingRecovery([file], id: file.path, defaults: defaults, medium: .screen)
     let queued = ScreenRecorder.pendingRecordingRecovery(defaults: defaults, medium: .screen)

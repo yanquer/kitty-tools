@@ -220,6 +220,8 @@ nonisolated enum NoteSyncDisk {
       var secretAccessID: UUID?
     }
     var kinds: [String: KindEntry] = [:]
+    /// 近期已核对过的发布文件属性和摘要，避免每轮重读大附件。
+    var publicationFiles: [String: (stamp: Stamp, digest: String)] = [:]
   }
 
   /// 一个文件的属性（路径、文件号、改动时间、大小；同读缓存认「没变」的那几样）
@@ -228,10 +230,12 @@ nonisolated enum NoteSyncDisk {
     var file: UInt64?
     var modified: Date
     var size: Int
+    /// 发布轮次提供的内容指纹，可识别保持 inode、大小、时间的更新。
+    var digest: String?
 
     /// 路径按字节比（String 的 == 碰上中文的文件夹名要按 Unicode 等价慢慢比，一轮要比上万个）
     static func == (a: Stamp, b: Stamp) -> Bool {
-      a.file == b.file && a.modified == b.modified && a.size == b.size
+      a.file == b.file && a.modified == b.modified && a.size == b.size && a.digest == b.digest
         && SyncRecords.sameBytes(a.path, b.path)
     }
   }
@@ -277,7 +281,8 @@ nonisolated enum NoteSyncDisk {
   /// kinds：这一轮要合的几类（每台子文件夹里读它们的 `<类别>.json`）；device：本机的电脑编号（留下自己那几类的原样字节）
   @concurrent static func read(
     folder root: URL, cache old: Cache, kinds: [SyncRecords.Kind] = [], device me: String? = nil,
-    secretAccess: SecretSyncCipher.Access? = nil, waitsForDeviceInfo: Bool = false
+    secretAccess: SecretSyncCipher.Access? = nil, waitsForDeviceInfo: Bool = false,
+    localEpoch: Int? = nil, noteListing: @Sendable (URL) -> [String]? = entries
   ) async -> Snapshot {
     var snapshot = Snapshot()
     guard isDirectory(root) else {
@@ -297,7 +302,7 @@ nonisolated enum NoteSyncDisk {
       snapshot.stamps[part, default: []].append(
         Stamp(
           path: url.path, file: attributes.file, modified: attributes.modified,
-          size: attributes.size))
+          size: attributes.size, digest: snapshot.cache.publicationFiles[url.path]?.digest))
     }
     switch small(root.appending(path: NoteSyncFolder.markerName), as: NoteSyncFolder.Marker.self) {
     case .absent: break
@@ -315,13 +320,23 @@ nonisolated enum NoteSyncDisk {
       guard isDirectory(folder) else { continue }
       var device = NoteSyncFolder.Device()
       var seen: Date?
+      var verifiedInfo: NoteSyncFolder.DeviceInfo?
+      var verifiedPaths: Set<String>?
       let info = folder.appending(path: NoteSyncFolder.deviceInfoName)
       switch small(info, as: NoteSyncFolder.DeviceInfo.self) {
       case .absent:
-        if waitsForDeviceInfo, name != me {
-          if hasDevicePayload(folder) { snapshot.pendingCloudDevices.insert(name) }
-          // 预检会先创建空设备目录，两台同时加入时都可以写出设备记录。
-          continue
+        if waitsForDeviceInfo {
+          let controls =
+            name == me
+            && [iCloudReceipt, iCloudManifest].contains { file in
+              FileMoves.occupied(folder.appending(path: file))
+                || FileMoves.occupied(folder.appending(path: ".\(file).icloud"))
+            }
+          if name != me || controls {
+            if controls || hasDevicePayload(folder) { snapshot.pendingCloudDevices.insert(name) }
+            // 预检先创建空设备目录；本机有发布控制文件时仍须等设备记录。
+            continue
+          }
         }
       case .unreadable:
         snapshot.unreadableInfo.insert(name)
@@ -332,36 +347,83 @@ nonisolated enum NoteSyncDisk {
           continue
         }
       case .read(let described):
-        if waitsForDeviceInfo, !hasCurrentCloudDeviceRecord(in: folder, epoch: described.epoch) {
+        // 本机先记轮次再写文件。若上一次普通写入中断，本机可用已提交账本修复；对端仍等待。
+        let repairsOwnPublication = name == me && (localEpoch ?? 0) > (described.epoch ?? 0)
+        if waitsForDeviceInfo,
+          !repairsOwnPublication,
+          !hasCurrentCloudDeviceRecord(
+            described, in: folder, root: root, old: old, cache: &snapshot.cache,
+            verifiedPaths: &verifiedPaths)
+        {
           snapshot.pendingCloudDevices.insert(name)
           continue
         }
         device.name = described.name
         device.epoch = described.epoch
+        device.publication = described.publication
+        if waitsForDeviceInfo, described.publication != nil, !repairsOwnPublication {
+          verifiedInfo = described
+        }
       }
       if let attributes = attributes(info) {
         seen = attributes.modified
         stamp(notesPart, info, attributes)
       }
+      /// 受保护设备验证过的内容发生变化时，不能复用同文件属性的旧解析。
+      func reusable(_ url: URL) -> Bool {
+        guard verifiedInfo != nil else { return true }
+        guard let verified = snapshot.cache.publicationFiles[url.path] else { return false }
+        return old.publicationFiles[url.path]?.digest == verified.digest
+      }
+      var publicationChanged = false
+      func checkUnavailable(_ path: String) {
+        if verifiedPaths?.contains(path) == true { publicationChanged = true }
+      }
+      /// 从校验到读取之间文件可能又变化，解析前核对本次读取的字节。
+      func verifiedBytes(_ data: Data?, at url: URL) -> Data? {
+        guard verifiedInfo != nil else { return data }
+        if let data, let expected = snapshot.cache.publicationFiles[url.path],
+          publicationDigest(data) == expected.digest
+        {
+          return data
+        }
+        publicationChanged = true
+        return nil
+      }
       let erased = folder.appending(path: NoteSyncFolder.erasedName)
       switch state(of: erased, limit: maxErasedBytes) {
-      case .absent: device.erased = .read([:])
+      case .absent:
+        checkUnavailable(NoteSyncFolder.erasedName)
+        device.erased = .read([:])
       case .notHere:
+        checkUnavailable(NoteSyncFolder.erasedName)
         device.erased = .unreadable
         snapshot.downloading += 1
-      case .tooLarge: device.erased = .unreadable
+      case .tooLarge:
+        checkUnavailable(NoteSyncFolder.erasedName)
+        device.erased = .unreadable
       case .here(let attributes):
         seen = max(seen ?? attributes.modified, attributes.modified)
         stamp(notesPart, erased, attributes)
         device.erased =
-          coordinatedRead(erased).map(NoteSyncFolder.tombstones(from:)) ?? .unreadable
+          verifiedBytes(coordinatedRead(erased), at: erased).map(NoteSyncFolder.tombstones(from:))
+          ?? .unreadable
       }
       if device.erased == .unreadable || device.erased == .newer {
         snapshot.unsettled.insert(notesPart)
       }
-      let notes = folder.appending(path: NoteSyncFolder.notesName)
-      let files = entries(notes)
+      let notesName = NoteSyncFolder.notesName
+      let notes = folder.appending(path: notesName)
+      let files = noteListing(notes)
       if files == nil { snapshot.unsettled.insert(notesPart) }
+      if let verifiedPaths {
+        let listed = Set(
+          (files ?? []).filter { NoteSyncFolder.noteID(ofFileNamed: $0) != nil }
+            .map { "\(notesName)/\($0)" })
+        if files == nil || listed != verifiedPaths.filter({ $0.hasPrefix("\(notesName)/") }) {
+          publicationChanged = true
+        }
+      }
       for file in files ?? [] {
         // 旧式的占位文件（`.名字.icloud`）：那一条还没下载
         if file.hasPrefix("."), file.hasSuffix(".icloud") {
@@ -377,22 +439,26 @@ nonisolated enum NoteSyncDisk {
         guard let id = NoteSyncFolder.noteID(ofFileNamed: file) else { continue }
         let url = notes.appending(path: file)
         switch state(of: url, limit: NoteSyncFolder.maxNoteFileBytes) {
-        case .absent: continue
+        case .absent:
+          checkUnavailable("\(notesName)/\(file)")
+          continue
         case .notHere:
+          checkUnavailable("\(notesName)/\(file)")
           device.unreadable.insert(id)
           snapshot.downloading += 1
           snapshot.unsettled.insert(notesPart)
         case .tooLarge:
+          checkUnavailable("\(notesName)/\(file)")
           device.unreadable.insert(id)
           snapshot.unsettled.insert(notesPart)
         case .here(let attributes):
           if attributes.modified > (seen ?? .distantPast) { seen = attributes.modified }
           var entry: Cache.Entry?
           if let cached = old.files[url.path], cached.file == attributes.file,
-            cached.modified == attributes.modified, cached.size == attributes.size
+            cached.modified == attributes.modified, cached.size == attributes.size, reusable(url)
           {
             entry = cached
-          } else if let data = coordinatedRead(url) {
+          } else if let data = verifiedBytes(coordinatedRead(url), at: url) {
             let parsed = String(data: data, encoding: .utf8).flatMap {
               NoteSyncFolder.parse($0, fileID: id)
             }
@@ -417,12 +483,16 @@ nonisolated enum NoteSyncDisk {
         let part = kind.rawValue
         let url = folder.appending(path: kind.fileName)
         switch state(of: url, limit: maxErasedBytes) {
-        case .absent: continue
+        case .absent:
+          checkUnavailable(kind.fileName)
+          continue
         case .notHere:
+          checkUnavailable(kind.fileName)
           snapshot.kinds[kind, default: [:]][name] = .unreadable
           snapshot.downloading += 1
           snapshot.unsettled.insert(part)
         case .tooLarge:
+          checkUnavailable(kind.fileName)
           snapshot.kinds[kind, default: [:]][name] = .unreadable
           snapshot.unsettled.insert(part)
         case .here(let attributes):
@@ -431,12 +501,22 @@ nonisolated enum NoteSyncDisk {
           if let cached = old.kinds[url.path], cached.file == attributes.file,
             cached.modified == attributes.modified, cached.size == attributes.size,
             name != me || cached.bytes != nil,
-            kind != .secrets || cached.secretAccessID == secretAccess?.id
+            kind != .secrets || cached.secretAccessID == secretAccess?.id,
+            reusable(url)
           {
             entry = cached
           } else {
             do {
-              let data = try coordinatedReadChecked(url)
+              let bytes: Data
+              do {
+                bytes = try coordinatedReadChecked(url)
+              } catch {
+                checkUnavailable(kind.fileName)
+                throw error
+              }
+              guard let data = verifiedBytes(bytes, at: url) else {
+                throw CocoaError(.fileReadUnknown)
+              }
               let plain: Data
               if kind == .secrets {
                 guard let secretAccess else { throw SecretSyncCipher.Failure.disabled }
@@ -465,6 +545,26 @@ nonisolated enum NoteSyncDisk {
           }
         }
       }
+      // 读各文件期间也可能收到另一轮，交给合并之前再核对这一份发布。
+      if let verifiedInfo {
+        let checked = snapshot.cache
+        var finalPaths: Set<String>?
+        guard !publicationChanged,
+          case .read(let current) = small(info, as: NoteSyncFolder.DeviceInfo.self),
+          current == verifiedInfo,
+          hasCurrentCloudDeviceRecord(
+            current, in: folder, root: root, old: checked, cache: &snapshot.cache,
+            verifiedPaths: &finalPaths),
+          finalPaths == verifiedPaths
+        else {
+          for kind in kinds {
+            snapshot.kinds[kind]?[name] = nil
+            if name == me { snapshot.ownBytes[kind] = nil }
+          }
+          snapshot.pendingCloudDevices.insert(name)
+          continue
+        }
+      }
       snapshot.folder.devices[name] = device
       snapshot.peers.append(Peer(id: name, name: device.name, seen: seen))
     }
@@ -481,7 +581,8 @@ nonisolated enum NoteSyncDisk {
       let notes = entries(folder.appending(path: NoteSyncFolder.notesName))
     else { return true }
     let kinds = Set(
-      SyncRecords.Kind.allCases.map(\.fileName) + [NoteSyncFolder.erasedName, iCloudReceipt])
+      SyncRecords.Kind.allCases.map(\.fileName)
+        + [NoteSyncFolder.erasedName, iCloudReceipt, iCloudManifest])
     return files.contains { kinds.contains(downloadedName($0)) }
       || notes.contains { NoteSyncFolder.noteID(ofFileNamed: downloadedName($0)) != nil }
   }
@@ -492,18 +593,92 @@ nonisolated enum NoteSyncDisk {
       ? String(name.dropFirst().dropLast(".icloud".count)) : name
   }
 
-  /// 替换已有设备目录时，收到新发布的收据后不能再用上一轮 device.json 解读新文件。
-  private static func hasCurrentCloudDeviceRecord(in folder: URL, epoch: Int?) -> Bool {
+  /// 切换目录必须同时收到设备记录、发布清单、完整内容和附件。
+  private static func hasCurrentCloudDeviceRecord(
+    _ info: NoteSyncFolder.DeviceInfo, in folder: URL, root: URL, old: Cache, cache: inout Cache,
+    verifiedPaths: inout Set<String>?
+  ) -> Bool {
     let receipt = folder.appending(path: iCloudReceipt)
     switch state(of: receipt, limit: maxSmallBytes) {
-    case .absent: return true
+    case .absent: return info.publication == nil
     case .notHere, .tooLarge: return false
     case .here:
       guard let data = coordinatedRead(receipt), let published = decodeICloudReceipt(data) else {
         return false
       }
-      return published.epoch.map { (epoch ?? 0) >= $0 } ?? true
+      guard let epoch = published.epoch else { return info.publication == nil }
+      guard (info.epoch ?? 0) >= epoch else { return false }
+      // 旧端会把格式 2 的设备文件写回格式 1，即使只改设置、轮次未增加。
+      if published.deviceFormat == NoteSyncFolder.DeviceInfo.publicationFormat,
+        info.format == NoteSyncFolder.format, info.publication == nil
+      {
+        return true
+      }
+      if (info.epoch ?? 0) > epoch, info.publication == nil { return true }
+      guard let digest = published.manifestDigest else { return info.publication == nil }
+      guard info.publication == published.id,
+        let data = publicationBytes(folder.appending(path: iCloudManifest), limit: maxErasedBytes),
+        publicationDigest(data) == digest,
+        let manifest = try? JSONDecoder().decode(ICloudManifest.self, from: data),
+        let paths = publicationPaths(in: folder), paths == Set(manifest.files.keys)
+      else { return false }
+      var complete = true
+      for (path, digest) in manifest.files
+      where
+        !matchesPublicationFile(
+          folder.appending(path: path), digest: digest, old: old, cache: &cache)
+      {
+        complete = false
+      }
+      let shared = root.appending(path: NoteSyncFolder.imagesName)
+      for (name, digest) in manifest.images {
+        guard NoteImageStore.identifier(ofFileNamed: name) != nil,
+          matchesPublicationFile(
+            shared.appending(path: name), digest: digest, old: old, cache: &cache)
+        else { complete = false; continue }
+      }
+      if complete { verifiedPaths = paths }
+      return complete
     }
+  }
+
+  /// 清单包含当前设备目录实际管理的数据。旧文件仍可见时也要等待它消失。
+  private static func publicationPaths(in folder: URL) -> Set<String>? {
+    let notesName = NoteSyncFolder.notesName
+    guard let root = entries(folder), let notes = entries(folder.appending(path: notesName))
+    else { return nil }
+    let kinds = Set(SyncRecords.Kind.allCases.map(\.fileName) + [NoteSyncFolder.erasedName])
+    return Set(root.map(downloadedName).filter(kinds.contains))
+      .union(
+        notes.map(downloadedName).filter { NoteSyncFolder.noteID(ofFileNamed: $0) != nil }
+          .map { "\(notesName)/\($0)" })
+  }
+
+  /// 文件未下载时沿用系统下载请求，读取的字节有与原数据相同的体积限制。
+  private static func publicationBytes(_ url: URL, limit: Int) -> Data? {
+    guard case .here = state(of: url, limit: limit) else { return nil }
+    return coordinatedRead(url)
+  }
+
+  /// 按文件属性复用已验证的摘要，文件变化或未下载时重新核对。
+  private static func matchesPublicationFile(
+    _ url: URL, digest: String, old: Cache, cache: inout Cache
+  ) -> Bool {
+    guard case .here(let attributes) = state(of: url, limit: maxErasedBytes) else { return false }
+    let stamp = Stamp(
+      path: url.path, file: attributes.file, modified: attributes.modified, size: attributes.size)
+    let stable = Date.now.timeIntervalSince(attributes.modified) > 2 && attributes.file != nil
+    let previous = old.publicationFiles[url.path]
+    if !(stable && previous?.stamp == stamp && previous?.digest == digest) {
+      guard let data = coordinatedRead(url), publicationDigest(data) == digest else { return false }
+    }
+    cache.publicationFiles[url.path] = (stamp, digest)
+    return true
+  }
+
+  /// 与具体文件格式无关的完整内容摘要。
+  private static func publicationDigest(_ data: Data) -> String {
+    Signing.hex(SHA256.hash(data: data))
   }
 
   /// 电脑编号（子文件夹名）像不像：字母数字和减号，1–64 个
@@ -665,12 +840,8 @@ nonisolated enum NoteSyncDisk {
     }
     let written = await write(
       plan, folder: root, device: device, name: name, epoch: epoch, images: images,
-      kinds: kinds, secretAccess: secretAccess, stagingDevice: stage)
-    if written.problem == nil {
-      let receipt = try JSONEncoder().encode(ICloudReceipt(id: id, epoch: epoch))
-      try coordinatedWrite(receipt, to: stage.appending(path: iCloudReceipt))
-      keep = true
-    }
+      kinds: kinds, secretAccess: secretAccess, stagingDevice: stage, publication: id)
+    keep = written.problem == nil
     return written
   }
 
@@ -723,12 +894,87 @@ nonisolated enum NoteSyncDisk {
   }
 
   private static let iCloudReceipt = ".kitty-cutover"
+  private static let iCloudManifest = ".kitty-cutover-files"
   private static let stagedImages = ".kitty-images"
 
   /// 发布标记里同时保存交接身份和对应设备轮次。
   private struct ICloudReceipt: Codable {
     let id: UUID
     let epoch: Int?
+    var manifestDigest: String?
+    var deviceFormat: Int?
+  }
+
+  /// 发布时已经写完的设备数据和对应附件。路径仅取同步协议已知文件。
+  private struct ICloudManifest: Codable {
+    var files: [String: String] = [:]
+    var images: [String: String] = [:]
+  }
+
+  /// 在发布之前核对暂存数据，并列出便签引用的已知附件。
+  private static func prepareICloudManifest(
+    in stage: URL, root: URL, uploads: [NoteImages.Image]
+  ) throws -> ICloudManifest {
+    guard let paths = publicationPaths(in: stage) else { throw ICloudFailure.unavailable }
+    var manifest = ICloudManifest()
+    // 以前已经交付的附件在暂时不可见时也属于这一轮。原本就缺失的引用仍按旧格式处理。
+    let priorManifest = stage.appending(path: iCloudManifest)
+    let previous = publicationBytes(priorManifest, limit: maxErasedBytes)
+      .flatMap { try? JSONDecoder().decode(ICloudManifest.self, from: $0) }
+    let info = stage.appending(path: NoteSyncFolder.deviceInfoName)
+    if previous == nil, case .read(let device) = small(info, as: NoteSyncFolder.DeviceInfo.self),
+      device.publication != nil
+    {
+      throw ICloudFailure.unavailable
+    }
+    let knownImages = previous?.images ?? [:]
+    let uploaded = Set(uploads.map { "\($0.id.uuidString).\($0.ext)" })
+    var images = uploaded
+    let staged = stage.appending(path: stagedImages)
+    let shared = root.appending(path: NoteSyncFolder.imagesName)
+    for path in paths {
+      guard let data = publicationBytes(stage.appending(path: path), limit: maxErasedBytes)
+      else { throw ICloudFailure.unavailable }
+      manifest.files[path] = publicationDigest(data)
+      if path.hasPrefix(NoteSyncFolder.notesName + "/"),
+        let note = String(data: data, encoding: .utf8)
+      {
+        images.formUnion(
+          NoteImages.matches(in: note as NSString).map {
+            "\($0.image.id.uuidString).\($0.image.ext)"
+          })
+      }
+    }
+    for name in images {
+      let stagedFile = staged.appending(path: name)
+      let sharedFile = shared.appending(path: name)
+      if let data = publicationBytes(stagedFile, limit: NoteImageStore.maxFileBytes)
+        ?? publicationBytes(sharedFile, limit: NoteImageStore.maxFileBytes)
+      {
+        manifest.images[name] = publicationDigest(data)
+      } else if uploaded.contains(name) || knownImages[name] != nil
+        || FileMoves.occupied(sharedFile)
+        || FileMoves.occupied(shared.appending(path: ".\(name).icloud"))
+      {
+        throw ICloudFailure.unavailable
+      }
+    }
+    return manifest
+  }
+
+  /// 文件先到、清单和收据其次、设备记录最后。切换与后续受保护轮次使用同一发布规则。
+  private static func writeICloudManifest(
+    id: UUID, epoch: Int, in folder: URL, root: URL, uploads: [NoteImages.Image]
+  ) throws {
+    let manifest = try prepareICloudManifest(in: folder, root: root, uploads: uploads)
+    let data = try NoteSyncFolder.encoder.encode(manifest)
+    guard data.count <= maxErasedBytes else { throw ICloudFailure.unavailable }
+    try coordinatedWrite(data, to: folder.appending(path: iCloudManifest))
+    let receipt = ICloudReceipt(
+      id: id, epoch: epoch, manifestDigest: publicationDigest(data),
+      deviceFormat: NoteSyncFolder.DeviceInfo.publicationFormat)
+    try coordinatedWrite(
+      try JSONEncoder().encode(receipt), to: folder.appending(path: iCloudReceipt))
   }
 
   /// 旧版纯 UUID 收据仍可用于重启确认。
@@ -780,7 +1026,8 @@ nonisolated enum NoteSyncDisk {
   @concurrent static func write(
     _ plan: NoteSyncFolder.Publish, folder root: URL, device: String, name: String,
     epoch: Int, images: URL?, kinds: [SyncRecords.Kind: Data] = [:],
-    secretAccess: SecretSyncCipher.Access? = nil, stagingDevice: URL? = nil
+    secretAccess: SecretSyncCipher.Access? = nil, stagingDevice: URL? = nil,
+    publication: UUID? = nil
   ) async -> Written {
     var result = Written()
     func note(_ error: Error) {
@@ -884,11 +1131,23 @@ nonisolated enum NoteSyncDisk {
     }
     guard result.problem == nil else { return result }
     let info = mine.appending(path: NoteSyncFolder.deviceInfoName)
-    let described = NoteSyncFolder.DeviceInfo(name: name, epoch: epoch)
-    if case .read(let current) = small(info, as: NoteSyncFolder.DeviceInfo.self),
-      current == described
-    {
-      return result
+    var described = NoteSyncFolder.DeviceInfo(name: name, epoch: epoch, publication: publication)
+    if let publication {
+      do {
+        try writeICloudManifest(id: publication, epoch: epoch, in: mine, root: root, uploads: plan.uploads)
+        described.format = NoteSyncFolder.DeviceInfo.publicationFormat
+      } catch {
+        note(error)
+        return result
+      }
+    }
+    if case .read(let current) = small(info, as: NoteSyncFolder.DeviceInfo.self) {
+      // 周期轮次未前进时，不能因刷新设备名而丢掉仍在使用的切换清单。
+      if publication == nil, current.epoch == epoch {
+        described.publication = current.publication
+        described.format = current.format
+      }
+      if current == described { return result }
     }
     if let data = try? NoteSyncFolder.encoder.encode(described) {
       do { try coordinatedWrite(data, to: info) } catch { note(error) }

@@ -56,7 +56,8 @@ final class ShotShelf {
   /// 刘海岛（AppDelegate 给）：缩略图看起来没变的结果（再拷贝、存到同一个文件夹）、文件已不在时用它说
   var island: Island?
   /// 转出来的 GIF、压缩版也记进截图历史（AppDelegate 给，2026-10-26 拍板 B1）
-  var remember: (URL, CGImage?, ShotHistory.Kind) -> Void = { _, _, _ in }
+  var remember: (URL, CGImage?, ShotHistory.Kind, TranscriptFiles.RecordingFileIdentity) -> Void =
+    { _, _, _, _ in }
   /// 右键「在历史里看」：打开截图历史窗口（AppDelegate 给）。
   /// ponytail: 只打开窗口、不定位到这一条——最新的本来就排在最前面
   var openHistory: () -> Void = {}
@@ -113,31 +114,36 @@ final class ShotShelf {
   /// 时在角落淡入
   func add(
     recording url: URL, seconds: Int, audio: Bool = false, poster: CGImage?, source: CGRect,
-    at rect: CGRect, fadesIn: Bool, relatedFiles: [URL] = []
+    at rect: CGRect, fadesIn: Bool, relatedFiles: [URL] = [],
+    identities: [URL: TranscriptFiles.RecordingFileIdentity]? = nil
   ) {
     insert(at: rect, fadesIn: fadesIn) { screen, panel in
       ShelfCard(
         recording: url, seconds: seconds, audio: audio, poster: poster, source: source, rect: rect,
-        screen: screen, panel: panel, shelf: self, relatedFiles: relatedFiles)
+        screen: screen, panel: panel, shelf: self, relatedFiles: relatedFiles,
+        identities: identities)
     }
   }
 
   /// 录屏转成的 GIF（第 7 批）：没有飞行卡片交接，在角落 pop 出来（减弱动态效果时淡入），旧卡让位；first 是第一帧
-  func add(gif url: URL, first: CGImage, source: CGRect, at rect: CGRect) {
+  func add(
+    gif url: URL, first: CGImage, source: CGRect, at rect: CGRect,
+    expected: TranscriptFiles.RecordingFileIdentity? = nil
+  ) {
     insert(at: rect, fadesIn: Style.reduceMotion, popsIn: !Style.reduceMotion) { screen, panel in
       ShelfCard(
         file: .gif(url), poster: first, source: source, rect: rect, screen: screen, panel: panel,
-        shelf: self)
+        shelf: self, expected: expected)
     }
   }
 
   /// 压缩 / 修剪出来的录屏（第二轮体检 R1、第七轮体检 N5）：同 GIF 卡在角落 pop 出来、旧卡让位；压缩版（名字带「 压缩版」，
   /// 压缩版剪出来的也是）是一张不能再压的视频卡。图：压缩版用原卡那张（同一段画面的最后一帧），修剪版是它自己的最后一帧
-  func add(video url: URL, seconds: Int, poster: CGImage?, source: CGRect, at rect: CGRect) {
+  func add(video url: URL, seconds: Int, poster: CGImage?, source: CGRect, at rect: CGRect, expected: TranscriptFiles.RecordingFileIdentity? = nil) {
     insert(at: rect, fadesIn: Style.reduceMotion, popsIn: !Style.reduceMotion) { screen, panel in
       ShelfCard(
         file: .video(url, seconds: seconds), poster: poster, source: source, rect: rect,
-        screen: screen, panel: panel, shelf: self, isCompressed: VideoExport.isCompressed(url))
+        screen: screen, panel: panel, shelf: self, isCompressed: VideoExport.isCompressed(url), expected: expected)
     }
   }
 
@@ -147,19 +153,20 @@ final class ShotShelf {
     let notice = { [weak self] (text: String) -> Void in
       self?.island?.show("\(text)", tone: .warning)
     }
+    guard let revision = TranscriptFiles.RecordingFileIdentity.readNow(url)?.associationKey else { return }
     VideoTrimWindow.show(url, notice: notice) { [weak self] range in
       // 选的这一会儿原文件被删了：照历史那条路（AppDelegate.convert）先说清楚，别报成「没能修剪」（N5 评审）
       guard FileManager.default.fileExists(atPath: url.path) else {
         self?.island?.show("文件已经不在了", tone: .warning, symbol: "questionmark.folder")
         return
       }
-      VideoJob.trim(range).start(url, island: self?.island) { [weak self] output in
-        guard let self else { return }
-        remember(output.file, output.poster, .video)
+      VideoJob.trim(range).start(url, island: self?.island, expectedRevision: revision) { [weak self] output in
+        guard let self, let identity = output.identity else { return }
+        remember(output.file, output.poster, .video, identity)
         guard let corner = FlyCard.landingRect(for: rect, size: rect.size) else { return }
         add(
           video: output.file, seconds: output.seconds ?? 0, poster: output.poster, source: source,
-          at: corner)
+          at: corner, expected: identity)
       }
     }
   }
@@ -370,6 +377,8 @@ final class ShotShelf {
   /// 透明圆角带阴影的窗口截图（N1）：钉图时不套圆角和描边
   @ObservationIgnored private var isWindow = false
   @ObservationIgnored private var relatedRecordingFiles: [URL] = []
+  /// 卡片上的 URL 可能在显示期间被另一份文件占用。
+  @ObservationIgnored private var recordingIdentities: [URL: TranscriptFiles.RecordingFileIdentity] = [:]
   /// 触控板横扫：手指往右一共走了多远（往左是负的），和最近 0.1 s 里的（时刻, 走了多远）估松手时的手速
   @ObservationIgnored private var swipe: CGFloat = 0
   @ObservationIgnored private var swipeSamples: [ShelfMover.Sample] = []
@@ -406,7 +415,8 @@ final class ShotShelf {
   /// （和飞行卡片同样缩到卡片尺寸，交接时像素一样）
   init(
     file kind: Kind, poster: CGImage?, source: CGRect, rect: CGRect, screen: NSScreen?,
-    panel: NSPanel, shelf: ShotShelf, isCompressed: Bool = false
+    panel: NSPanel, shelf: ShotShelf, isCompressed: Bool = false,
+    expected: TranscriptFiles.RecordingFileIdentity? = nil
   ) {
     let backing = screen?.backingScaleFactor ?? 2
     self.kind = kind
@@ -424,17 +434,29 @@ final class ShotShelf {
     self.shelf = shelf
     mover = ShelfMover(panel: panel)
     fileURL = kind.file
+    if let file = kind.file {
+      recordingIdentities[file] = expected ?? TranscriptFiles.RecordingFileIdentity.readNow(file)
+    }
   }
 
   /// 录屏 / 录音（audio）
   convenience init(
     recording url: URL, seconds: Int, audio: Bool = false, poster: CGImage?, source: CGRect,
-    rect: CGRect, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf, relatedFiles: [URL] = []
+    rect: CGRect, screen: NSScreen?, panel: NSPanel, shelf: ShotShelf, relatedFiles: [URL] = [],
+    identities: [URL: TranscriptFiles.RecordingFileIdentity]? = nil
   ) {
     self.init(
       file: audio ? .audio(url, seconds: seconds) : .video(url, seconds: seconds), poster: poster,
       source: source, rect: rect, screen: screen, panel: panel, shelf: shelf)
-    relatedRecordingFiles = relatedFiles
+    if let identities {
+      recordingIdentities = identities
+      relatedRecordingFiles = relatedFiles.filter { identities[$0] != nil }
+    } else {
+      relatedRecordingFiles = relatedFiles
+      for file in relatedFiles where recordingIdentities[file] == nil {
+        recordingIdentities[file] = TranscriptFiles.RecordingFileIdentity.readNow(file)
+      }
+    }
   }
 
   /// 旁白里卡片的名字
@@ -646,10 +668,26 @@ final class ShotShelf {
 
   /// 存过的文件还在不在；被移走 / 删掉了用刘海说（访达、打开都会什么也不做）
   private func exists(_ url: URL) -> Bool {
-    guard !FileManager.default.fileExists(atPath: url.path) else { return true }
+    guard !hasOriginalFile(url) else { return true }
     shelf?.island?.show(
       "文件已不存在", detail: "\(url.lastPathComponent)", tone: .warning, symbol: "questionmark.folder")
     return false
+  }
+
+  /// 录制动作认原来的文件节点，仍允许同一节点原地编辑。
+  private func hasOriginalFile(_ url: URL) -> Bool {
+    Self.hasOriginalFile(url, expected: recordingIdentities[url])
+  }
+
+  /// 拖出文件由系统延后读取，关闭缩略图后仍按已捕获的身份判断。
+  private nonisolated static func hasOriginalFile(
+    _ url: URL, expected: TranscriptFiles.RecordingFileIdentity?
+  ) -> Bool {
+    guard let expected else {
+      return FileManager.default.fileExists(atPath: url.path)
+    }
+    guard let current = TranscriptFiles.RecordingFileIdentity.readNow(url) else { return false }
+    return expected.matches(current) || (expected.lineageKey.map { $0 == current.lineageKey } ?? false)
   }
 
   /// 整张图：没留原图就从 PNG 解码（钉图、改标注）
@@ -684,7 +722,7 @@ final class ShotShelf {
 
   func revealInFinder() {
     if !relatedRecordingFiles.isEmpty {
-      let files = relatedRecordingFiles.filter { FileManager.default.fileExists(atPath: $0.path) }
+      let files = relatedRecordingFiles.filter(hasOriginalFile)
       if !files.isEmpty {
         NSWorkspace.shared.activateFileViewerSelecting(files)
         return
@@ -699,6 +737,8 @@ final class ShotShelf {
   func moveToTrash() {
     guard let url = kind.file, exists(url) else { return }
     Task {
+      let identity = await TranscriptFiles.RecordingFileIdentity.read(url)
+      guard exists(url), identity == TranscriptFiles.RecordingFileIdentity.readNow(url) else { return }
       do {
         _ = try await NSWorkspace.shared.recycle([url])
       } catch {
@@ -706,7 +746,7 @@ final class ShotShelf {
         return
       }
       // 旁边转文字写的同名 .md 一起走（只认 Kitty 为这个文件写的，用户自己的同名笔记不动）
-      await TranscriptFiles.trashSidecar(for: url)
+      await TranscriptFiles.trashSidecar(for: url, identity: identity)
       shelf?.island?.show("已移到废纸篓", detail: "\(url.lastPathComponent)", symbol: "trash.circle.fill")
       close()
     }
@@ -733,6 +773,24 @@ final class ShotShelf {
 
   /// 拖出去的东西：文件（临时文件还没写好时给 PNG 数据）
   func dragItem() -> NSItemProvider {
+    if let file = kind.file {
+      guard exists(file) else { return NSItemProvider() }
+      let type = UTType(filenameExtension: file.pathExtension) ?? .data
+      let provider = NSItemProvider()
+      provider.suggestedName = file.lastPathComponent
+      let expected = recordingIdentities[file]
+      provider.registerFileRepresentation(
+        for: type, visibility: .all, openInPlace: false
+      ) { completion in
+        if Self.hasOriginalFile(file, expected: expected) {
+          completion(file, false, nil)
+        } else {
+          completion(nil, false, CocoaError(.fileNoSuchFile))
+        }
+        return nil
+      }
+      return provider
+    }
     if fileURL != nil, fileURL == dragFile { dragged = true }
     if let fileURL, let provider = NSItemProvider(contentsOf: fileURL) { return provider }
     if let png { return NSItemProvider(item: png as NSData, typeIdentifier: UTType.png.identifier) }
@@ -819,6 +877,7 @@ final class ShotShelf {
     guard
       let task = job.start(
         url, seconds: seconds, poster: shown, island: shelf?.island,
+        expectedRevision: TranscriptFiles.RecordingFileIdentity.readNow(url)?.associationKey,
         finished: { [weak self] in self?.finishExport() },
         done: { [weak self] in self?.made($0, by: job) })
     else { return }
@@ -828,15 +887,18 @@ final class ShotShelf {
   /// 做好了：记进截图历史，在角落叠一张 GIF 卡 / 压缩版的视频卡
   private func made(_ output: VideoJob.Output, by job: VideoJob) {
     guard case .video(_, let seconds) = kind, let shelf else { return }
-    shelf.remember(output.file, output.poster, job.kind)
+    guard let identity = output.identity,
+      TranscriptFiles.RecordingFileIdentity.readNow(output.file) == identity
+    else { return }
+    shelf.remember(output.file, output.poster, job.kind, identity)
     guard let corner = FlyCard.landingRect(for: rect, size: rect.size) else { return }
     switch job {
     case .gif:
       if let first = output.poster {
-        shelf.add(gif: output.file, first: first, source: source, at: corner)
+        shelf.add(gif: output.file, first: first, source: source, at: corner, expected: identity)
       }
     case .compress:
-      shelf.add(video: output.file, seconds: seconds, poster: shown, source: source, at: corner)
+      shelf.add(video: output.file, seconds: seconds, poster: shown, source: source, at: corner, expected: identity)
     case .trim: break  // 不从这里走（ShotShelf.trim）
     }
   }

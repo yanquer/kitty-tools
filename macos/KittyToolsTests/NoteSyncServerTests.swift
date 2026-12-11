@@ -33,8 +33,8 @@ struct NoteSyncServerTests {
     /// 「钥匙串」里的密码
     var password: String?
 
-    init(host: String, root: URL, session: URLSession) throws {
-      let db = try Database(path: ":memory:", wal: false)
+    init(host: String, root: URL, session: URLSession, database: String = ":memory:") throws {
+      let db = try Database(path: database, wal: database != ":memory:")
       store = try NoteStore(db: db, wait: { _ in }, host: host)
       store.images = NoteImageStore(directory: root.appending(path: "图片-\(host)"))
       suite = "kitty-webdav-tests-\(UUID().uuidString)"
@@ -81,6 +81,467 @@ struct NoteSyncServerTests {
 
   private func snippets(_ mac: Mac) -> Set<String> {
     Set(mac.clipboard.items.filter(\.isSnippet).compactMap(\.text))
+  }
+
+  /// 对端原地更新保留 inode、大小和时间时，新清单必须让正文及类别的旧解析缓存失效。
+  @Test func publicationChangesInvalidateParsedFilesWithIdenticalAttributes() async throws {
+    let receiving = root.appending(path: "receiver")
+    let sending = root.appending(path: "sender")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    let device = writer.store.deviceID
+    let library = UUID().uuidString
+    let initial = writer.store.create(body: "before", now: .now)
+    var edited = initial
+    edited.body = "edited"
+    let settingsPath = SyncRecords.Kind.settings.fileName
+    let notePath = NoteSyncFolder.notesName + "/" + NoteSyncFolder.fileName(of: initial.id)
+    let paths = [notePath, settingsPath]
+    for (folder, epoch, note, value) in [
+      (receiving, 1, initial, "before"), (sending, 2, edited, "edited"),
+    ] {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      #expect(await NoteSyncDisk.createMarker(in: folder, library: library) == nil)
+      var plan = NoteSyncFolder.Publish()
+      plan.writes = [note]
+      let file = SyncRecords.File(
+        records: ["fixture": .init(value: value, clock: [device: epoch], modified: Int64(epoch))])
+      let written = await NoteSyncDisk.write(
+        plan, folder: folder, device: device, name: "writer", epoch: epoch, images: nil,
+        kinds: [.settings: SyncRecords.data(of: file, kind: .settings)], publication: UUID())
+      #expect(written.problem == nil)
+    }
+    func own(_ folder: URL) -> URL {
+      folder.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+    }
+    let oldTime = Date(timeIntervalSince1970: 1_000)
+    for path in paths {
+      try FileManager.default.setAttributes(
+        [.modificationDate: oldTime], ofItemAtPath: own(receiving).appending(path: path).path)
+    }
+    let previous = await NoteSyncDisk.read(
+      folder: receiving, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(previous.folder.devices[device]?.notes[initial.id]?.body == initial.body)
+    for path in paths {
+      let previousFile = own(receiving).appending(path: path)
+      let data = try Data(contentsOf: own(sending).appending(path: path))
+      let oldBytes = try Data(contentsOf: previousFile)
+      try #require(oldBytes.count == data.count)
+      let handle = try FileHandle(forWritingTo: previousFile)
+      try handle.write(contentsOf: data)
+      try handle.close()
+      try FileManager.default.setAttributes([.modificationDate: oldTime], ofItemAtPath: previousFile.path)
+    }
+    for control in [NoteSyncFolder.deviceInfoName, ".kitty-cutover", ".kitty-cutover-files"] {
+      try Data(contentsOf: own(sending).appending(path: control)).write(
+        to: own(receiving).appending(path: control), options: .atomic)
+    }
+    let updated = await NoteSyncDisk.read(
+      folder: receiving, cache: previous.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(updated.pendingCloudDevices.isEmpty)
+    #expect(updated.folder.devices[device]?.notes[initial.id]?.body == edited.body)
+    let expected = await NoteSyncDisk.read(
+      folder: sending, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(updated.kinds[.settings]?[device] == expected.kinds[.settings]?[device])
+    #expect(
+      updated.stamps[SyncRecords.Kind.settings.rawValue]
+        != previous.stamps[SyncRecords.Kind.settings.rawValue])
+  }
+
+  /// 通过实际暂存、发布和读取路径，逐个打乱设备文件与附件的到达顺序。
+  @Test(arguments: ["content-first", "control-first", "stale", "manifest-last"])
+  func cloudPublicationWaitsForAllFiles(_ arrival: String) async throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    let library = UUID().uuidString
+    let device = writer.store.deviceID
+    let devices = root.appending(path: NoteSyncFolder.devicesName)
+    try FileManager.default.createDirectory(at: devices, withIntermediateDirectories: true)
+    #expect(await NoteSyncDisk.createMarker(in: root, library: library) == nil)
+    let image = NoteImages.Image(id: UUID(), ext: "png")
+    let name = "\(image.id.uuidString).png"
+    let local = root.appending(path: "local-images")
+    try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+    let imageBytes = Data("attachment bytes".utf8)
+    try imageBytes.write(to: local.appending(path: name))
+    let note = writer.store.create(body: "publication \(NoteImages.token(image))", now: .now)
+    let erased = writer.store.create(body: "erased earlier", now: .now)
+    let stamp = NoteSync.Tombstone(clock: erased.clock, state: Date(timeIntervalSince1970: 1_000))
+    var plan = NoteSyncFolder.Publish()
+    plan.writes = [note]
+    plan.erased = [erased.id: stamp]
+    plan.uploads = [image]
+    let settings = SyncRecords.File(
+      records: ["pref:notesFontSize": .init(value: "24", clock: [device: 1], modified: 1)])
+    let stage = UUID()
+    let staged = try await NoteSyncDisk.stageICloudDevice(
+      plan, folder: root, id: stage, device: device, name: "writer", epoch: 8, images: local,
+      kinds: [.settings: SyncRecords.data(of: settings, kind: .settings)], secretAccess: nil)
+    #expect(staged.problem == nil)
+    try await NoteSyncDisk.publishICloudDevice(
+      folder: root, library: library, device: device, id: stage)
+    let published = devices.appending(path: device)
+    let control = [".kitty-cutover", NoteSyncFolder.deviceInfoName].map {
+      published.appending(path: $0)
+    }
+    let payload = [
+      published.appending(path: NoteSyncFolder.notesName).appending(
+        path: NoteSyncFolder.fileName(of: note.id)),
+      published.appending(path: NoteSyncFolder.erasedName),
+      published.appending(path: SyncRecords.Kind.settings.fileName),
+      root.appending(path: NoteSyncFolder.imagesName).appending(path: name),
+    ]
+    let delayed =
+      switch arrival {
+      case "content-first": control
+      case "manifest-last": [published.appending(path: ".kitty-cutover-files")]
+      default: payload
+      }
+    let values = try delayed.map { try Data(contentsOf: $0) }
+    for url in delayed { try FileManager.default.removeItem(at: url) }
+    if arrival == "stale" {
+      var older = note
+      older.body = "old generation"
+      try Data(NoteSyncFolder.text(of: older).utf8).write(to: payload[0])
+      try NoteSyncFolder.data(of: [:]).write(to: payload[1])
+      try SyncRecords.data(of: .init(), kind: .settings).write(to: payload[2])
+    }
+
+    var cache = NoteSyncDisk.Cache()
+    for (url, bytes) in zip(delayed, values) {
+      let pending = await NoteSyncDisk.read(
+        folder: root, cache: cache, kinds: [.settings], waitsForDeviceInfo: true)
+      #expect(pending.pendingCloudDevices.contains(device))
+      #expect(pending.folder.devices[device] == nil && pending.kinds[.settings]?[device] == nil)
+      cache = pending.cache
+      try bytes.write(to: url, options: .atomic)
+    }
+    let ready = await NoteSyncDisk.read(
+      folder: root, cache: cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(ready.pendingCloudDevices.isEmpty)
+    #expect(ready.folder.devices[device]?.notes[note.id]?.body == note.body)
+    #expect(ready.folder.devices[device]?.erased == .read([erased.id: stamp]))
+    #expect(ready.kinds[.settings]?[device] == .read(settings))
+    let attachment = try Data(contentsOf: payload[3])
+    #expect(ready.folder.images.contains(name) && attachment == imageBytes)
+  }
+
+  /// 首尾清单都完整，但中间的实际读目录没看到文件时，不能对外发布半轮。
+  @Test(arguments: [false, true])
+  func cloudPublicationWaitsIfReadingLosesTheNoteListing(_ listingUnavailable: Bool) async throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    let device = writer.store.deviceID
+    let image = NoteImages.Image(id: UUID(), ext: "png")
+    let name = "\(image.id.uuidString).png"
+    let local = root.appending(path: "local-images")
+    try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+    let bytes = Data("attachment".utf8)
+    try bytes.write(to: local.appending(path: name))
+    let note = writer.store.create(body: "new note \(NoteImages.token(image))", now: .now)
+    let deleted = writer.store.create(body: "deleted note", now: .now)
+    let tombstone = NoteSync.Tombstone(clock: deleted.clock, state: Date(timeIntervalSince1970: 1_000))
+    var plan = NoteSyncFolder.Publish()
+    plan.writes = [note]
+    plan.erased = [deleted.id: tombstone]
+    plan.uploads = [image]
+    let settings = SyncRecords.File(
+      records: ["pref:notesFontSize": .init(value: "24", clock: [device: 1], modified: 1)])
+    let written = await NoteSyncDisk.write(
+      plan, folder: root, device: device, name: "writer", epoch: 1, images: local,
+      kinds: [.settings: SyncRecords.data(of: settings, kind: .settings)], publication: UUID())
+    #expect(written.problem == nil)
+    let pending = await NoteSyncDisk.read(
+      folder: root, cache: .init(), kinds: [.settings], device: device, waitsForDeviceInfo: true,
+      noteListing: { _ in listingUnavailable ? nil : [] })
+    #expect(pending.pendingCloudDevices == [device])
+    #expect(pending.folder.devices[device] == nil)
+    #expect(pending.kinds[.settings]?[device] == nil)
+    #expect(pending.ownBytes[.settings] == nil)
+    let ready = await NoteSyncDisk.read(
+      folder: root, cache: pending.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(ready.pendingCloudDevices.isEmpty)
+    #expect(ready.folder.devices[device]?.notes[note.id]?.body == note.body)
+    #expect(ready.folder.devices[device]?.erased == .read([deleted.id: tombstone]))
+    #expect(ready.kinds[.settings]?[device] == .read(settings))
+    #expect(ready.folder.images.contains(name))
+    #expect(try Data(contentsOf: root.appending(path: NoteSyncFolder.imagesName).appending(path: name)) == bytes)
+
+    let info = root.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+      .appending(path: NoteSyncFolder.deviceInfoName)
+    let metadata = try Data(contentsOf: info)
+    try FileManager.default.removeItem(at: info)
+    let missingOwnInfo = await NoteSyncDisk.read(
+      folder: root, cache: ready.cache, kinds: [.settings], device: device,
+      waitsForDeviceInfo: true, localEpoch: 1)
+    #expect(missingOwnInfo.pendingCloudDevices == [device])
+    #expect(missingOwnInfo.folder.devices[device] == nil && missingOwnInfo.ownBytes[.settings] == nil)
+    try metadata.write(to: info, options: .atomic)
+    let complete = await NoteSyncDisk.read(
+      folder: root, cache: missingOwnInfo.cache, kinds: [.settings], device: device,
+      waitsForDeviceInfo: true, localEpoch: 1)
+    #expect(complete.pendingCloudDevices.isEmpty && complete.ownBytes[.settings] != nil)
+  }
+
+  /// 后续轮次写完内容却未提交控制文件，通过重开账本和真实同步轮次恢复。
+  @Test(arguments: [".kitty-cutover", NoteSyncFolder.deviceInfoName])
+  func restartedCloudWriterCompletesAnInterruptedFollowup(_ failureFile: String) async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let path = root.appending(path: "writer.sqlite").path
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session(), database: path)
+    defer { writer.syncer.stop() }
+    writer.syncer.sources = [SettingsSync(defaults: writer.defaults, domainName: writer.suite)]
+    writer.defaults.set(17, forKey: Prefs.notesFontSize)
+    #expect(await writer.syncer.enable(server: account(host)) == nil)
+    let note = writer.store.create(body: "first generation", now: .now)
+    let deleted = writer.store.create(body: "to delete", now: .now)
+    await writer.syncer.round()
+    let cloud = root.appending(path: "cloud-restart-followup")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    writer.syncer.iCloudLocation = { .init(folder: cloud, account: "fixture") }
+    writer.syncer.enableICloud()
+    for _ in 0..<200 where writer.syncer.server != nil || writer.syncer.status != .idle {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    writer.syncer.stop()
+    try #require(writer.syncer.iCloudEnabled && writer.syncer.server == nil)
+
+    let device = writer.store.deviceID
+    let before = await NoteSyncDisk.read(
+      folder: cloud, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    let first = try #require(before.folder.devices[device])
+    try #require(first.publication != nil)
+    let epoch = try #require(first.epoch)
+    let image = NoteImages.Image(id: UUID(), ext: "png")
+    let name = "\(image.id.uuidString).png"
+    let imageBytes = Data("follow-up attachment".utf8)
+    let images = try #require(writer.store.images)
+    try FileManager.default.createDirectory(at: images.directory, withIntermediateDirectories: true)
+    try imageBytes.write(to: images.directory.appending(path: name))
+    let body = "second generation \(NoteImages.token(image))"
+    writer.store.setBody(body, of: note.id)
+    writer.store.erase(deleted.id)
+    let tombstone = try #require(writer.store.erased[deleted.id])
+    writer.defaults.set(20, forKey: Prefs.notesFontSize)
+
+    let file = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+      .appending(path: failureFile)
+    let originalControl = try Data(contentsOf: file)
+    let attempt = NoteSyncer(store: writer.store, defaults: writer.defaults, mirrors: writer.syncer.mirrors)
+    defer { attempt.stop() }
+    attempt.sources = [SettingsSync(defaults: writer.defaults, domainName: writer.suite)]
+    attempt.iCloudLocation = writer.syncer.iCloudLocation
+    attempt.computerName = {
+      do {
+        try FileManager.default.removeItem(at: file)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+      } catch { Issue.record(error) }
+      return "writer"
+    }
+    await attempt.round()
+    guard case .stopped(.failed) = attempt.status else {
+      Issue.record("实际控制文件写入应该失败：\(attempt.status)")
+      return
+    }
+    try FileManager.default.removeItem(at: file)
+    try originalControl.write(to: file, options: .atomic)
+    let pending = await NoteSyncDisk.read(
+      folder: cloud, cache: before.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(pending.pendingCloudDevices == [device])
+    #expect(pending.folder.devices[device] == nil && pending.kinds[.settings]?[device] == nil)
+
+    let store = try NoteStore(db: Database(path: path), wait: { _ in }, host: "writer")
+    store.images = images
+    #expect(store.deviceID == device)
+    #expect(try store.meta(NoteSyncer.epochKey) == String(epoch + 1))
+    let restarted = NoteSyncer(store: store, defaults: writer.defaults, mirrors: writer.syncer.mirrors)
+    defer { restarted.stop() }
+    restarted.sources = [SettingsSync(defaults: writer.defaults, domainName: writer.suite)]
+    restarted.iCloudLocation = writer.syncer.iCloudLocation
+    restarted.computerName = { "writer" }
+    await restarted.round()
+    #expect(restarted.status == .idle)
+    let ready = await NoteSyncDisk.read(
+      folder: cloud, cache: pending.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(ready.pendingCloudDevices.isEmpty)
+    let completed = try #require(ready.folder.devices[device])
+    #expect(completed.epoch == epoch + 1 && completed.publication != first.publication)
+    #expect(completed.notes[note.id]?.body == body && completed.notes[deleted.id] == nil)
+    #expect(completed.erased == .read([deleted.id: tombstone]))
+    let expectedSettings = ready.kinds[.settings]?[device]
+    #expect(expectedSettings != before.kinds[.settings]?[device])
+    if case .read(let settings) = expectedSettings {
+      #expect(Double(settings.records["pref:notesFontSize"]?.value ?? "") == 20)
+    } else {
+      Issue.record("恢复后的设置文件应该可读")
+    }
+    let sharedImage = cloud.appending(path: NoteSyncFolder.imagesName).appending(path: name)
+    #expect(ready.folder.images.contains(name) && (try? Data(contentsOf: sharedImage)) == imageBytes)
+    await restarted.round()
+    let unchanged = await NoteSyncDisk.read(
+      folder: cloud, cache: ready.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(unchanged.folder.devices[device]?.publication == completed.publication)
+  }
+
+  /// 已列入旧清单的附件暂时不可见时不能发布省略它的新轮次。
+  @Test func protectedPublicationRetainsPreviouslyPublishedAttachments() async throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    let device = writer.store.deviceID
+    let image = NoteImages.Image(id: UUID(), ext: "png")
+    let neverAvailable = NoteImages.Image(id: UUID(), ext: "png")
+    let name = "\(image.id.uuidString).png"
+    let local = root.appending(path: "local-images")
+    try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
+    let bytes = Data("existing attachment".utf8)
+    try bytes.write(to: local.appending(path: name))
+    let note = writer.store.create(
+      body: "\(NoteImages.token(image)) \(NoteImages.token(neverAvailable))", now: .now)
+    let erased = writer.store.create(body: "erased", now: .now)
+    let marker = NoteSync.Tombstone(clock: erased.clock, state: Date(timeIntervalSince1970: 1_000))
+    var plan = NoteSyncFolder.Publish()
+    plan.writes = [note]
+    plan.erased = [erased.id: marker]
+    plan.uploads = [image]
+    let written = await NoteSyncDisk.write(
+      plan, folder: root, device: device, name: "writer", epoch: 1, images: local,
+      publication: UUID())
+    try #require(written.problem == nil)
+    let first = await NoteSyncDisk.read(folder: root, cache: .init(), waitsForDeviceInfo: true)
+    #expect(first.folder.devices[device]?.notes[note.id]?.body == note.body)
+    let file = root.appending(path: NoteSyncFolder.imagesName).appending(path: name)
+    try FileManager.default.removeItem(at: file)
+    let settings = SyncRecords.File(
+      records: ["pref:notesFontSize": .init(value: "20", clock: [device: 1], modified: 1)])
+    let kind = [SyncRecords.Kind.settings: SyncRecords.data(of: settings, kind: .settings)]
+    let next = UUID()
+    let blocked = await NoteSyncDisk.write(
+      .init(), folder: root, device: device, name: "writer", epoch: 2, images: nil, kinds: kind,
+      publication: next)
+    #expect(blocked.problem != nil)
+    let pending = await NoteSyncDisk.read(
+      folder: root, cache: first.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(pending.pendingCloudDevices == [device])
+    #expect(pending.kinds[.settings]?[device] == nil)
+    try bytes.write(to: file)
+    let retried = await NoteSyncDisk.write(
+      .init(), folder: root, device: device, name: "writer", epoch: 2, images: nil, kinds: kind,
+      publication: next)
+    #expect(retried.problem == nil)
+    let ready = await NoteSyncDisk.read(
+      folder: root, cache: pending.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(ready.pendingCloudDevices.isEmpty)
+    #expect(ready.folder.devices[device]?.publication == next)
+    #expect(ready.folder.devices[device]?.notes[note.id]?.body == note.body)
+    #expect(ready.kinds[.settings]?[device] == .read(settings))
+    #expect(ready.folder.devices[device]?.erased == .read([erased.id: marker]))
+    #expect(try Data(contentsOf: file) == bytes)
+    let manifest = root.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+      .appending(path: ".kitty-cutover-files")
+    let decoded = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+    #expect(Set((decoded["images"] as? [String: String] ?? [:]).keys) == [name])
+  }
+
+  /// 从未连接过其他库时仍使用旧设备格式，可与旧端逐文件同步。
+  @Test func directlyEnablingICloudKeepsTheLegacyPublicationProtocol() async throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    defer { writer.syncer.stop() }
+    let cloud = root.appending(path: "direct-cloud")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: false)
+    let note = writer.store.create(body: "direct iCloud", now: .now)
+    writer.syncer.iCloudLocation = { .init(folder: cloud, account: "fixture") }
+    writer.syncer.enableICloud()
+    for _ in 0..<200 where !writer.syncer.iCloudEnabled || writer.syncer.lastSync == nil {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    writer.syncer.stop()
+    #expect(writer.syncer.iCloudEnabled && writer.syncer.lastSync != nil)
+    let device = writer.store.deviceID
+    let info = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+      .appending(path: NoteSyncFolder.deviceInfoName)
+    let described = try JSONDecoder().decode(NoteSyncFolder.DeviceInfo.self, from: Data(contentsOf: info))
+    #expect(described.format == NoteSyncFolder.format && described.publication == nil)
+    let peer = await NoteSyncDisk.read(folder: cloud, cache: .init(), waitsForDeviceInfo: true)
+    #expect(peer.pendingCloudDevices.isEmpty)
+    #expect(peer.folder.devices[device]?.notes[note.id]?.body == note.body)
+  }
+
+  /// 切换后的设置轮次继续保护内容先到或记录先到的读者，旧写入端可按格式退回原协议。
+  @Test func settingsOnlyRoundKeepsCloudPublicationReadableInOrder() async throws {
+    let host = try makeServer()
+    defer { cleanUp(host) }
+    let writer = try Mac(host: "writer", root: root, session: FakeDAV.session())
+    defer { writer.syncer.stop() }
+    let settings = SettingsSync(defaults: writer.defaults, domainName: writer.suite)
+    writer.syncer.sources.append(settings)
+    writer.defaults.set(18.0, forKey: Prefs.notesFontSize)
+    #expect(await writer.syncer.enable(server: account(host)) == nil)
+    await writer.syncer.round()
+    let cloud = root.appending(path: "cloud-settings-followup")
+    try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+    writer.syncer.iCloudLocation = { .init(folder: cloud, account: "fixture") }
+    writer.syncer.enableICloud()
+    for _ in 0..<200 where writer.syncer.server != nil || writer.syncer.status != .idle {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    writer.syncer.stop()
+    #expect(writer.syncer.iCloudEnabled && writer.syncer.server == nil)
+    let device = writer.store.deviceID
+    let published = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: device)
+    let controls = [NoteSyncFolder.deviceInfoName, ".kitty-cutover", ".kitty-cutover-files"]
+      .map { published.appending(path: $0) }
+    let category = published.appending(path: SyncRecords.Kind.settings.fileName)
+    let previousControls = try controls.map { try Data(contentsOf: $0) }
+    let previousCategory = try Data(contentsOf: category)
+    let initial = await NoteSyncDisk.read(
+      folder: cloud, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(initial.folder.devices[device]?.publication != nil)
+    let oldEpoch = try #require(initial.folder.devices[device]?.epoch)
+    let ownSettings = try #require(initial.kinds[.settings]?[device])
+    writer.defaults.set(22.0, forKey: Prefs.notesFontSize)
+    await writer.syncer.round()
+    let updated = await NoteSyncDisk.read(
+      folder: cloud, cache: initial.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(updated.pendingCloudDevices.isEmpty)
+    #expect(updated.folder.devices[device]?.publication != nil)
+    #expect(updated.folder.devices[device]?.publication != initial.folder.devices[device]?.publication)
+    #expect(updated.folder.devices[device]?.epoch == oldEpoch + 1)
+    #expect(updated.kinds[.settings]?[device] != ownSettings)
+    let newControls = try controls.map { try Data(contentsOf: $0) }
+    let newCategory = try Data(contentsOf: category)
+    try previousCategory.write(to: category, options: .atomic)
+    let metadataFirst = await NoteSyncDisk.read(
+      folder: cloud, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(metadataFirst.pendingCloudDevices.contains(device))
+    #expect(metadataFirst.kinds[.settings]?[device] == nil)
+
+    try newCategory.write(to: category, options: .atomic)
+    for (url, bytes) in zip(controls, previousControls) { try bytes.write(to: url, options: .atomic) }
+    let contentFirst = await NoteSyncDisk.read(
+      folder: cloud, cache: .init(), kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(contentFirst.pendingCloudDevices.contains(device))
+    #expect(contentFirst.kinds[.settings]?[device] == nil)
+    for (url, bytes) in zip(controls, newControls) { try bytes.write(to: url, options: .atomic) }
+    let complete = await NoteSyncDisk.read(
+      folder: cloud, cache: contentFirst.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(complete.kinds[.settings]?[device] == updated.kinds[.settings]?[device])
+
+    // 旧端看到格式不相同即会重写 device.json。只改类别时它不会增加轮次。
+    let legacy = NoteSyncFolder.DeviceInfo(name: "writer", epoch: oldEpoch + 1)
+    let modern = try JSONDecoder().decode(NoteSyncFolder.DeviceInfo.self, from: newControls[0])
+    #expect(modern.format != legacy.format)
+    try previousCategory.write(to: category, options: .atomic)
+    try JSONEncoder().encode(legacy).write(to: controls[0], options: .atomic)
+    let legacyWrite = await NoteSyncDisk.read(
+      folder: cloud, cache: complete.cache, kinds: [.settings], waitsForDeviceInfo: true)
+    #expect(legacyWrite.pendingCloudDevices.isEmpty)
+    #expect(legacyWrite.kinds[.settings]?[device] == ownSettings)
   }
 
   /// WebDAV 先同步加密配置，再同步密文；两台模拟电脑复用同一份内存 iCloud 钥匙串。
@@ -420,8 +881,8 @@ struct NoteSyncServerTests {
   }
 
   /// 目标库含本机同编号的更新账本时，试写失败必须保留旧连接的设备编号。
-  @Test(arguments: [false, true])
-  func iCloudReidentifiesDeviceOnlyAfterFirstWrite(fails: Bool) async throws {
+  @Test(arguments: [false, true], [0, 100])
+  func iCloudReidentifiesDeviceOnlyAfterFirstWrite(fails: Bool, previousEpoch: Int) async throws {
     let host = try makeServer()
     defer { cleanUp(host) }
     let a = try Mac(host: "a", root: root, session: FakeDAV.session())
@@ -441,7 +902,7 @@ struct NoteSyncServerTests {
     a.syncer.iCloudLocation = {
       calls += 1
       if calls == 3 {
-        let info = NoteSyncFolder.DeviceInfo(name: "a", epoch: 100)
+        let info = NoteSyncFolder.DeviceInfo(name: "a", epoch: previousEpoch)
         try JSONEncoder().encode(info).write(to: own.appending(path: NoteSyncFolder.deviceInfoName))
         if fails {
           try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: devices.path)
@@ -675,6 +1136,8 @@ struct NoteSyncServerTests {
       let receipt = cloud.appending(path: NoteSyncFolder.devicesName).appending(path: device)
         .appending(path: ".kitty-cutover")
       try Data(stage.uuidString.utf8).write(to: receipt, options: .atomic)
+      let info = receipt.deletingLastPathComponent().appending(path: NoteSyncFolder.deviceInfoName)
+      try JSONEncoder().encode(NoteSyncFolder.DeviceInfo(name: "a", epoch: 2)).write(to: info)
     }
 
     let reopened = NoteSyncer(store: a.store, defaults: a.defaults, mirrors: a.syncer.mirrors)
