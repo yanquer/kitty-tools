@@ -35,6 +35,11 @@ enum AppCatalog {
   nonisolated static func scanInBackground() async -> [LauncherItem] { scan() }
 
   nonisolated static func scan() -> [LauncherItem] {
+    applications(includeUsage: true) + panes()
+  }
+
+  /// 应用程序目录扫描；卸载插件共用目录与名称规则，可跳过最近使用时间。
+  nonisolated static func applications(includeUsage: Bool = false) -> [LauncherItem] {
     let languages = InterfaceLanguage.systemLanguages  // 读一次全局偏好，不每个 App 读一遍
     var seen = Set<String>()
     var items: [LauncherItem] = []
@@ -45,7 +50,7 @@ enum AppCatalog {
         seen.insert(URL(filePath: path).resolvingSymlinksInPath().path).inserted
       else { return }
       var app = item(path: path, languages: languages)
-      if let metadata = NSMetadataItem(url: URL(filePath: path)) {
+      if includeUsage, let metadata = NSMetadataItem(url: URL(filePath: path)) {
         app.systemUse = systemUse(
           usedDates: metadata.value(forAttribute: "kMDItemUsedDates") as? [Date] ?? [],
           lastUsed: metadata.value(forAttribute: "kMDItemLastUsedDate") as? Date)
@@ -69,7 +74,7 @@ enum AppCatalog {
     // 两层：厂商目录里再分产品的（/Applications/<厂商>/<产品>/、实用工具里的 Creative Cloud；对标排查 launcher-A6）
     for directory in directories { visit(directory, depth: 2) }
     extraApps.forEach(add)
-    return items + panes()
+    return items
   }
 
   /// languages 是系统的语言列表（单测传固定的）：标题跟它走，和访达、程序坞一致；本 App 的界面语言只影响 display

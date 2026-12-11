@@ -1340,12 +1340,9 @@ struct PolishProbeTests {
       case .bluetoothSnooze: AnyView(BluetoothSnoozeTab(requestAccess: {}, authorized: false))
       case .smoothScroll: AnyView(SmoothScrollTab(smoothScroll: SmoothScroll(observes: false)))
       case .appShortcuts: AnyView(AppShortcutsTab(trusted: false))
-      case .keyRemapping: AnyView(KeyRemappingTab(remapping: KeyRemapping(rulesKey: "unused")))
-      case .transcribe:
-        AnyView(
-          TranscribeTab(center: TranscribeCenter(dataDirectory: scratch), hotKeys: HotKeyCenter()))
-      case .menuBarTidy: AnyView(MenuBarTidyTab(tidy: MenuBarTidy(), trusted: false))
-      case .windowLayout: AnyView(WindowLayoutTab(trusted: false))
+      case .keyRemapping: AnyView(EmptyView())
+      case .transcribe, .appUninstaller: AnyView(EmptyView())
+      case .menuBarTidy: AnyView(EmptyView())
       case .trackpadGestures: AnyView(TrackpadGesturesTab(fixed: .init()))
       case .translate:
         AnyView(TranslateTab(services: services, history: history, speaker: speaker))

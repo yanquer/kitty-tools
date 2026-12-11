@@ -1,0 +1,204 @@
+// 按 Bundle ID 识别可能由已卸载 App 留下的文件。只看已知目录的顶层条目，不递归读取应用数据。
+
+import AppKit
+import Darwin
+import Foundation
+import OSLog
+
+nonisolated enum UninstallResidues {
+  struct Group: Identifiable, Sendable {
+    let id: String
+    var data: [AppUninstaller.File] = []
+    var background: [AppUninstaller.File] = []
+  }
+
+  struct Scan: Sendable {
+    let groups: [Group]
+    let unreadable: [URL]
+  }
+
+  /// 过滤 App 目录、正在运行的 App 和 Launch Services 仍指向有效 App 包的标识符。
+  @concurrent
+  static func scan(
+    _ inventory: UninstallInventory, runningIDs: [String], userLibrary: URL = .libraryDirectory,
+    registered: @Sendable (String) -> Bool = hasRegisteredApp,
+    applicationRoots: [String] = AppCatalog.directories
+  ) async -> Scan {
+    var groups: [String: Group] = [:]
+    var unreadable: [URL] = []
+    var skippedNames = 0
+    let locations = Dictionary(grouping: AppUninstaller.userLocations, by: \.directory)
+    for (subfolder, rules) in locations {
+      let directory = userLibrary.appending(path: subfolder).standardizedFileURL
+      let entries: [URL]
+      do {
+        guard directory.path == directory.resolvingSymlinksInPath().path else {
+          unreadable.append(directory)
+          continue
+        }
+        entries = try FileManager.default.contentsOfDirectory(
+          at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+      } catch {
+        let error = error as NSError
+        if error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError {
+          continue
+        }
+        unreadable.append(directory)
+        Log.uninstall.error(
+          "residue directory=\(subfolder) domain=\(error.domain) code=\(error.code)")
+        continue
+      }
+      for entry in entries {
+        let url = entry.standardizedFileURL
+        let name = url.lastPathComponent
+        let specific = rules.first { !$0.suffix.isEmpty && name.hasSuffix($0.suffix) }
+        guard let rule = specific ?? rules.first(where: { $0.suffix.isEmpty }),
+          let status = AppUninstaller.Identity.status(of: url)
+        else {
+          skippedNames += 1
+          continue
+        }
+        let id = String(name.dropLast(rule.suffix.count))
+        let fileType = status.st_mode & S_IFMT
+        let expected = rule.suffix.isEmpty || rule.suffix == ".savedState" ? S_IFDIR : S_IFREG
+        guard isCandidate(id), fileType == expected || fileType == S_IFLNK else {
+          skippedNames += 1
+          continue
+        }
+        let key = id.lowercased()
+        let file = AppUninstaller.File(
+          url: url, kind: rule.kind, identity: AppUninstaller.Identity(url))
+        groups[key, default: Group(id: id)].data.append(file)
+      }
+      if Task.isCancelled { return Scan(groups: [], unreadable: []) }
+    }
+    let unlinked = inventory.background.filter { $0.appIDs.isEmpty }
+    for item in unlinked where referencesMissingApp(item, roots: applicationRoots) {
+      let label = item.label
+      let key = label.lowercased()
+      if isCandidate(label), prefixes(key).allSatisfy({ groups[$0] == nil }) {
+        groups[key] = Group(id: label)
+      }
+    }
+    for item in unlinked {
+      if let owner = prefixes(item.label.lowercased()).first(where: { groups[$0] != nil }) {
+        groups[owner]?.background.append(item.file)
+      }
+    }
+    let installed = inventory.apps.compactMap(\.bundleID) + runningIDs
+    var queries: [String: Bool] = [:]
+    var kept: [Group] = []
+    for var group in groups.values {
+      if Task.isCancelled { return Scan(groups: [], unreadable: []) }
+      let active =
+        overlapsInstalled(group.id, ids: installed)
+        || prefixes(group.id).contains { id in
+          if let result = queries[id] { return result }
+          let exists = registered(id)
+          queries[id] = exists
+          return exists
+        }
+      guard !active else { continue }
+      group.data.sort { $0.id < $1.id }
+      kept.append(group)
+    }
+    let samples = kept.map(\.id).sorted().prefix(3).joined(separator: ",")
+    Log.uninstall.notice(
+      "residue candidates=\(groups.count) active=\(groups.count - kept.count) shown=\(kept.count) skippedNamesOrTypes=\(skippedNames) unreadable=\(unreadable.count) shownSample=\(samples, privacy: .private(mask: .hash))"
+    )
+    return Scan(
+      groups: kept.sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending },
+      unreadable: unreadable.sorted { $0.path < $1.path })
+  }
+
+  /// 删除前再查一次 App 目录、进程和 Launch Services，安装回来的 App 会保留原有数据。
+  @concurrent
+  static func remove(
+    _ group: Group, selected: Set<String>, runningIDs: [String],
+    installedIDs: @Sendable () -> [String] = {
+      AppCatalog.applications().compactMap(\.appBundleID)
+    },
+    registered: @Sendable (String) -> Bool = hasRegisteredApp,
+    recycle: @Sendable (URL) throws -> Void = AppUninstaller.moveToTrash
+  ) async -> AppUninstaller.Outcome {
+    let files = group.data.filter { $0.canRemove && selected.contains($0.id) }
+    let operation = UUID()
+    Log.uninstall.notice("residue trash start id=\(operation) selected=\(files.count)")
+    if overlapsInstalled(group.id, ids: installedIDs() + runningIDs)
+      || prefixes(group.id).contains(where: registered)
+    {
+      Log.uninstall.notice("residue trash blocked id=\(operation) reason=installedOrRunning")
+      let detail = String(localized: "检测到可能仍在使用这些文件的 App，请重新扫描。")
+      return .init(moved: [], failed: files.map { .init(file: $0, detail: detail) })
+    }
+    var moved: [AppUninstaller.File] = []
+    var failed: [AppUninstaller.Failure] = []
+    for file in files {
+      if let detail = AppUninstaller.moveReviewedFile(file, operation: operation, recycle: recycle)
+      {
+        failed.append(.init(file: file, detail: detail))
+      } else {
+        moved.append(file)
+      }
+    }
+    Log.uninstall.notice(
+      "residue trash end id=\(operation) moved=\(moved.count) failed=\(failed.count)")
+    return .init(moved: moved, failed: failed)
+  }
+
+  /// 只认反向域名形式的标识符，Apple 系统 ID 和共享容器的命名空间不当作候选。
+  private static func isCandidate(_ id: String) -> Bool {
+    guard id.utf8.count <= 255, prefixes(id).count > 0, AppUninstaller.App.bundleIDIsValid(id)
+    else { return false }
+    let key = id.lowercased()
+    return !key.hasPrefix("com.apple.") && !key.hasPrefix("group.")
+      && !key.hasPrefix("systemgroup.")
+  }
+
+  /// 从完整 ID 沿着点分隔符向上查父 ID，直到三个段为止。
+  private static func prefixes(_ id: String) -> [String] {
+    let parts = id.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 3 else { return [] }
+    return (3...parts.count).reversed().map { parts.prefix($0).joined(separator: ".") }
+  }
+
+  /// 已安装的父、子 ID 也可能会共用这些数据。
+  private static func overlapsInstalled(_ id: String, ids: [String]) -> Bool {
+    let key = id.lowercased()
+    return ids.contains {
+      let installed = $0.lowercased()
+      return installed == key || key.hasPrefix(installed + ".") || installed.hasPrefix(key + ".")
+    }
+  }
+
+  /// Launch Services 的旧记录只在原位置仍有匹配的包、或位置无法确认时才拦截。
+  private static func hasRegisteredApp(_ id: String) -> Bool {
+    NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id).contains { url in
+      guard let actual = AppCatalog.bundleID(at: url.path) else {
+        return !definitelyMissing(url)
+      }
+      return actual.caseInsensitiveCompare(id) == .orderedSame
+    }
+  }
+
+  /// 启动项直接指向应用目录下已不存在的 App 时，可以独立进入疑似残留。
+  private static func referencesMissingApp(
+    _ item: UninstallInventory.BackgroundItem, roots: [String]
+  ) -> Bool {
+    guard let executable = item.executable, executable.hasPrefix("/"),
+      let package = executable.range(of: ".app/", options: .caseInsensitive)
+    else { return false }
+    let path = String(executable[..<package.upperBound].dropLast())
+    let url = URL(filePath: path).standardizedFileURL
+    return roots.contains { url.path.hasPrefix($0 + "/") } && definitelyMissing(url)
+  }
+
+  /// 只把 ENOENT 和 ENOTDIR 算作文件缺失，权限错误保留未知状态。
+  private static func definitelyMissing(_ url: URL) -> Bool {
+    url.withUnsafeFileSystemRepresentation { path in
+      guard let path else { return false }
+      var info = stat()
+      return stat(path, &info) == -1 && (errno == ENOENT || errno == ENOTDIR)
+    }
+  }
+}

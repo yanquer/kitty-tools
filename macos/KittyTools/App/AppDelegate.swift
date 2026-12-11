@@ -1437,7 +1437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       case .finderMenu:
         AnyView(FinderMenuTab(keysFailed: { [unowned self] in finderKeys.hasFailed }))
       case .keepAwake: AnyView(KeepAwakeTab(keepAwake: keepAwake))
-      case .transcribe: AnyView(TranscribeTab(center: transcribeCenter, hotKeys: hotKeys))
+      case .transcribe: AnyView(TranscribeTab(center: transcribeCenter))
+      case .appUninstaller: AnyView(AppUninstallerTab())
       case .bluetoothSnooze:
         AnyView(BluetoothSnoozeTab { [unowned self] in bluetoothSnooze.requestAccess() })
       case .smoothScroll: AnyView(SmoothScrollTab(smoothScroll: smoothScroll))
