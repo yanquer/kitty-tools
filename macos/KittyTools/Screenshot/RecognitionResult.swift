@@ -202,6 +202,7 @@ final class RecognitionPanel {
   private var task: Task<Void, Never>?
   private var generation = 0
   private var requested: (image: CGImage, generation: Int)?
+  private var onDismiss: (() -> Void)?
   private let scan: @Sendable (CGImage) async throws -> [OCR.Line]
 
   /// 默认使用设备端 Vision；按需注入识别入口，不创建额外进程或长期模型缓存。
@@ -214,12 +215,19 @@ final class RecognitionPanel {
     let panel = OverlayPanel(
       size: NSSize(width: 780, height: 540), autoHide: .clickOutside, isPinned: { true },
       content: RecognitionResultView(model: model))
-    panel.onHide = { [weak self] in self?.clear() }
+    panel.onHide = { [weak self] in
+      guard let self else { return }
+      clear()
+      let resume = onDismiss
+      onDismiss = nil
+      resume?()
+    }
     return panel
   }
 
   /// 显示待识别状态后再打开面板，不激活应用。
-  func show(_ image: CGImage) {
+  func show(_ image: CGImage, onDismiss: (() -> Void)? = nil) {
+    if let onDismiss { self.onDismiss = onDismiss }
     request(image)
     model.close = { [weak self] in self?.surface.panel?.dismiss() }
     surface.open().present()

@@ -175,9 +175,9 @@ import OSLog
           Log.windows.notice(
             "layout finished action=\(action.rawValue, privacy: .public) elapsed=\(CACurrentMediaTime() - began)"
           )
-        } catch { report(error, action: action.title, window: window) }
+        } catch { report(error, action: action.localizedTitle, window: window) }
       }
-    } catch { report(error, action: action.title) }
+    } catch { report(error, action: action.localizedTitle) }
   }
 
   /// 多个布局使用同一快捷键时，窗口仍在上次位置才继续循环，手动移动后从第一项开始。

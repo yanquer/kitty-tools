@@ -18,10 +18,12 @@ struct StatusMenuLayoutTests {
   }
 
   private func submenu(_ entries: [StatusMenuLayout.Entry], _ title: String)
-    -> (actions: [HotKeyAction], extras: [MenuExtra])?
+    -> (actions: [HotKeyAction], extras: [MenuExtra], children: [StatusMenuLayout.Entry])?
   {
     for entry in entries {
-      if case .submenu(title, let actions, let extras) = entry { return (actions, extras) }
+      if case .submenu(title, let actions, let extras, let children) = entry {
+        return (actions, extras, children)
+      }
     }
     return nil
   }
@@ -47,7 +49,7 @@ struct StatusMenuLayoutTests {
     for entry in [StatusMenuLayout.Entry.reminders, .statusScreen, .keepAwake] {
       #expect(list.contains(entry))
     }
-    for single in [HotKeyAction.launchpad, .appShortcuts, .island] {
+    for single in [HotKeyAction.appShortcuts, .island] {
       #expect(list.contains(.action(single)))
     }
     #expect(!list.contains(.action(.home)))
@@ -63,7 +65,23 @@ struct StatusMenuLayoutTests {
     #expect(list.count <= 26)
   }
 
-  /// 录着屏、有钉图：停止和暂停、两项钉图放最上面（截图那一节里也有）
+  @Test func rebaseActionsStayReachable() {
+    let list = entries(all)
+    let shots = submenu(list, "截图与录制")?.children ?? []
+    #expect(submenu(shots, "快捷截图")?.actions == QuickScreenshot.Action.allCases.map(HotKeyAction.quickScreenshot))
+    #expect(submenu(shots, "图片处理")?.actions == [.imageEditFile, .imageEditClipboard, .imageCompose])
+    let windows = submenu(list, "窗口与演示")?.children ?? []
+    #expect(windows.contains(.action(.launchpad)) && windows.contains(.action(.presentation)))
+    #expect(submenu(windows, "窗口切换")?.actions == [
+      .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,
+    ])
+    let layouts = [.windowLayoutPicker] + WindowLayoutAction.allCases.map(HotKeyAction.windowLayout)
+    #expect(submenu(windows, "窗口管理")?.actions == layouts)
+    #expect(entries(Feature.core.union([.launchpad])).contains(.action(.launchpad)))
+    #expect(submenu(entries(Feature.core.subtracting([.screenshot])), "快捷截图") == nil)
+  }
+
+  /// 录着屏、有钉图：停止和暂停、两项钉图放最上面（钉图不再在截图那一节里）
   @Test func liveThingsFirst() {
     let list = entries(all, recording: .screenRecord, pins: false)
     #expect(

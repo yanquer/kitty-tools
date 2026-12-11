@@ -45,6 +45,8 @@ enum RegionSelector {
     /// 快捷截图固定动作发生时的来源，名字不可用时不冒充后来的前台应用。
     var sourceAppName: String?
     var sourceWasCaptured = false
+    /// 遮罩命令结束时已经取好的剪贴板快照。
+    var clipboard: ScreenshotOutput.PreparedCopy?
 
     /// 像素 / 点
     var scale: CGFloat { frame.width > 0 ? CGFloat(image.width) / frame.width : 1 }
@@ -78,7 +80,7 @@ enum RegionSelector {
     autoTranslate: Bool = false, autoScroll: Bool = false,
     recordingBlocker: @escaping () -> (title: String, detail: String)? = { nil },
     translate: ((CGImage, CGFloat) async -> ScreenshotOverlay.Outcome)? = nil,
-    camera: RecordCamera? = nil
+    prepareClipboard: ((Capture) -> ScreenshotOutput.PreparedCopy?)? = nil
   ) async -> Outcome? {
     let session = SelectionSession(mode: .capture, lastRegion: lastRegion)
     session.camera = camera
@@ -89,6 +91,7 @@ enum RegionSelector {
     session.preselectsLastRegion = preselect
     session.recordingBlocker = recordingBlocker
     session.translate = translate
+    session.prepareClipboard = prepareClipboard
     session.autoTranslates = autoTranslate
     session.autoScrolls = autoScroll
     return await run(shots, session)
@@ -402,6 +405,8 @@ final class SelectionSession {
   /// 工具栏「翻译」的就地翻译（AppDelegate 给，截图框选总给）：给选区的图，交回覆盖了译文的图；失败时带一句原因。
   /// 用不用看点的那一刻的设置（SelectionView.translatesInPlace）；nil = 没有翻译能力，点翻译时退回「收起遮罩、走翻译浮窗」
   var translate: ((CGImage, CGFloat) async -> ScreenshotOverlay.Outcome)?
+  /// 来自实际出图命令的同步回调，异步交回截图之前调用。
+  var prepareClipboard: ((RegionSelector.Capture) -> ScreenshotOutput.PreparedCopy?)?
   /// 框完松手、单击选中就直接翻（⌥S：截图翻译 = 截图 + 自动点「翻译」）
   var autoTranslates = false
   /// 框完松手、单击选中就直接转长截图（「长截图」的快捷键；选区太矮的照样提示，留在调整里拉高了再按 S）
@@ -616,9 +621,11 @@ final class SelectionSession {
   func finish(_ outcome: RegionSelector.Outcome?) {
     guard let continuation else { return }
     self.continuation = nil
-    Log.screenshot.info("框选结束：\(Self.outcomeLabel(outcome))")
-    if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
-    outsideClicks = nil
+    var result = outcome
+    if case .capture(var capture)? = result {
+      capture.clipboard = prepareClipboard?(capture)
+      result = .capture(capture)
+    }
     // 会话收了：还在跑的翻译停掉，剩下的段不该继续往服务发请求（Esc 那条由 cancelTranslation 自己再兜一次）
     for view in views {
       view.cancelTranslation()
@@ -633,14 +640,7 @@ final class SelectionSession {
       overlay.orderOut(nil)
       overlay.animationBehavior = .none
     }
-    continuation.resume(returning: outcome)
-    // 摄像头小窗：开录的留给录屏接着用（ScreenRecorder 接手），别的结果收掉；没摆过的不碰。放在遮罩收起、结果交回之后：
-    // 停摄像头在主线程等设备关好，先停的话这段时间遮罩还拿着键盘，按了 Esc 接着打的字会被吞
-    if case .record = outcome {
-      if showsCamera { camera?.onDismiss = {} }
-    } else {
-      hideCamera(closing: true)
-    }
+    continuation.resume(returning: result)
   }
 }
 
@@ -651,7 +651,7 @@ final class SelectionOverlay: NSPanel {
   init(shot: ScreenCapture.Shot, session: SelectionSession) {
     selectionView = SelectionView(
       image: shot.image, windows: shot.windows, owners: shot.owners, windowIDs: shot.windowIDs,
-      session: session)
+      cursor: shot.cursor, session: session)
     // styleMask 必须在 init 里一次写全：.nonactivatingPanel 初始化后再加不生效
     super.init(
       contentRect: shot.screen.frame, styleMask: [.borderless, .nonactivatingPanel],

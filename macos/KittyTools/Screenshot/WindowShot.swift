@@ -29,6 +29,7 @@ enum WindowShot {
     let shot: Task<CGImage?, Never>
     /// 冻结时排在它前面、属于别的进程的窗口盖住的几块（点，相对选区左下角）：只有这几块用单独截的画面
     var covered: [CGRect] = []
+    var cursor: ScreenshotCursor?
   }
 
   /// 四周留给阴影的边（点）：往下偏的那一片要下面多留
@@ -70,7 +71,7 @@ enum WindowShot {
     var plain = capture
     plain.window = nil
     guard let live = await pending.shot.value,
-      let dressed = compose(plain, window: live, covered: pending.covered)
+      let dressed = compose(plain, window: live, covered: pending.covered, cursor: pending.cursor)
     else { return plain }
     return dressed
   }
@@ -118,7 +119,8 @@ enum WindowShot {
   /// 合成（文件头 2、3）。live 是单独截的那扇窗口，和 capture 里的冻结帧那一块同一个大小（差 tolerance 以内）；
   /// covered 是要换成它的那几块（点，相对选区左下角）。尺寸对不上、合成失败 nil；live 不像这扇窗口（fits）时形状借冻结帧的
   static func compose(
-    _ capture: RegionSelector.Capture, window live: CGImage, covered: [CGRect] = []
+    _ capture: RegionSelector.Capture, window live: CGImage, covered: [CGRect] = [],
+    cursor: ScreenshotCursor? = nil
   ) -> RegionSelector.Capture? {
     let frozen = capture.original ?? capture.image
     guard capture.frame.width > 0, abs(live.width - frozen.width) <= tolerance,
@@ -139,7 +141,7 @@ enum WindowShot {
           CGRect(
             x: $0.minX * scale, y: $0.minY * scale, width: $0.width * scale,
             height: $0.height * scale)
-        })
+        }, cursor: cursor, frame: capture.frame)
     let base = patched ?? frozen
     // 没换的话成品就是交出来的那张（标注已经画好），不再画一遍
     let annotated: CGImage? =
@@ -242,11 +244,18 @@ enum WindowShot {
   }
 
   /// 冻结帧那一块垫底，rects（像素，原点左下）里换成单独截的（大小按单独截的）
-  static func patch(_ frozen: CGImage, with live: CGImage, in rects: [CGRect]) -> CGImage? {
+  static func patch(
+    _ frozen: CGImage, with live: CGImage, in rects: [CGRect],
+    cursor: ScreenshotCursor? = nil, frame: CGRect = .zero
+  ) -> CGImage? {
     canvas(width: live.width, height: live.height, like: live) { context, rect in
       context.draw(frozen, in: rect)
       context.clip(to: rects)
+      // 冻结帧在补画范围外已经带指针。只在被替换的像素上再画一次。
+      context.setBlendMode(.copy)
       context.draw(live, in: rect)
+      context.setBlendMode(.normal)
+      cursor?.draw(in: context, screen: frame, canvas: rect)
     }
   }
 

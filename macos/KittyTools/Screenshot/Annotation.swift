@@ -1283,7 +1283,11 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
       return
     }
     let blurred = style.option == 1
-    guard let (blocks, frame) = mosaicBlocks(rect, image: image, viewSize: viewSize) else { return }
+    guard let (blocks, frame) = mosaicBlocks(rect, image: image, viewSize: viewSize) else {
+      context.setFillColor(CGColor(gray: 0, alpha: 1))
+      context.fill(rect)
+      return
+    }
     context.clip(to: rect)
     context.interpolationQuality = blurred ? .high : .none
     context.draw(blocks, in: frame)

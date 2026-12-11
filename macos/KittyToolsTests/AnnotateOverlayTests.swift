@@ -118,10 +118,10 @@ struct AnnotateOverlayTests {
 
   /// 从截图历史改标注（第五轮体检 U7）：工具栏多一颗「完成」，点了只交回标注（存回历史）、不出图，遮罩关掉；打开时带着的
   /// 旧标注一笔没改，Esc 一下就关；改过（这里删掉了那条）要按两下。长截图那一套没有「完成」
-  @Test func doneSavesBackAndUnchangedEscCloses() throws {
+  @Test func doneSavesBackAndUnchangedEscCloses() async throws {
     let old = Annotation(shape: .rectangle(CGRect(x: 10, y: 10, width: 50, height: 50)))
     func editor(
-      done: ((CGImage, [Annotation]) -> Void)?, closed: @escaping () -> Void
+      done: ((CGImage, [Annotation]) async -> Bool)?, closed: @escaping () -> Void
     ) -> AnnotateOverlay {
       let editor = AnnotateOverlay(
         image: image(width: 400, height: 600), scale: 2, annotations: [old], done: done
@@ -140,17 +140,18 @@ struct AnnotateOverlayTests {
 
     var saved: [[Annotation]] = []
     var closed = 0
-    let history = editor(done: { saved.append($1) }, closed: { closed += 1 })
+    let history = editor(done: { saved.append($1); return true }, closed: { closed += 1 })
     #expect(!history.isChanged)
     try #require(try bar(history).button(for: .done)).performClick(nil)
+    for _ in 0..<30 where closed == 0 { try await Task.sleep(for: .milliseconds(10)) }
     #expect(saved == [[old]] && closed == 1)
 
-    let unchanged = editor(done: { _, _ in }, closed: { closed += 1 })
+    let unchanged = editor(done: { _, _ in true }, closed: { closed += 1 })
     let content = try #require(unchanged.panel.contentView as? AnnotateOverlayView)
     content.keyDown(with: escape)
     #expect(closed == 2)
 
-    let changed = editor(done: { _, _ in }, closed: { closed += 1 })
+    let changed = editor(done: { _, _ in true }, closed: { closed += 1 })
     let changedContent = try #require(changed.panel.contentView as? AnnotateOverlayView)
     changed.canvas.annotations = []
     #expect(changed.isChanged)
@@ -163,6 +164,69 @@ struct AnnotateOverlayTests {
     }
     defer { longShot.close() }
     #expect(try bar(longShot).button(for: .done) == nil)
+  }
+
+  @Test func failedHistorySaveKeepsTheDraftAndAllowsRetry() async throws {
+    var shouldSucceed = false
+    var closed = false
+    var error: String?
+    let editor = AnnotateOverlay(
+      image: image(width: 400, height: 600), scale: 2,
+      done: { _, _ in shouldSucceed }
+    ) { _, _, _, _ in Issue.record("完成不应该出图") }
+    editor.onProblem = { error = $0 }
+    editor.onClose = { closed = true }
+    let added = Annotation(shape: .rectangle(CGRect(x: 5, y: 5, width: 20, height: 20)))
+    editor.canvas.annotations = [added]
+    let content = try #require(editor.panel.contentView)
+    let toolbar = try #require(content.subviews.compactMap { $0 as? EditorToolbar }.first)
+    let done = try #require(toolbar.button(for: .done))
+    done.performClick(nil)
+    for _ in 0..<30 where error == nil { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(!closed && error != nil && editor.canvas.annotations == [added])
+
+    shouldSucceed = true
+    done.performClick(nil)
+    for _ in 0..<30 where !closed { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(closed)
+  }
+
+  /// 历史回写失败时保留编辑器，复制和文件导出仍可用，重试「完成」不重复导出。
+  @Test(arguments: [RegionSelector.Action.copy, .save, .saveAs])
+  func historyExportRetainsDraftOnFailedWriteBack(_ action: RegionSelector.Action) async throws {
+    var shouldSucceed = false
+    var closed = false
+    var failed = false
+    var actions: [RegionSelector.Action] = []
+    let editor = AnnotateOverlay(
+      image: image(width: 400, height: 600), scale: 2,
+      done: { _, _ in shouldSucceed }
+    ) { action, _, _, _ in actions.append(action) }
+    editor.onProblem = { _ in failed = true }
+    editor.onClose = { closed = true }
+    let content = try #require(editor.panel.contentView)
+    let toolbar = try #require(content.subviews.compactMap { $0 as? EditorToolbar }.first)
+    func perform() throws {
+      let item: EditorToolbar.Item = action == .saveAs ? .saveMenu : .output(action)
+      try #require(toolbar.button(for: item)).performClick(nil)
+      if action == .saveAs {
+        func descendants(_ view: NSView) -> [NSView] {
+          view.subviews.flatMap { [$0] + descendants($0) }
+        }
+        let menu = try #require(editor.menu)
+        let row = try #require(descendants(menu).last { $0.accessibilityLabel() == "另存为…" })
+        _ = row.accessibilityPerformPress()
+      }
+    }
+    try perform()
+    for _ in 0..<30 where !failed { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(failed && !closed)
+    #expect(actions == [action])
+
+    shouldSucceed = true
+    try #require(toolbar.button(for: .done)).performClick(nil)
+    for _ in 0..<30 where !closed { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(closed && actions == [action])
   }
 
   /// 存储右边的 ▾（第四轮体检 U13）：弹 HUD 菜单「存储到「桌面」/ 另存为…」，不直接出图；Esc 先收菜单、遮罩留着；
@@ -638,6 +702,30 @@ struct AnnotateOverlayTests {
     #expect(composed.width == 200 && composed.height == 240)
     #expect(history.image.width == composed.width && history.image.height == composed.height)
     #expect(history.annotations.first?.shape == .rectangle(CGRect(x: 10, y: 15, width: 40, height: 35)))
+  }
+
+  @Test func inspectingTextKeepsTheCropDraftAndDoesNotFinishEditing() throws {
+    let original = image(width: 400, height: 600)
+    var output: (action: RegionSelector.Action, image: CGImage)?
+    var finished = false
+    var closed = false
+    let editor = AnnotateOverlay(
+      image: original, scale: 2, done: { _, _ in finished = true; return true }
+    ) { action, image, _, _ in output = (action, image) }
+    editor.onClose = { closed = true }
+    defer { editor.close() }
+    let canvas = editor.canvas
+    canvas.toggleCropping()
+    let crop = CGRect(x: 20, y: 40, width: 100, height: 120)
+    canvas.setCropForSnapshot(crop)
+    let content = try #require(editor.panel.contentView)
+    let toolbar = try #require(content.subviews.compactMap { $0 as? EditorToolbar }.first)
+    let inspect = try #require(toolbar.button(for: .output(.inspect)))
+    inspect.performClick(nil)
+
+    #expect(output?.action == .inspect && output?.image.width == 200)
+    #expect(canvas.image === original && canvas.isCropping && canvas.crop == crop)
+    #expect(!finished && !closed)
   }
 
   @Test func composedRendersOnlyWithAnnotations() throws {

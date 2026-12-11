@@ -115,7 +115,11 @@ nonisolated enum SyncLedger {
   static func save(
     _ ledger: SyncRecords.Ledger, kind: SyncRecords.Kind, library: String, in defaults: UserDefaults
   ) throws {
-    defaults.set(
-      try SyncRecords.encoder.encode(Stored(library: library, ledger: ledger)), forKey: key(kind))
+    defaults.set(try encoded(ledger, library: library), forKey: key(kind))
+  }
+
+  /// 先验证账本可编码，再应用同一份偏好变更。
+  static func encoded(_ ledger: SyncRecords.Ledger, library: String) throws -> Data {
+    try SyncRecords.encoder.encode(Stored(library: library, ledger: ledger))
   }
 }

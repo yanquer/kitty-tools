@@ -21,7 +21,7 @@ nonisolated enum OCR {
   @concurrent static func recognizeText(in url: URL) async -> String? {
     enter()
     defer { leave() }
-    guard let observations = try? await request().perform(on: url) else { return nil }
+    guard let observations = try? await Self.observations({ try await $0.perform(on: url) }) else { return nil }
     return String(join(observations).prefix(maxCharacters))
   }
 
@@ -44,7 +44,7 @@ nonisolated enum OCR {
   {
     enter()
     defer { leave() }
-    let observations = try await request().perform(on: image)
+    let observations = try await Self.observations { try await $0.perform(on: image) }
     let size = CGSize(width: image.width, height: image.height)
     let lines = observations.flatMap { observation -> [Line] in
       guard let candidate = observation.topCandidates(1).first else { return [] }
@@ -69,6 +69,50 @@ nonisolated enum OCR {
     // 去图标要在接回同一行的碎块之前：不然图标先并进旁边的字里
     return mergingRows(
       droppingIcons ? droppingIconLines(lines, imageSize: size) : lines, imageSize: size)
+  }
+
+  /// Vision 的自动识别可能跳过混排中的韩文行。单独识别韩文，保留首轮已识别的区域和顺序。
+  private static func observations(
+    _ perform: (RecognizeTextRequest) async throws -> [RecognizedTextObservation]
+  ) async throws -> [RecognizedTextObservation] {
+    let primary = try await perform(request())
+    try Task.checkCancellation()
+    var korean = request()
+    korean.automaticallyDetectsLanguage = false
+    korean.recognitionLanguages = [Locale.Language(identifier: "ko-KR")]
+    let extra: [RecognizedTextObservation]
+    do {
+      extra = try await perform(korean)
+    } catch {
+      try Task.checkCancellation()
+      let failure = error as NSError
+      Log.clipboard.notice(
+        "韩文补充识别失败 domain=\(failure.domain, privacy: .public) code=\(failure.code)")
+      return primary
+    }
+    try Task.checkCancellation()
+    var result = primary
+    for candidate in extra {
+      guard let text = candidate.topCandidates(1).first?.string,
+        text.unicodeScalars.contains(where: { (0xAC00...0xD7A3).contains($0.value) })
+      else { continue }
+      let box = candidate.boundingBox.cgRect
+      guard !result.contains(where: { existing in
+        let other = existing.boundingBox.cgRect
+        let intersection = box.intersection(other)
+        return !intersection.isNull && !intersection.isEmpty
+          && intersection.height >= min(box.height, other.height) * 0.5
+          && intersection.width >= min(box.width, other.width) * 0.5
+      }) else { continue }
+      let column = result.indices.filter { index in
+        let other = result[index].boundingBox.cgRect
+        return box.minX < other.maxX && other.minX < box.maxX
+      }
+      let next = column.first { result[$0].boundingBox.cgRect.midY < box.midY }
+      let insertion = next ?? column.last.map { $0 + 1 } ?? result.endIndex
+      result.insert(candidate, at: insertion)
+    }
+    return result
   }
 
   /// 截图原位覆盖专用：Vision 常把同一水平线上的多个独立菜单项（如 `Author ▾ Label ▾ Projects ▾ Milestones`）

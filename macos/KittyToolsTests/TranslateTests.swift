@@ -604,16 +604,13 @@ struct HistoryStoreTests {
     // 不设默认键），窗口切换器的两项（2026-12-14，默认 ⌥Tab、⌥`），窗口布局的十九个（2026-12-19，一整套 ⌃⌥），
     // 隐藏 / 关闭全部钉图（2026-12-24，不设默认键）接在最后
     #expect(
-      Array(HotKeyAction.allCases.dropLast(HotKeyAction.windowLayoutActions.count + 4).suffix(30))
-        == [
-          .translateReplace, .screenRecord, .audioRecord, .pinClipboard, .statusScreen,
-          .noteCapture,
-          .noteNew, .noteAll, .launchpad, .shotHistory, .island, .clothesline, .home, .reminderNew,
-          .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause,
-          .noteFromSelection,
-          .snippets, .transcribe, .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel,
-          .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext, .windowSwitcher, .windowSwitcherApp,
-        ])
+      Array(HotKeyAction.allCases.dropFirst(8).prefix(22)) == [
+        .translateReplace, .screenRecord, .audioRecord, .pinClipboard, .statusScreen, .noteCapture,
+        .noteNew, .noteAll, .launchpad, .shotHistory, .island, .clothesline, .home, .reminderNew,
+        .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection,
+        .snippets, .transcribe, .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel,
+        .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
+      ])
     #expect(HotKeyAction.snippets.defaultHotKey == nil)
     #expect(HotKeyAction.noteFromSelection.defaultHotKey == nil)
     #expect(HotKeyAction.delayedScreenshot.defaultHotKey == nil)

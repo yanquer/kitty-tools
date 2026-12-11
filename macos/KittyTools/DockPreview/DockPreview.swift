@@ -121,16 +121,7 @@ import SwiftUI
       hide(animated: true)
     }
     click.hovered = { [unowned self] in watcher.current }
-    click.app = { [unowned self] url in
-      // 同一个 App 开着几份（open -n）：分不清点的图标是哪一份的，收起不管、照系统原样（对标排查 dock-A4）。
-      // ponytail: 悬停的卡片仍只列第一份的窗口；要都列得让预览同时挂几个进程
-      runningApp(at: url).flatMap { app in
-        let copies = NSWorkspace.shared.runningApplications.filter {
-          $0.activationPolicy == .regular && $0.bundleURL == app.bundleURL
-        }
-        return copies.count > 1 ? nil : app
-      }
-    }
+    click.app = { [unowned self] in runningApp(at: $0.bundleURL, dockItem: $0.element) }
   }
 
   /// 起：挂上程序坞。没有辅助功能授权时这一下挂不上，之后程序坞那边每 5 秒体检时接着试（授权了就挂上）
@@ -400,25 +391,24 @@ import SwiftUI
     let icons = dockItem.flatMap { DockWatcher.runningIconOrder(of: $0, at: path) }
     // ponytail: 程序坞不给出图标对应的 PID。本机验证了固定的 Chrome 和后来直接启动的实例与系统进程列表顺序一致；
     // Apple 只保证进程列表的相对顺序稳定。只有图标和进程数量一致才按顺位配，取不到顺位则不显示预览。
-    guard let index = Self.sharedPathAppIndex(appCount: samePath.count, icons: icons) else {
+    guard let match = Self.sharedPathApp(samePath, icons: icons) else {
       Log.windows.notice(
         "dock app match skipped candidates=\(samePath.count) icons=\(icons?.count ?? -1) index=\(icons?.index ?? -1) elapsed=\(CACurrentMediaTime() - began)"
       )
       return nil
     }
-    let match = samePath[index]
     Log.windows.debug(
-      "dock app matched pid=\(match.processIdentifier) candidates=\(samePath.count) index=\(index) elapsed=\(CACurrentMediaTime() - began)"
+      "dock app matched pid=\(match.processIdentifier) candidates=\(samePath.count) index=\(icons?.index ?? -1) elapsed=\(CACurrentMediaTime() - began)"
     )
     return match
   }
 
-  /// 只有图标与进程能按顺位一一对应时，返回当前图标对应的进程下标。
-  static func sharedPathAppIndex(appCount: Int, icons: (index: Int?, count: Int)?) -> Int? {
-    guard let icons, let index = icons.index, icons.count == appCount,
-      (0..<appCount).contains(index)
+  /// 图标与进程可按顺位一一对应时，取当前图标的进程。
+  static func sharedPathApp<App>(_ apps: [App], icons: (index: Int?, count: Int)?) -> App? {
+    guard let icons, let index = icons.index, icons.count == apps.count,
+      apps.indices.contains(index)
     else { return nil }
-    return index
+    return apps[index]
   }
 
   // MARK: 弹出、换、收

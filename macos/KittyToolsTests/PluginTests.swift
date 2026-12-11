@@ -80,7 +80,8 @@ struct PluginTests {
     #expect(
       local == [
         .launchpad, .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .appShortcuts,
-        .keyRemapping, .trackpadGestures, .menuBarTidy, .windowLayout,
+        .keyRemapping, .trackpadGestures, .menuBarTidy,
+        .windowSwitcher, .windowLayout,
       ])
     for plugin in Feature.plugins {
       #expect(

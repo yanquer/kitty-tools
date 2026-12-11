@@ -52,6 +52,20 @@ nonisolated enum ImageTransform {
     }
   }
 
+  /// 用同一坐标变换旋转或镜像窗口截图留边，平移在两层边界相减时抵消。
+  static func margins(_ margins: NSEdgeInsets, through transform: CGAffineTransform)
+    -> NSEdgeInsets
+  {
+    let frame = CGRect(
+      x: 0, y: 0, width: margins.left + margins.right + 1, height: margins.bottom + margins.top + 1)
+    let interior = CGRect(x: margins.left, y: margins.bottom, width: 1, height: 1)
+    let outer = frame.applying(transform)
+    let inner = interior.applying(transform)
+    return NSEdgeInsets(
+      top: outer.maxY - inner.maxY, left: inner.minX - outer.minX,
+      bottom: inner.minY - outer.minY, right: outer.maxX - inner.maxX)
+  }
+
   /// 多份撤销快照共享相同笔迹几何，只转换一次，避免每个历史步骤复制同一条长画笔。
   @MainActor static func annotations(
     _ batches: [[Annotation]], action: Action, size: CGSize

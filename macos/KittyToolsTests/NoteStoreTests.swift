@@ -368,6 +368,26 @@ struct NoteStoreTests {
   }
 
   /// 写不成：改动留在内存里、原因记下来、flush 说没成；库好了之后再落一次就都下去了（连删除在内），原因收掉
+  /// 编号保存失败时，便签时钟也保持原样。
+  @Test func failedDeviceChangeKeepsNoteClocksInMemoryAndOnDisk() throws {
+    let (store, db) = try open()
+    let note = store.create(body: "现有便签", now: Self.t0)
+    let id = store.deviceID
+    try db.execute("""
+      CREATE TRIGGER reject_device_change BEFORE INSERT ON note_meta
+      WHEN NEW.key = 'device'
+      BEGIN SELECT RAISE(ABORT, 'fixture device failure'); END
+      """)
+    do {
+      _ = try store.switchDevice(bumping: [note.id], to: UUID().uuidString)
+      Issue.record("设备提交错误未返回")
+    } catch {
+      #expect(store.deviceID == id)
+      #expect(store.note(note.id) == note)
+      #expect(try saved(db).first == note)
+    }
+  }
+
   @Test func failedWritesAreKeptAndFlushedLater() throws {
     let (store, db) = try open()
     let kept = store.create(body: "留着的", now: Self.t0).id

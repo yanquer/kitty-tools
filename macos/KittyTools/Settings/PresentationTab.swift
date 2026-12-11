@@ -10,6 +10,7 @@ struct PresentationTab: View {
     Form {
       Section {
         LabeledContent("当前状态", value: canvas.isActive ? "正在演示" : "未开始")
+          .settingsAnchor(.presentationStatus)
         Button(canvas.isActive ? "结束演示" : "开始演示", action: toggle)
         ShortcutsButton()
       } footer: {
@@ -23,5 +24,6 @@ struct PresentationTab: View {
       PluginAboutSection(plugin: .presentation)
     }
     .formStyle(.grouped)
+    .settingsScrollTarget()
   }
 }

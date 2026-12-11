@@ -1026,7 +1026,8 @@ struct SettingsArchive: Codable, Equatable {
       losses.append(String(localized: "会打开按住说话（按着那个键时开麦克风）"))
     }
     if AppleTranslation.mode(in: defaults) == .offline,
-      incoming(Prefs.translateAppleMode) as? String != AppleTranslation.Mode.offline.rawValue
+      let raw = incoming(Prefs.translateAppleMode) as? String,
+      let mode = AppleTranslation.Mode(rawValue: raw), mode != .offline
     {
       losses.append("系统翻译会允许在线处理，原文可能交由苹果服务器处理")
     }

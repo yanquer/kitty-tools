@@ -69,6 +69,16 @@ final class RecordingCanvas {
   var windowID: CGWindowID? { ScreenCapture.windowID(panel.windowNumber) }
   var laserCount: Int { laser.sublayers?.count ?? 0 }
   var focusPath: CGPath? { focus.path }
+  private var pointerEffectsPaused = false
+
+  /// 暂停只隐藏并停止跟踪指针效果，保留用户选的焦点和画板笔迹。
+  func setPointerEffectsPaused(_ paused: Bool) {
+    guard pointerEffectsPaused != paused else { return }
+    pointerEffectsPaused = paused
+    syncMonitors()
+    if paused { clearLaser() }
+    updatePointer(at: NSEvent.mouseLocation, animated: false)
+  }
 
   /// 开流前显示空画板，保证窗口号能进入过滤器；未开启工具时不监听鼠标。
   func present(below windowNumber: Int? = nil) {
@@ -146,7 +156,7 @@ final class RecordingCanvas {
   private func syncMonitors() {
     monitors.forEach(NSEvent.removeMonitor)
     monitors = []
-    guard isPresented, state.focus != .off || state.mode == .laser else { return }
+    guard isPresented, !pointerEffectsPaused, state.focus != .off || state.mode == .laser else { return }
     let mask: NSEvent.EventTypeMask = [
       .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
     ]
@@ -168,7 +178,8 @@ final class RecordingCanvas {
   /// 更新轻量图层路径，不重画整块屏幕；指针离开录制区域或进入工具栏时隐藏焦点。
   func updatePointer(at global: CGPoint, animated: Bool) {
     let point = InputOverlay.local(global, in: panel.frame)
-    let visible = panel.frame.contains(global) && !excludedFrames().contains { $0.contains(global) }
+    let visible = !pointerEffectsPaused && panel.frame.contains(global)
+      && !excludedFrames().contains { $0.contains(global) }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
     focus.path = nil

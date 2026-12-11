@@ -10,6 +10,19 @@ import Translation
 
 struct FreeServicesTests {
   /// 自动模式只按已安装语言选路；仅离线缺少语言包时仍留在离线路径报告配置错误。
+  @Test func appleModesAndQuickCaptureHaveEnglishLabels() {
+    func english(_ resource: LocalizedStringResource) -> String {
+      var resource = resource
+      resource.locale = Locale(identifier: "en")
+      return String(localized: resource)
+    }
+    #expect(AppleTranslation.Mode.allCases.map { english($0.title) }
+      == ["Auto", "Offline Only", "Online (Shortcuts)"])
+    #expect(QuickScreenshot.Action.allCases.map { english(HotKeyAction.quickScreenshot($0).titleResource) }
+      == ["Copy Last Region", "Save Last Region", "Copy Frontmost Window", "Save Frontmost Window",
+        "Copy Current Screen", "Save Current Screen"])
+  }
+
   @Test func appleTranslationModesAndLegacyPreferences() throws {
     #expect(AppleTranslation.Mode.automatic.usesOffline(languagesInstalled: true))
     #expect(!AppleTranslation.Mode.automatic.usesOffline(languagesInstalled: false))

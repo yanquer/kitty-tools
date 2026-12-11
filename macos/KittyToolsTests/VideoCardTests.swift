@@ -20,6 +20,57 @@ struct VideoCardTests {
       panel: NSPanel(), shelf: shelf)
   }
 
+  /// 历史关闭时，角落卡片的钉图和改标注都携带未合成底图与标注。
+  @Test(arguments: [false, true])
+  func imageCardPassesEditableLayersToPinAndEditor(historyExists: Bool) async throws {
+    let image = try #require(CGContext(
+      data: nil, width: 60, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+      space: CGColorSpaceCreateDeviceRGB(),
+      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+    let mark = Annotation(shape: .rectangle(CGRect(x: 2, y: 2, width: 18, height: 10)))
+    let annotated = ShotHistory.compose(image, annotations: [mark], scale: 2)
+    let shelf = ShotShelf()
+    var received: ShotShelf.EditableImage?
+    var scale: CGFloat?
+    let id = UUID()
+    let history = historyExists ? Task<UUID?, Never> { id } : nil
+    shelf.historyIsOn = { historyExists }
+    shelf.pin = { _, _, _, outputScale, editable in
+      received = editable
+      scale = outputScale
+    }
+    func card() -> ShelfCard {
+      ShelfCard(
+        image: annotated, scale: 2, source: Self.rect, rect: Self.rect, badge: .copied,
+        screen: nil, panel: NSPanel(), shelf: shelf, history: history, editable: (image, [mark]))
+    }
+    card().pin()
+    #expect(received?.original === image && received?.annotations == [mark] && scale == 2)
+    received = nil
+    scale = nil
+    var lookups = [UUID]()
+    shelf.annotateFromHistory = { received in
+      lookups.append(received)
+      return false
+    }
+    shelf.annotate = { original, outputScale, annotations in
+      received = (original, annotations)
+      scale = outputScale
+    }
+    await card().edit()?.value
+    #expect(lookups == (historyExists ? [id] : []))
+    #expect(received?.original === image && received?.annotations == [mark] && scale == 2)
+    if historyExists {
+      received = nil
+      shelf.annotateFromHistory = { requested in
+        #expect(requested == id)
+        return true
+      }
+      await card().edit()?.value
+      #expect(received == nil)
+    }
+  }
+
   @Test func menuHasNoSaveOrPinButTrash() throws {
     let video = card(URL(filePath: "/tmp/录屏 a.mp4"))
     // 第 7 批：「转成 GIF」紧跟「拷贝」；第二轮体检 R1：后面再跟「压缩」；2026-10-26：末尾多「在历史里看」；
@@ -68,6 +119,69 @@ struct VideoCardTests {
       #expect(shot.menu == menu)
       #expect(shot.accessibilityName == "截图缩略图")
     }
+  }
+
+  /// 在点击和异步卡片任务之间写入新剪贴板内容，复制、保存、双击保存兜底都不能抢回。
+  @Test(arguments: ["copy", "save", "open"])
+  func imageCardReservesClipboardBeforeDispatch(_ action: String) async throws {
+    let board = NSPasteboard(name: .init("kitty-shelf-ticket-\(UUID())"))
+    defer { board.releaseGlobally() }
+    let directory = FileManager.default.temporaryDirectory.appending(path: "kitty-shelf-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let offered = directory.appending(path: "early.png")
+    let image = try #require(
+      CGContext(
+        data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+    let png = try #require(await ScreenshotOutput.png(image, scale: 1))
+    let shelf = ShotShelf()
+    let shot = ShelfCard(
+      image: image, png: png, scale: 1, source: Self.rect, rect: Self.rect, badge: .copied,
+      screen: nil, panel: NSPanel(), shelf: shelf)
+    var observedTicket = false
+    var done = false
+    shelf.prepareCopy = { source in
+      guard let source else { return nil }
+      let offer = ScreenshotOutput.FileOffer(
+        url: offered, source: source, format: .init())
+      #expect(Paster.write(promising: offer, to: board))
+      return (.init(sequence: 1, pasteboard: board), offer)
+    }
+    shelf.copy = { data, prepared in
+      observedTicket = prepared?.ticket.isCurrent(sequence: 1, pasteboard: board) == true
+      #expect(await prepared?.offer?.fulfill(data) == true)
+      if observedTicket {
+        board.clearContents()
+        board.setData(data, forType: .png)
+      }
+      done = true
+      return nil
+    }
+    shelf.saveFallbackTicket = { .init(sequence: 1, pasteboard: board) }
+    shelf.save = { data, ticket in
+      observedTicket = ticket?.isCurrent(sequence: 1, pasteboard: board) == true
+      if observedTicket {
+        board.clearContents()
+        board.setData(data, forType: .png)
+      }
+      done = true
+      return nil
+    }
+
+    switch action {
+    case "copy":
+      shot.copyAgain()
+      #expect(board.string(forType: .fileURL) == offered.absoluteString)
+      #expect(try Data(contentsOf: offered) == png)
+    case "save": shot.save()
+    default: shot.open()
+    }
+    board.clearContents()
+    board.setString("来自另一个 App 的内容", forType: .string)
+    for _ in 0..<100 where !done { await Task.yield() }
+    #expect(done && !observedTicket)
+    #expect(board.string(forType: .string) == "来自另一个 App 的内容")
   }
 
   /// 截图历史关着（第四轮体检 U13）：录制卡、截图卡的右键都没有「在历史里看」

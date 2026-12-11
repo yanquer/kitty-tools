@@ -47,43 +47,58 @@ nonisolated enum WindowLayoutAction: String, CaseIterable, Identifiable, Codable
   var id: String { rawValue }
 
   /// 指定显示器的入口同时显示编号和系统名称，未列出的目标明确标为不可用。
-  @MainActor var displayTitle: String {
-    guard let index = WindowLayout.displayNumber(self) else { return title }
+  @MainActor var displayTitle: String { String(localized: displayTitleResource) }
+
+  @MainActor var displayTitleResource: LocalizedStringResource {
+    guard let index = WindowLayout.displayNumber(self) else { return titleResource }
     let screens = WindowLayout.orderedScreens
-    guard screens.indices.contains(index) else { return title + "（当前不可用）" }
-    return title + " · " + screens[index].localizedName
+    guard screens.indices.contains(index) else { return "\(titleResource)（当前不可用）" }
+    return "\(titleResource) · \(screens[index].localizedName)"
+  }
+
+  var titleResource: LocalizedStringResource { .init(stringLiteral: title) }
+  var localizedTitle: String { String(localized: titleResource) }
+  var localizedGroup: String { String(localized: Self.groupResource(group)) }
+
+  static func groupResource(_ name: String) -> LocalizedStringResource {
+    .init(stringLiteral: name)
   }
 
   /// 选择器已知目标屏幕方向，名称直接描述将要执行的竖屏区域。
   @MainActor func title(portrait: Bool) -> String {
     if WindowLayout.displayNumber(self) != nil { return displayTitle }
-    guard portrait else { return title }
+    guard portrait else { return localizedTitle }
     switch self {
-    case .firstThird: return "上部三分之一"
-    case .lastThird: return "下部三分之一"
-    case .firstTwoThirds: return "上部三分之二"
-    case .lastTwoThirds: return "下部三分之二"
-    case .firstThreeFourths: return "上部四分之三"
-    case .lastThreeFourths: return "下部四分之三"
+    case .firstThird: return String(localized: "上部三分之一")
+    case .lastThird: return String(localized: "下部三分之一")
+    case .firstTwoThirds: return String(localized: "上部三分之二")
+    case .lastTwoThirds: return String(localized: "下部三分之二")
+    case .firstThreeFourths: return String(localized: "上部四分之三")
+    case .lastThreeFourths: return String(localized: "下部四分之三")
     case .firstFourth, .secondFourth, .thirdFourth, .lastFourth:
-      return title.replacingOccurrences(of: "列", with: "行")
+      return String(localized: LocalizedStringResource(
+        stringLiteral: title.replacingOccurrences(of: "列", with: "行")))
     default: break
     }
     if rawValue.contains("VerticalEighth") || rawValue.contains("VerticalSixth") {
-      return title.replacingOccurrences(of: "条", with: "行")
+      return String(localized: LocalizedStringResource(
+        stringLiteral: title.replacingOccurrences(of: "条", with: "行")))
     }
     let fractions = [("Sixth", "六分之一"), ("Eighth", "八分之一"), ("Twelfth", "十二分之一")]
     guard let fraction = fractions.first(where: { rawValue.hasSuffix($0.0) }),
       let unit = unitRect(portrait: true)
-    else { return title }
+    else { return localizedTitle }
     let rows = Int((1 / unit.height).rounded())
     let columns = Int((1 / unit.width).rounded())
     let row = Int((unit.minY / unit.height).rounded())
     let column = Int((unit.minX / unit.width).rounded())
     let rowNames = rows == 3 ? ["上排", "中排", "下排"] : ["上排", "第二排", "第三排", "下排"]
     let columnNames = columns == 2 ? ["左侧", "右侧"] : ["左侧", "中间", "右侧"]
-    guard rowNames.indices.contains(row), columnNames.indices.contains(column) else { return title }
-    return rowNames[row] + columnNames[column] + fraction.1
+    guard rowNames.indices.contains(row), columnNames.indices.contains(column) else {
+      return localizedTitle
+    }
+    let name = rowNames[row] + columnNames[column] + fraction.1
+    return String(localized: LocalizedStringResource(stringLiteral: name))
   }
 
   /// 在设置、菜单和启动器里共用的中文动作名称。

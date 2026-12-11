@@ -275,29 +275,29 @@ struct LauncherBatch5Tests {
   /// 正式版才有检查更新；退出排在最后（第 9 批 M1）；录屏录着时那一项叫「停止录屏」（录屏第 1 批），录音同理（录音第 5 批）
   @Test func builtInActionsFollowTheMenu() {
     let plain = LauncherItem.actions()
-    #expect(
-      plain.map(\.target) == [
-        "clipboard", "snippets", "pause-clipboard", "skip-next-copy", "selectionTranslate",
-        "translate-input",
+    let base = [
+        "clipboard", "snippets", "pause-clipboard", "selectionTranslate", "translate-input",
         "translateReplace",
         "translate-screenshot", "copyToTranslate", "screenshot", "screenshotLastRegion",
-        "delayedScreenshot", "scrollScreenshot", "ocr", "pickColor",
-        "screenRecord", "audioRecord", "pinClipboard", "shotHistory", "clothesline", "noteCapture",
-        "noteNew",
-        "noteAll", "noteDeck", "noteFromSelection", "reminderNew", "launchpad", "keepAwake",
-        "appShortcuts", "transcribe", "menuBarTidy", "menuBarTidyAll",
-        "menuBarTidyPanel", "menuBarTidyProfile", "menuBarTidyPresent",
-      ] + HotKeyAction.windowLayoutActions.map(\.rawValue) + [
-        "island", "home",
-        "settings",
-        "shortcuts",
-        "about",
-        "logs",
-        "diagnostics",
-        "quit",
-      ])
-    // 状态屏不是一条：每个状态一条（StatusScreenTests.entries）；暂停 / 继续录制只在录着时列（下面），粘贴下一条只在排着粘贴队列时列
-    // （PasteQueueTests.pasteNextAction）；窗口切换器的两项一直不列（2026-12-14，WindowSwitcherTests）；钉图两项只在有钉图时列（下面）
+        "delayedScreenshot", "ocr",
+        "screenRecord", "audioRecord", "pinClipboard", "shotHistory", "clothesline",
+    ]
+    let screenshots = [
+      "quickScreenshot.lastCopy", "quickScreenshot.lastSave", "quickScreenshot.windowCopy",
+      "quickScreenshot.windowSave", "quickScreenshot.screenCopy", "quickScreenshot.screenSave",
+      "imageEditFile", "imageEditClipboard", "imageCompose",
+    ]
+    let plugins = [
+      "noteCapture", "noteNew", "noteAll", "noteDeck", "noteFromSelection", "reminderNew", "launchpad",
+      "windowSwitch", "windowSwitchPrevious", "appWindowSwitch", "appWindowSwitchPrevious",
+      "windowLayoutPicker",
+    ] + WindowLayoutAction.allCases.map { "windowLayout.\($0.rawValue)" }
+    let end = [
+      "keepAwake", "appShortcuts", "transcribe", "island", "presentation", "home",
+      "settings", "shortcuts", "about", "quit",
+    ]
+    #expect(plain.map(\.target) == base + screenshots + plugins + end)
+    // 状态屏不是一条：每个状态一条（StatusScreenTests.entries）；暂停 / 继续录制只在录着时列（下面）
     for action in HotKeyAction.allCases
     where ![
       .launcher, .statusScreen, .recordPause, .pasteNext, .windowSwitcher, .windowSwitcherApp,

@@ -91,6 +91,25 @@ import Testing
     do { try FileManager.default.removeItem(at: root) } catch { Issue.record(error) }
   }
 
+  /// 试切换可读取现有加密配置，空库只有在切换提交后才创建钥匙串编号。
+  @Test func trialDoesNotCreateCloudKeyUntilCommit() async throws {
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { clean() }
+    let computer = try Mac(host: "a")
+    let library = UUID().uuidString
+    #expect(await NoteSyncDisk.createMarker(in: root, library: library) == nil)
+    await computer.secrets.prepare(folder: root, library: library, createsConfiguration: false)
+    #expect(try await NoteSyncDisk.secretConfiguration(in: root, library: library) == nil)
+    #expect(computer.cloud.keys.isEmpty && computer.secrets.access == nil)
+    await computer.secrets.prepare(folder: root, library: library)
+    let configuration = try #require(
+      try await NoteSyncDisk.secretConfiguration(in: root, library: library))
+    #expect(computer.cloud.keys[configuration.keyID.uuidString] != nil)
+    await computer.secrets.prepare(folder: root, library: library, createsConfiguration: false)
+    #expect(
+      computer.secrets.access?.configuration == configuration && computer.cloud.keys.count == 1)
+  }
+
   /// 在同步目录和临时偏好中查明文及加密密钥，目录枚举保持在同步函数内。
   private func assertNoPlaintext(_ forbidden: [String], preferences: Data) throws {
     let files = try #require(
