@@ -21,15 +21,28 @@ struct SnapshotProbeTests {
     let item = LauncherItem(
       kind: .app, target: "/Applications/Orchard Studio.app", title: "Orchard Studio",
       subtitle: "", appBundleID: "com.example.orchard.studio")
-    let app = AppUninstaller.App(item: item, ownBundleID: nil)
+    let app = AppUninstaller.App(item: item, ownBundleID: nil, bundleName: "Orchard Studio", version: "3.0.22")
+    let copy = AppUninstaller.App(
+      item: LauncherItem(
+        kind: .app, target: "/Applications/.Orchard-before-update.app", title: ".Orchard-before-update",
+        subtitle: "", appBundleID: item.appBundleID),
+      ownBundleID: nil, bundleName: "Orchard Studio", version: "3.0.17")
     let agent = AppUninstaller.File(
       url: URL(filePath: "/Library/LaunchDaemons/com.example.orchard.service.plist"), kind: .background)
     let left = AppUninstaller.File(
       url: URL(filePath: "/Library/PrivilegedHelperTools/com.example.old-editor.helper"), kind: .helper)
     let inventory = UninstallInventory(
-      apps: [app], background: [
+      apps: [copy, app], background: [
         .init(file: agent, label: "com.example.orchard.service", executable: nil, appIDs: [app.id]),
         .init(file: left, label: "com.example.old-editor.helper", executable: nil),
+        .init(
+          file: .init(url: URL(filePath: "/Users/demo/Library/LaunchAgents/com.github.facebook.watchman.plist"),
+            kind: .background),
+          label: "com.github.facebook.watchman", executable: "/opt/homebrew/bin/watchman"),
+        .init(
+          file: .init(url: URL(filePath: "/Users/demo/Library/LaunchAgents/com.google.GoogleUpdater.wake.plist"),
+            kind: .background),
+          label: "com.google.GoogleUpdater.wake", executable: "/Users/demo/Library/Application Support/Google/GoogleUpdater.app/Contents/MacOS/GoogleUpdater"),
       ], unreadable: [])
     let identity = try #require(AppUninstaller.Identity(URL(filePath: "/bin/ls")))
     let cache = AppUninstaller.File(
@@ -37,6 +50,13 @@ struct SnapshotProbeTests {
     let preview = AppUninstaller.Preview(
       app: app, bundle: .init(url: app.url, kind: .app, identity: identity),
       data: [cache], background: [agent], sharedData: false)
+    let sharedPreview = AppUninstaller.Preview(
+      app: app, bundle: .init(url: app.url, kind: .app, identity: identity), data: [
+        .init(url: URL(filePath: "/Users/demo/Library/Group Containers/AB12CD34EF.com.example.orchard"),
+          kind: .groupContainer),
+        .init(url: URL(filePath: "/Users/demo/Library/Application Scripts/AB12CD34EF.com.example.orchard"),
+          kind: .groupScripts, possibleAssociation: true),
+      ], background: [], sharedData: false)
     let residue = UninstallResidues.Group(
       id: "com.example.old-editor",
       data: [.init(
@@ -50,6 +70,9 @@ struct SnapshotProbeTests {
         AppUninstallerTab(inventory: inventory), size: size, dark: dark,
         to: "\(out)/app-uninstaller-list\(suffix).png")
       try snapshot(
+        AppUninstallerTab(inventory: inventory, initialQuery: "before-update"), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-copies\(suffix).png")
+      try snapshot(
         AppUninstallerTab(inventory: inventory, showBackground: true), size: size, dark: dark,
         to: "\(out)/app-uninstaller-background\(suffix).png")
       try snapshot(
@@ -59,6 +82,10 @@ struct SnapshotProbeTests {
         AppUninstallSheet(target: .residue(residue)),
         size: NSSize(width: 620, height: 510), dark: dark,
         to: "\(out)/app-uninstaller-residue-detail\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(sharedPreview)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-shared\(suffix).png")
       try snapshot(
         AppUninstallSheet(target: .app(preview), selected: [cache.id]),
         size: NSSize(width: 620, height: 510), dark: dark,

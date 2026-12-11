@@ -8,13 +8,61 @@ nonisolated enum AppUninstaller {
   struct App: Identifiable, Sendable {
     let item: LauncherItem
     let ownBundleID: String?
+    var bundleName: String? = nil
+    var version: String? = nil
+    var hiddenOnDisk = false
     var id: String { item.target }
     var name: String { item.title }
     var url: URL { URL(filePath: id, directoryHint: .notDirectory) }
     var bundleID: String? { item.appBundleID }
+    var bundleKey: String? {
+      Self.bundleIDIsValid(bundleID) ? bundleID?.lowercased() : nil
+    }
+    var isHidden: Bool { hiddenOnDisk || url.pathComponents.contains { $0.hasPrefix(".") } }
+    var hasCanonicalName: Bool {
+      let stem = url.deletingPathExtension().lastPathComponent
+      return bundleName?.caseInsensitiveCompare(stem) == .orderedSame
+    }
     var canRemove: Bool {
-      Self.bundleIDIsValid(bundleID) && bundleID != ownBundleID
+      bundleKey != nil && bundleKey != ownBundleID?.lowercased()
         && !id.hasPrefix("/System/") && !id.hasPrefix("/Library/Apple/")
+    }
+
+    /// 找运行中的具体包；系统未返回路径时按 ID 保守拦截。
+    func matchesRunningCopy(bundleID: String?, bundleURL: URL?) -> Bool {
+      if let bundleURL {
+        return bundleURL.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path
+      }
+      return bundleKey != nil && bundleKey == bundleID?.lowercased()
+    }
+
+    /// 只有能按数字段比较的版本才标记为旧版本，保留所有原始版本号供显示。
+    func isOlder(than primary: App) -> Bool {
+      guard let version, let other = primary.version else { return false }
+      let left = version.split(separator: ".", omittingEmptySubsequences: false)
+      let right = other.split(separator: ".", omittingEmptySubsequences: false)
+      let a = left.compactMap {
+        $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) ? Int($0) : nil
+      }
+      let b = right.compactMap {
+        $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) ? Int($0) : nil
+      }
+      guard !a.isEmpty, !b.isEmpty, a.count == left.count, b.count == right.count else {
+        return false
+      }
+      for index in 0..<max(a.count, b.count) {
+        let x = index < a.count ? a[index] : 0
+        let y = index < b.count ? b[index] : 0
+        if x != y { return x < y }
+      }
+      return false
+    }
+
+    /// 用名称、拼音、Bundle ID 和包路径匹配已折叠的关键词。
+    func matches(_ key: String) -> Bool {
+      key.isEmpty
+        || ([name, id, bundleID ?? "", bundleName ?? ""] + item.names)
+          .contains { LauncherMatch.fold($0).contains(key) }
     }
 
     /// 唯一标识必须能安全地用作单个文件名。
@@ -25,7 +73,8 @@ nonisolated enum AppUninstaller {
   }
 
   enum Kind: Sendable {
-    case app, settings, support, cache, container, logs, savedState, background, helper
+    case app, settings, support, cache, container, groupContainer, groupScripts, logs, savedState,
+      background, helper
 
     var title: LocalizedStringResource {
       switch self {
@@ -34,6 +83,8 @@ nonisolated enum AppUninstaller {
       case .support: "应用支持文件"
       case .cache: "缓存文件"
       case .container: "应用容器"
+      case .groupContainer: "共享容器"
+      case .groupScripts: "共享应用脚本"
       case .logs: "日志文件"
       case .savedState: "窗口状态"
       case .background: "启动配置"
@@ -46,8 +97,12 @@ nonisolated enum AppUninstaller {
     let url: URL
     let kind: Kind
     var identity: Identity? = nil
+    var possibleAssociation = false
     var id: String { url.path }
-    var canRemove: Bool { identity != nil }
+    var canRemove: Bool {
+      identity != nil && kind != .groupContainer && kind != .groupScripts
+        && (kind == .app || !SharedAppData.protects(url))
+    }
   }
 
   /// 用设备、节点和创建时间比对预览过的文件；拒绝符号链接本身以及经过链接的路径。
@@ -116,7 +171,8 @@ nonisolated enum AppUninstaller {
   @concurrent
   static func preview(
     _ app: App, inventory: UninstallInventory, registeredCopies: [URL],
-    userLibrary: URL = .libraryDirectory
+    userLibrary: URL = .libraryDirectory,
+    groupSigning: @Sendable (URL) -> SharedAppData.Signing? = SharedAppData.signing(at:)
   ) async -> Preview {
     let shared = hasOtherCopy(app, in: registeredCopies + inventory.apps.map(\.url))
     let bundle = File(url: app.url, kind: .app, identity: app.canRemove ? Identity(app.url) : nil)
@@ -137,6 +193,12 @@ nonisolated enum AppUninstaller {
         }
       }
     }
+    if let id = app.bundleID, let signing = groupSigning(app.url) {
+      let groupFiles = SharedAppData.files(bundleID: id, signing: signing, in: userLibrary)
+      let protectedPaths = Set(groupFiles.map(\.id))
+      data.removeAll { protectedPaths.contains($0.id) }
+      data += groupFiles
+    }
     let background = inventory.background.filter { $0.appIDs.contains(app.id) }.map(\.file)
     Log.uninstall.notice(
       "preview app=\(app.id, privacy: .private(mask: .hash)) userFiles=\(data.count) background=\(background.count) shared=\(shared) movableApp=\(bundle.canRemove)"
@@ -146,11 +208,12 @@ nonisolated enum AppUninstaller {
 
   /// 检查另一个真实存在的应用副本；符号链接指向同一份时只算一次。
   static func hasOtherCopy(_ app: App, in urls: [URL]) -> Bool {
+    guard let key = app.bundleKey else { return false }
     let original = app.url.resolvingSymlinksInPath().path
     return urls.contains { url in
       let path = url.resolvingSymlinksInPath().path
       return path != original && FileManager.default.fileExists(atPath: path)
-        && AppCatalog.bundleID(at: path) == app.bundleID
+        && AppCatalog.bundleID(at: path)?.lowercased() == key
     }
   }
 
@@ -196,7 +259,7 @@ nonisolated enum AppUninstaller {
   static func moveReviewedFile(
     _ item: File, operation: UUID, recycle: @Sendable (URL) throws -> Void
   ) -> String? {
-    guard let expected = item.identity, Identity(item.url) == expected else {
+    guard item.canRemove, let expected = item.identity, Identity(item.url) == expected else {
       Log.uninstall.notice(
         "trash changed id=\(operation) item=\(item.id, privacy: .private(mask: .hash))")
       return String(localized: "文件已移动或替换，请重新扫描。")
