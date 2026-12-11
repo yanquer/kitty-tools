@@ -20,6 +20,7 @@ struct AppUninstallerTab: View {
   @State private var scope = Scope.apps
   @State private var query = ""
   @State private var expandedCopies: [String: Bool] = [:]
+  @State private var systemAppsExpanded: Bool?
   @State private var scanning = false
   @State private var preparing = false
   @State private var preview: AppUninstallSheet.Target?
@@ -83,7 +84,10 @@ struct AppUninstallerTab: View {
     .task {
       if inventory == nil { await reload() }
     }
-    .onChange(of: query) { expandedCopies.removeAll() }
+    .onChange(of: query) {
+      expandedCopies.removeAll()
+      systemAppsExpanded = nil
+    }
     .onChange(of: scope) { _, mode in
       if mode == .residues, residues == nil { Task { await reload() } }
     }
@@ -92,42 +96,87 @@ struct AppUninstallerTab: View {
     }
   }
 
-  /// 同一个 Bundle ID 只占一组，展开后可以逐份查看版本和原始路径。
+  /// 普通应用和系统应用都参与搜索，系统组默认折叠。
   private func applications(_ inventory: UninstallInventory) -> some View {
     let key = searchKey
-    let visible = inventory.appGroups.compactMap { group in
+    let installed = visibleGroups(inventory.appGroups, matching: key)
+    let system = visibleGroups(inventory.systemAppGroups, matching: key)
+    return Group {
+      if installed.isEmpty && system.isEmpty {
+        Section {
+          if inventory.apps.isEmpty { Text("应用程序目录中没有找到 App。") } else { Text("没有符合搜索条件的 App。") }
+        }
+      }
+      if !installed.isEmpty {
+        Section {
+          appRows(installed, in: inventory)
+        }
+      }
+      if !system.isEmpty {
+        Section {
+          DisclosureGroup(
+            isExpanded: Binding(
+              get: { systemAppsExpanded ?? !key.isEmpty },
+              set: { systemAppsExpanded = $0 })
+          ) {
+            VStack(alignment: .leading, spacing: 12) {
+              appRows(system, in: inventory, system: true)
+            }
+            .padding(.top, 8)
+          } label: {
+            HStack(spacing: 8) {
+              Text("系统应用")
+              Text("\(system.count) 项").font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  private typealias VisibleAppGroup = (
+    group: UninstallInventory.AppGroup, copies: [AppUninstaller.App], openForSearch: Bool
+  )
+
+  /// 搜到副本时展开该组，按名称或路径只保留匹配的组。
+  private func visibleGroups(
+    _ groups: [UninstallInventory.AppGroup], matching key: String
+  ) -> [VisibleAppGroup] {
+    groups.compactMap { group in
       let copies = group.matchingCopies(key)
       let matchesPrimary = group.primary.matches(key)
       return matchesPrimary || !copies.isEmpty ? (group, copies, !matchesPrimary) : nil
     }
-    return Section {
-      if visible.isEmpty {
-        if inventory.apps.isEmpty { Text("应用程序目录中没有找到 App。") } else { Text("没有符合搜索条件的 App。") }
-      }
-      ForEach(visible, id: \.0.id) { group, copies, openForSearch in
-        VStack(alignment: .leading, spacing: 8) {
-          appRow(
-            group.primary, in: inventory,
-            title: group.primary.isHidden ? group.primary.bundleName : nil)
-          if !copies.isEmpty {
-            DisclosureGroup(
-              isExpanded: Binding(
-                get: { expandedCopies[group.id] ?? openForSearch },
-                set: { expandedCopies[group.id] = $0 })
-            ) {
-              VStack(alignment: .leading, spacing: 8) {
-                ForEach(copies) { copy in
-                  appRow(copy, in: inventory, older: copy.isOlder(than: group.primary))
-                }
+  }
+
+  /// 同一个 Bundle ID 在同一类别内只占一组，每个副本保留自己的路径。
+  private func appRows(
+    _ visible: [VisibleAppGroup], in inventory: UninstallInventory, system: Bool = false
+  ) -> some View {
+    ForEach(visible, id: \.group.id) { group, copies, openForSearch in
+      VStack(alignment: .leading, spacing: 8) {
+        appRow(
+          group.primary, in: inventory,
+          title: group.primary.isHidden ? group.primary.bundleName : nil, system: system)
+        if !copies.isEmpty {
+          DisclosureGroup(
+            isExpanded: Binding(
+              get: { expandedCopies[group.id] ?? openForSearch },
+              set: { expandedCopies[group.id] = $0 })
+          ) {
+            VStack(alignment: .leading, spacing: 8) {
+              ForEach(copies) { copy in
+                appRow(
+                  copy, in: inventory, older: copy.isOlder(than: group.primary), system: system)
               }
-              .padding(.top, 7)
-            } label: {
-              Text("\(copies.count) 个其他副本")
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
-            .padding(.leading, 36)
+            .padding(.top, 7)
+          } label: {
+            Text("\(copies.count) 个其他副本")
+              .font(.caption)
+              .foregroundStyle(.secondary)
           }
+          .padding(.leading, 36)
         }
       }
     }
@@ -136,7 +185,7 @@ struct AppUninstallerTab: View {
   /// 每行操作都绑定自己的应用路径，代表项不会替其他副本执行卸载。
   private func appRow(
     _ app: AppUninstaller.App, in inventory: UninstallInventory, title: String? = nil,
-    older: Bool = false
+    older: Bool = false, system: Bool = false
   ) -> some View {
     HStack(spacing: 8) {
       UninstallAppIcon(path: app.id, size: 28)
@@ -153,11 +202,15 @@ struct AppUninstallerTab: View {
         UninstallPath(url: app.url)
       }
       Spacer(minLength: 8)
-      Button("查看清单…") {
-        Task { await prepare(app, in: inventory) }
+      if system {
+        Text("仅查看").font(.caption).foregroundStyle(.secondary)
+      } else {
+        Button("查看清单…") {
+          Task { await prepare(app, in: inventory) }
+        }
+        .disabled(scanning || preparing)
+        .accessibilityLabel(Text("查看「\(app.name)」的清单"))
       }
-      .disabled(scanning || preparing)
-      .accessibilityLabel(Text("查看「\(app.name)」的清单"))
       UninstallRevealButton(url: app.url)
     }
   }
