@@ -1282,7 +1282,7 @@ struct PolishProbeTests {
       case .smoothScroll: AnyView(SmoothScrollTab(smoothScroll: SmoothScroll(observes: false)))
       case .appShortcuts: AnyView(AppShortcutsTab(trusted: false))
       case .keyRemapping: AnyView(EmptyView())
-      case .transcribe: AnyView(EmptyView())
+      case .transcribe, .appUninstaller: AnyView(EmptyView())
       case .menuBarTidy: AnyView(EmptyView())
       case .trackpadGestures: AnyView(TrackpadGesturesTab(fixed: .init()))
       case .translate:
