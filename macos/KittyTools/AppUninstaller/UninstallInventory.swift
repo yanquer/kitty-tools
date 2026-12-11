@@ -58,8 +58,10 @@ nonisolated struct UninstallInventory: Sendable {
     let executable: String?
     var appIDs: Set<String> = []
     var shellTarget: String? = nil
+    var openedApp: String? = nil
+    var emptyConfiguration = false
     var id: String { file.id }
-    var targetExecutable: String? { shellTarget ?? executable }
+    var targetExecutable: String? { openedApp ?? shellTarget ?? executable }
 
     /// 明确的服务别名用于展示和归属，更新程序可能由多个 App 共用。
     var knownService: (name: String, bundleID: String?)? {
@@ -67,6 +69,11 @@ nonisolated struct UninstallInventory: Sendable {
       case "com.carriez.rustdesk_service": ("RustDesk", "com.carriez.rustdesk")
       case "com.docker.socket", "com.docker.vmnetd": ("Docker Desktop", "com.docker.docker")
       case "com.github.facebook.watchman": ("Watchman", nil)
+      case "com.tencent.lemondaemon": (String(localized: "腾讯柠檬"), "com.tencent.lemon")
+      case "com.synology.synologydrive": ("Synology Drive", "com.synology.synologydrive")
+      case "com.teamviewer.helper": ("TeamViewer", "com.teamviewer.teamviewer")
+      case "com.omi.ntfs.helpertool": ("Omi NTFS", nil)
+      case "com.west2online.clashx.proxyconfighelper": ("ClashX", "com.west2online.clashx")
       case "com.google.googleupdater.wake", "com.google.googleupdater",
         "com.google.keystone.agent", "com.google.keystone.xpcservice":
         (String(localized: "Google 更新程序"), nil)
@@ -116,7 +123,9 @@ nonisolated struct UninstallInventory: Sendable {
           items.append(
             BackgroundItem(
               file: file, label: info?["Label"] as? String ?? name, executable: executable,
-              shellTarget: shellTarget(executable: executable, arguments: arguments)))
+              shellTarget: shellTarget(executable: executable, arguments: arguments),
+              openedApp: openTarget(executable: executable, arguments: arguments),
+              emptyConfiguration: info?.isEmpty == true))
         }
       } catch {
         let error = error as NSError
@@ -174,6 +183,15 @@ nonisolated struct UninstallInventory: Sendable {
     return path
   }
 
+  /// 识别 open 单独传入的应用包路径；Finder 选项或其他参数组合保持原样。
+  private static func openTarget(executable: String?, arguments: [String]) -> String? {
+    guard executable == "/usr/bin/open",
+      arguments.count == 2 || (arguments.count == 3 && arguments[1] == "-a"),
+      let path = arguments.last, path.hasPrefix("/"), path.lowercased().hasSuffix(".app")
+    else { return nil }
+    return path
+  }
+
   /// 关联包内程序、应用声明的 helper、服务别名和带分隔符的 ID。
   private static func associate(_ items: [BackgroundItem], with apps: [AppUninstaller.App])
     -> [BackgroundItem]
@@ -201,7 +219,7 @@ nonisolated struct UninstallInventory: Sendable {
               || $0 == knownBundle
           } ?? false
         if matchesID || entry.declared.contains(label)
-          || executable?.hasPrefix(entry.path + "/") == true
+          || executable == entry.path || executable?.hasPrefix(entry.path + "/") == true
         {
           item.appIDs.insert(entry.app.id)
         }

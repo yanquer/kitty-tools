@@ -1,6 +1,46 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "腾讯柠檬" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tencent Lemon"
+          }
+        }
+      }
+    },
+    "工具与组件数据" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tool and Component Data"
+          }
+        }
+      }
+    },
+    "空配置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empty Configuration"
+          }
+        }
+      }
+    },
+    "这项数据属于工具、系统组件或测试，仅供查看。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This data belongs to a tool, system component, or test. It’s view-only."
+          }
+        }
+      }
+    },
     "系统应用" : {
       "localizations" : {
         "en" : {

@@ -66,7 +66,11 @@ struct SnapshotProbeTests {
       data: [.init(
         url: URL(filePath: "/Users/demo/Library/Containers/com.example.old-editor"), kind: .container, identity: identity)],
       background: [left])
-    let residues = UninstallResidues.Scan(groups: [residue], unreadable: [])
+    let auxiliary = UninstallResidues.Group(
+      id: "org.swift.swiftpm",
+      data: [.init(url: URL(filePath: "/Users/demo/Library/Caches/org.swift.swiftpm"), kind: .cache)],
+      isAuxiliary: true)
+    let residues = UninstallResidues.Scan(groups: [residue], unreadable: [], auxiliary: [auxiliary])
     let size = NSSize(width: 620, height: 490)
     for dark in [false, true] {
       let suffix = dark ? "-dark" : ""
@@ -85,6 +89,9 @@ struct SnapshotProbeTests {
       try snapshot(
         AppUninstallerTab(inventory: inventory, residues: residues), size: size, dark: dark,
         to: "\(out)/app-uninstaller-residues\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, residues: residues, initialQuery: "swiftpm"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-auxiliary\(suffix).png")
       try snapshot(
         AppUninstallSheet(target: .residue(residue)),
         size: NSSize(width: 620, height: 510), dark: dark,
