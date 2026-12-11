@@ -202,6 +202,215 @@ struct AppUninstallerTests {
     #expect(FileManager.default.fileExists(atPath: helper.path))
   }
 
+  /// 对照本机启动配置，RustDesk 的 shell 目标和 Docker 的 socket 别名归到正确的 App。
+  @Test func servicesResolveWrappedTargetsAndProductAliases() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let rust = try fixture.app("RustDesk", bundleID: "com.carriez.rustdesk")
+    let docker = try fixture.app("Docker", bundleID: "com.docker.docker")
+    let chrome = try fixture.app("Google Chrome", bundleID: "com.google.Chrome")
+    let rustLabel = "com.carriez.RustDesk_service"
+    let agent = try fixture.plist(
+      "LaunchDaemons/\(rustLabel).plist",
+      [
+        "Label": rustLabel,
+        "ProgramArguments": ["/bin/sh", "-c", rust.id + "/Contents/MacOS/service"],
+      ])
+    let socket = try fixture.plist(
+      "LaunchDaemons/com.docker.socket.plist",
+      [
+        "Label": "com.docker.socket", "Program": "/bin/ln",
+        "ProgramArguments": [
+          "/bin/ln", "-s", "-f", "/Users/demo/.docker/run/docker.sock", "/var/run/docker.sock",
+        ],
+      ])
+    let independent = try fixture.plist(
+      "LaunchAgents/watchman.plist",
+      [
+        "Label": "com.github.facebook.watchman",
+        "ProgramArguments": ["/opt/homebrew/bin/watchman", "--foreground"],
+      ])
+    let updater = try fixture.plist(
+      "LaunchAgents/google.plist",
+      [
+        "Label": "com.google.GoogleUpdater.wake",
+        "ProgramArguments": [
+          "/Users/demo/Library/Application Support/Google/GoogleUpdater/Current/GoogleUpdater.app/Contents/MacOS/GoogleUpdater",
+          "--wake-all",
+        ],
+      ])
+    let nearAlias = try fixture.plist(
+      "LaunchAgents/near.plist",
+      [
+        "Label": "com.docker.sockets", "Program": "/bin/ln",
+      ])
+    let locations = ["LaunchAgents", "LaunchDaemons"].map { fixture.library.appending(path: $0) }
+    let inventory = UninstallInventory.scanBackground(
+      apps: [rust, docker, chrome], locations: locations)
+    let byPath = Dictionary(uniqueKeysWithValues: inventory.background.map { ($0.id, $0) })
+
+    #expect(byPath[agent.path]?.appIDs == [rust.id])
+    #expect(byPath[agent.path]?.targetExecutable == rust.id + "/Contents/MacOS/service")
+    #expect(byPath[socket.path]?.appIDs == [docker.id])
+    #expect(byPath[nearAlias.path]?.appIDs.isEmpty == true)
+    #expect(byPath[independent.path]?.knownService?.name == "Watchman")
+    #expect(byPath[independent.path]?.appIDs.isEmpty == true)
+    #expect(byPath[updater.path]?.knownService != nil)
+    #expect(byPath[updater.path]?.appIDs.isEmpty == true)
+
+    let plan = await AppUninstaller.preview(
+      docker, inventory: inventory, registeredCopies: [], userLibrary: fixture.library)
+    #expect(plan.background.map(\.id) == [socket.path])
+    #expect(plan.background.allSatisfy { !$0.canRemove })
+  }
+
+  /// 单个带引号的绝对路径可以核对，复合命令和相似 ID 不能借此归属。
+  @Test func shellCommandsAreOnlyAssociatedForSingleExecutablePaths() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let app = try fixture.app("Editor Utility")
+    let executable = app.id + "/Contents/MacOS/helper"
+    let valid = try fixture.plist(
+      "LaunchAgents/good.plist",
+      [
+        "Label": "net.example.good", "ProgramArguments": ["/bin/sh", "-c", "\"\(executable)\""],
+      ])
+    let complex = try fixture.plist(
+      "LaunchAgents/complex.plist",
+      [
+        "Label": "net.example.complex",
+        "ProgramArguments": ["/bin/sh", "-c", "\"\(executable)\"; /usr/bin/true"],
+      ])
+    let sibling = try fixture.plist(
+      "LaunchAgents/sibling.plist",
+      [
+        "Label": fixture.bundleID + "Other_service", "Program": "/bin/sh",
+      ])
+    let inventory = UninstallInventory.scanBackground(
+      apps: [app], locations: [fixture.library.appending(path: "LaunchAgents")])
+    let byPath = Dictionary(uniqueKeysWithValues: inventory.background.map { ($0.id, $0) })
+    #expect(byPath[valid.path]?.appIDs == [app.id])
+    #expect(byPath[complex.path]?.targetExecutable == "/bin/sh")
+    #expect(byPath[complex.path]?.appIDs.isEmpty == true)
+    #expect(byPath[sibling.path]?.appIDs.isEmpty == true)
+  }
+
+  /// Warp Stable 和 ChatGPT 的应用组名与主程序 ID 不同，按签名声明放回清单并保护共享数据。
+  @Test func signedGroupsBelongToTheirInstalledApp() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let warp = try fixture.app("Warp", bundleID: "dev.warp.Warp-Stable")
+    let chat = try fixture.app("ChatGPT", bundleID: "com.openai.codex")
+    let warpID = "2BBY89MBSN.dev.warp"
+    let chatID = "2DC432GLL2.com.openai.sky.CUAService"
+    let scripts = try fixture.directory("Application Scripts/\(warpID)")
+    let container = try fixture.directory("Group Containers/\(warpID)")
+    let chatScripts = try fixture.directory("Application Scripts/\(chatID)")
+    _ = try fixture.directory("Application Scripts/4K6FWZU8C4.group.cn.better365")
+    let old = try fixture.file("Preferences/org.example.removed.plist")
+    let inventory = UninstallInventory(apps: [warp, chat], background: [], unreadable: [])
+
+    let warpPlan = await AppUninstaller.preview(
+      warp, inventory: inventory, registeredCopies: [], userLibrary: fixture.library,
+      groupSigning: { _ in .init(team: "2BBY89MBSN", groups: [warpID]) })
+    #expect(Set(warpPlan.data.map(\.id)) == [scripts.path, container.path])
+    #expect(warpPlan.data.allSatisfy { !$0.canRemove && !$0.possibleAssociation })
+
+    let chatPlan = await AppUninstaller.preview(
+      chat, inventory: inventory, registeredCopies: [], userLibrary: fixture.library,
+      groupSigning: { _ in .init(team: "2DC432GLL2", groups: [chatID]) })
+    #expect(chatPlan.data.map(\.id) == [chatScripts.path])
+    #expect(chatPlan.data.allSatisfy { !$0.canRemove })
+
+    let residuals = await UninstallResidues.scan(
+      inventory, runningIDs: [], userLibrary: fixture.library, registered: { _ in false })
+    #expect(residuals.groups.map(\.id) == ["org.example.removed"])
+    #expect(residuals.groups.flatMap(\.data).map(\.id) == [old.path])
+  }
+
+  /// Parallels 的历史父 ID 要同时匹配 Team ID，并和签名声明的组区分。
+  @Test func olderSignedProductNamespaceIsAReadOnlyPossibleMatch() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let appID = "com.parallels.desktop.appstore"
+    let app = try fixture.app("Parallels Desktop", bundleID: appID)
+    let declared = "4C6364ACXT.com.parallels.desktop.appstore"
+    let old = try fixture.directory("Application Scripts/4C6364ACXT.com.parallels.Desktop")
+    let exact = try fixture.directory("Application Scripts/\(declared)")
+    _ = try fixture.directory("Application Scripts/4K6FWZU8C4.com.parallels.Desktop")
+    _ = try fixture.directory("Application Scripts/4C6364ACXT.com.parallels.Other")
+    let inventory = UninstallInventory(apps: [app], background: [], unreadable: [])
+    let plan = await AppUninstaller.preview(
+      app, inventory: inventory, registeredCopies: [], userLibrary: fixture.library,
+      groupSigning: { _ in .init(team: "4C6364ACXT", groups: [declared]) })
+    #expect(plan.data.filter(\.possibleAssociation).map(\.id) == [old.path])
+    #expect(plan.data.filter { !$0.possibleAssociation }.map(\.id) == [exact.path])
+    #expect(plan.data.allSatisfy { !$0.canRemove })
+  }
+
+  /// 即使有上一版生成的、带文件身份的旧清单，团队共享脚本也不能移动。
+  @Test func staleResiduePreviewCannotMoveSharedData() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let id = "2BBY89MBSN.dev.warp"
+    let scripts = try fixture.directory("Application Scripts/\(id)")
+    let identity = try #require(AppUninstaller.Identity(scripts))
+    let file = AppUninstaller.File(url: scripts, kind: .support, identity: identity)
+    let group = UninstallResidues.Group(id: id, data: [file])
+    #expect(!file.canRemove)
+    let result = await UninstallResidues.remove(
+      group, selected: [scripts.path], runningIDs: [], installedIDs: { [] },
+      registered: { _ in false }, recycle: { _ in Issue.record("不应移动共享脚本") })
+    #expect(result.moved.isEmpty && result.failed.map(\.id) == [scripts.path])
+    #expect(FileManager.default.fileExists(atPath: scripts.path))
+  }
+
+  /// 隐藏的历史包和正常安装按 Bundle ID 归入一组，仍能用原路径搜到指定副本。
+  @Test func groupsHiddenCopiesUnderTheirInstalledApplication() {
+    let installed = listedApp("Stats", version: "3.0.22")
+    let first = listedApp(".Stats-yq-before-compact-mini", version: "3.0.17")
+    let other = listedApp(".Stats-yq-before-network-spacing-fix", version: "3.0.17")
+    let previous = listedApp(".Stats-yq-previous", version: "2.12.12")
+    let unrelated = listedApp("Stats Copy", version: "7.0", id: "org.example.stats")
+    let noID = listedApp("Stats Import", version: nil, id: nil)
+    let inventory = UninstallInventory(
+      apps: [first, previous, other, installed, unrelated, noID], background: [], unreadable: [])
+
+    #expect(inventory.apps.count == 6)
+    #expect(inventory.appGroups.count == 3)
+    let group = inventory.appGroups.first { $0.primary.id == installed.id }
+    #expect(group?.copies.map(\.id) == [first.id, other.id, previous.id])
+    #expect(group?.copies.allSatisfy { $0.isOlder(than: installed) } == true)
+    let search = LauncherMatch.fold(previous.id)
+    #expect(!installed.matches(search))
+    #expect(group?.matchingCopies(search).map(\.id) == [previous.id])
+    #expect(group?.matchingCopies("stats").count == 3)
+  }
+
+  /// 版本比较按数字段进行，运行中的当前包只保护自己的物理路径。
+  @Test func copyVersionAndRunningIdentityAreIndependent() {
+    let installed = listedApp("Stats", version: "3.0.22")
+    let old = listedApp(".Stats-old", version: "3.0.9")
+    #expect(old.isOlder(than: installed))
+    #expect(!listedApp(".Stats-same", version: "3.0.22.0").isOlder(than: installed))
+    #expect(!listedApp(".Stats-beta", version: "3.0.1-beta").isOlder(than: installed))
+    #expect(!listedApp(".Stats-unknown", version: nil).isOlder(than: installed))
+    #expect(!old.matchesRunningCopy(bundleID: installed.bundleID, bundleURL: installed.url))
+    #expect(old.matchesRunningCopy(bundleID: installed.bundleID, bundleURL: old.url))
+    #expect(old.matchesRunningCopy(bundleID: installed.bundleID, bundleURL: nil))
+    #expect(!old.matchesRunningCopy(bundleID: nil, bundleURL: nil))
+  }
+
+  /// 从已知元数据构造目录条目，测试不读本机安装。
+  private func listedApp(
+    _ name: String, version: String?, id: String? = "eu.exelban.Stats"
+  ) -> AppUninstaller.App {
+    .init(
+      item: LauncherItem(
+        kind: .app, target: "/Applications/\(name).app", title: name, subtitle: "", appBundleID: id),
+      ownBundleID: nil, bundleName: "Stats", version: version)
+  }
+
   /// 验证菜单栏、主界面、启动器跟着插件开关。
   @Test @MainActor func entryPointsFollowThePlugin() {
     var state = LauncherItem.ActionState()
@@ -241,17 +450,26 @@ struct AppUninstallerTests {
     func cleanup() { try? FileManager.default.removeItem(at: root) }
 
     /// 建一个带可识别 Info.plist 的合成 App。
-    func app(_ name: String, declarations: [String: String] = [:]) throws -> AppUninstaller.App {
+    func app(
+      _ name: String, bundleID customID: String? = nil, declarations: [String: String] = [:]
+    ) throws -> AppUninstaller.App {
       let url = root.appending(path: name + ".app")
       let contents = url.appending(path: "Contents")
       try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
       try writePlist(
         [
-          "CFBundleIdentifier": bundleID, "CFBundlePackageType": "APPL",
+          "CFBundleIdentifier": customID ?? bundleID, "CFBundlePackageType": "APPL",
           "SMPrivilegedExecutables": declarations,
         ],
         at: contents.appending(path: "Info.plist"))
       return AppUninstaller.App(item: AppCatalog.item(path: url.path), ownBundleID: nil)
+    }
+
+    /// 创建模拟的 Library 容器或脚本目录。
+    func directory(_ relativePath: String) throws -> URL {
+      let url = library.appending(path: relativePath)
+      try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+      return url
     }
 
     /// 写入可辨别的合成内容。

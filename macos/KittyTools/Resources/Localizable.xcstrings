@@ -1,6 +1,88 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "Google 更新程序" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google Updater"
+          }
+        }
+      }
+    },
+    "共享容器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared Container"
+          }
+        }
+      }
+    },
+    "共享应用脚本" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared Application Scripts"
+          }
+        }
+      }
+    },
+    "可能关联" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Possibly associated"
+          }
+        }
+      }
+    },
+    "共享数据仅供查看。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Shared data is view-only."
+          }
+        }
+      }
+    },
+    "旧版本" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Older version"
+          }
+        }
+      }
+    },
+    "%lld 个其他副本" : {
+      "localizations" : {
+        "en" : {
+          "variations" : {
+            "plural" : {
+              "one" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld other copy"
+                }
+              },
+              "other" : {
+                "stringUnit" : {
+                  "state" : "translated",
+                  "value" : "%lld other copies"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "疑似残留" : {
       "localizations" : {
         "en" : {
@@ -525,12 +607,12 @@
         }
       }
     },
-    "这些项目尚未关联到列表中的 App。确认来源后，可用原厂卸载器或在访达中检查。" : {
+    "尚未关联到已安装 App 的服务，包括独立工具和共用更新程序。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No app in the list is linked to these items. Verify where they came from before using the vendor’s uninstaller or inspecting them in Finder."
+            "value" : "Services without an associated installed app, including standalone tools and shared updaters."
           }
         }
       }

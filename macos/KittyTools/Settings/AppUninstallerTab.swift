@@ -19,6 +19,7 @@ struct AppUninstallerTab: View {
   @State private var inventory: UninstallInventory?
   @State private var scope = Scope.apps
   @State private var query = ""
+  @State private var expandedCopies: [String: Bool] = [:]
   @State private var scanning = false
   @State private var preparing = false
   @State private var preview: AppUninstallSheet.Target?
@@ -27,10 +28,11 @@ struct AppUninstallerTab: View {
   /// 截图自检可以直接传入样例，不读本机应用和服务。
   init(
     inventory: UninstallInventory? = nil, showBackground: Bool = false,
-    residues: UninstallResidues.Scan? = nil
+    residues: UninstallResidues.Scan? = nil, initialQuery: String = ""
   ) {
     _inventory = State(initialValue: inventory)
     _residues = State(initialValue: residues)
+    _query = State(initialValue: initialQuery)
     _scope = State(initialValue: residues != nil ? .residues : showBackground ? .background : .apps)
   }
 
@@ -81,6 +83,7 @@ struct AppUninstallerTab: View {
     .task {
       if inventory == nil { await reload() }
     }
+    .onChange(of: query) { expandedCopies.removeAll() }
     .onChange(of: scope) { _, mode in
       if mode == .residues, residues == nil { Task { await reload() } }
     }
@@ -89,31 +92,73 @@ struct AppUninstallerTab: View {
     }
   }
 
-  /// 显示按名称、拼音、Bundle ID 或路径筛选的应用。
+  /// 同一个 Bundle ID 只占一组，展开后可以逐份查看版本和原始路径。
   private func applications(_ inventory: UninstallInventory) -> some View {
-    let apps = inventory.apps.filter { app in
-      matches([app.name, app.id, app.bundleID ?? ""] + app.item.names)
+    let key = searchKey
+    let visible = inventory.appGroups.compactMap { group in
+      let copies = group.matchingCopies(key)
+      let matchesPrimary = group.primary.matches(key)
+      return matchesPrimary || !copies.isEmpty ? (group, copies, !matchesPrimary) : nil
     }
     return Section {
-      if apps.isEmpty {
+      if visible.isEmpty {
         if inventory.apps.isEmpty { Text("应用程序目录中没有找到 App。") } else { Text("没有符合搜索条件的 App。") }
       }
-      ForEach(apps) { app in
-        HStack(spacing: 8) {
-          UninstallAppIcon(path: app.id, size: 28)
-          VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: app.name).lineLimit(1)
-            UninstallPath(url: app.url)
+      ForEach(visible, id: \.0.id) { group, copies, openForSearch in
+        VStack(alignment: .leading, spacing: 8) {
+          appRow(
+            group.primary, in: inventory,
+            title: group.primary.isHidden ? group.primary.bundleName : nil)
+          if !copies.isEmpty {
+            DisclosureGroup(
+              isExpanded: Binding(
+                get: { expandedCopies[group.id] ?? openForSearch },
+                set: { expandedCopies[group.id] = $0 })
+            ) {
+              VStack(alignment: .leading, spacing: 8) {
+                ForEach(copies) { copy in
+                  appRow(copy, in: inventory, older: copy.isOlder(than: group.primary))
+                }
+              }
+              .padding(.top, 7)
+            } label: {
+              Text("\(copies.count) 个其他副本")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            }
+            .padding(.leading, 36)
           }
-          Spacer(minLength: 8)
-          Button("查看清单…") {
-            Task { await prepare(app, in: inventory) }
-          }
-          .disabled(scanning || preparing)
-          .accessibilityLabel(Text("查看「\(app.name)」的清单"))
-          UninstallRevealButton(url: app.url)
         }
       }
+    }
+  }
+
+  /// 每行操作都绑定自己的应用路径，代表项不会替其他副本执行卸载。
+  private func appRow(
+    _ app: AppUninstaller.App, in inventory: UninstallInventory, title: String? = nil,
+    older: Bool = false
+  ) -> some View {
+    HStack(spacing: 8) {
+      UninstallAppIcon(path: app.id, size: 28)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verbatim: title ?? app.name).lineLimit(1).truncationMode(.middle)
+        if let version = app.version, !version.isEmpty {
+          HStack(spacing: 6) {
+            Text("版本 \(version)")
+            if older { Text("旧版本") }
+          }
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        }
+        UninstallPath(url: app.url)
+      }
+      Spacer(minLength: 8)
+      Button("查看清单…") {
+        Task { await prepare(app, in: inventory) }
+      }
+      .disabled(scanning || preparing)
+      .accessibilityLabel(Text("查看「\(app.name)」的清单"))
+      UninstallRevealButton(url: app.url)
     }
   }
 
@@ -159,9 +204,13 @@ struct AppUninstallerTab: View {
   /// 未匹配到已安装 App 的启动项可能仍在使用，保留原名、路径和访达入口。
   private func background(_ inventory: UninstallInventory) -> some View {
     let unknown = inventory.background.filter { $0.appIDs.isEmpty }
-    let visible = unknown.filter { matches([$0.label, $0.id, $0.executable ?? ""]) }
+    let visible = unknown.filter {
+      matches([
+        $0.knownService?.name ?? "", $0.label, $0.id, $0.executable ?? "", $0.shellTarget ?? "",
+      ])
+    }
     return Section {
-      Text("这些项目尚未关联到列表中的 App。确认来源后，可用原厂卸载器或在访达中检查。")
+      Text("尚未关联到已安装 App 的服务，包括独立工具和共用更新程序。")
         .foregroundStyle(.secondary)
       if !inventory.unreadable.isEmpty {
         Text("部分启动目录无法读取。").foregroundStyle(Style.danger)
@@ -173,9 +222,12 @@ struct AppUninstallerTab: View {
       ForEach(visible) { item in
         HStack(spacing: 8) {
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: item.label).lineLimit(1)
+            Text(verbatim: item.knownService?.name ?? item.label).lineLimit(1)
+            if item.knownService != nil {
+              Text(verbatim: item.label).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
             UninstallPath(url: item.file.url)
-            if let executable = item.executable {
+            if let executable = item.targetExecutable {
               Text(verbatim: executable)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -192,8 +244,13 @@ struct AppUninstallerTab: View {
   }
 
   /// 中英文关键词共用启动器的文本折叠，路径和标识符也接受子串匹配。
+  private var searchKey: String {
+    LauncherMatch.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+  }
+
+  /// 残留和后台列表同样按折叠后的关键词匹配。
   private func matches(_ fields: [String]) -> Bool {
-    let key = LauncherMatch.fold(query.trimmingCharacters(in: .whitespacesAndNewlines))
+    let key = searchKey
     return key.isEmpty || fields.contains { LauncherMatch.fold($0).contains(key) }
   }
 
@@ -337,9 +394,14 @@ struct AppUninstallSheet: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(verbatim: preview.app.name)
             .font(.title2.weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
-          if let id = preview.app.bundleID {
-            Text(verbatim: id).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+          HStack(spacing: 8) {
+            if let id = preview.app.bundleID { Text(verbatim: id).lineLimit(1) }
+            if let version = preview.app.version, !version.isEmpty {
+              Text("版本 \(version)").lineLimit(1)
+            }
           }
+          .font(.callout)
+          .foregroundStyle(.secondary)
         }
       case .residue(let group):
         VStack(alignment: .leading, spacing: 3) {
@@ -418,7 +480,12 @@ struct AppUninstallSheet: View {
   /// 长路径显示尾部和根目录，悬停或旁白读出完整路径。
   private func fileDescription(_ file: AppUninstaller.File) -> some View {
     VStack(alignment: .leading, spacing: 2) {
-      Text(plain: file.kind.title)
+      HStack(spacing: 6) {
+        Text(plain: file.kind.title)
+        if file.possibleAssociation {
+          Text("可能关联").foregroundStyle(.secondary).font(.caption)
+        }
+      }
       UninstallPath(url: file.url)
     }
   }
@@ -457,8 +524,7 @@ struct AppUninstallSheet: View {
     let running = workspace.runningApplications.filter { !$0.isTerminated }
     if case .app(let preview) = target,
       running.contains(where: {
-        $0.bundleIdentifier == preview.app.bundleID
-          || $0.bundleURL?.resolvingSymlinksInPath().path == preview.app.url.path
+        preview.app.matchesRunningCopy(bundleID: $0.bundleIdentifier, bundleURL: $0.bundleURL)
       })
     {
       isRunning = true
