@@ -339,6 +339,7 @@ defaults delete com.yy.kitty-tools.native.dev folderAccessRequested
 ## 开发约定
 
 - 用中文回答用户；文档写中文，代码注释可以写中文。
+- **本机安装后的后台启动**：用 `open -g -a "/Applications/Kitty Tools.app"`，禁止带 `-j` 或 `--hide`。截图遮罩和热键恢复的验收见 [mac-native §6](.claude/rules/mac-native.md#6-签名)。
 - **多语言**：界面文字照样写中文，但要用能本地化的写法、英文同一个提交补上；存下来要读回来比对的字不翻。动手前读 `macos/TRANSLATION.md`，红线在 mac-native §2「多语言」。
 - 每个入口文件头部写注释说明用途。
 - 禁止新增任何第三方依赖（SPM 包、构建 / 格式化工具都算）。

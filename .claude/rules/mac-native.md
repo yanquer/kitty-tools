@@ -58,6 +58,8 @@
 - Bundle ID：Release `com.yy.kitty-tools.native`，Debug `com.yy.kitty-tools.native.dev`，以后不再改（改了会丢设置、授权和钥匙串条目）。
 - 产品名（`PRODUCT_NAME`，也是 .app 名和显示名）：Release `Kitty Tools`，Debug `Kitty Tools Dev`（用户 2026-09-26，N16；之前叫 Kitty Tools Native）。只改名、Bundle ID 不动，所以下面的 `tccutil` / `defaults` 命令照旧用 bundle id；和 Tauri 旧版的 `Kitty Tools.app` 同名，安装前要先删掉 /Applications 里的旧版，改名后开机自启可能要在设置 › 通用重新打开一次（写进发布说明）。
 - 自检：`codesign -d -r- <app>` 的输出必须含 `anchor apple generic` 和 bundle id，不能是 cdhash。
+- **本机安装或重启后需要保留前台焦点时**，用 `open -g -a "/Applications/Kitty Tools.app"`。禁止传 `-j` / `--hide`（包括 `open -gj`）。2026-12-11 在 macOS 26.6.1 实测，隐藏启动后按 `⌥Q` 会进入框选并暂停全局热键，遮罩却没有显示。后续按 `⌥Q` 时，当前输入框会收到 `œ`。
+- **本机安装后的截图热键验证**：由用户按当前截图快捷键（默认 `⌥Q`），确认遮罩出现，再按 `Esc` 退出。检查 `hotkeys` 日志是否在「停用全部快捷键」之后重新注册且无失败。若只看到停用且遮罩不可见，先核对启动参数，再按上述方式重启，保留用户已有的快捷键偏好。
 - 访达扩展的 bundle id = App 的加 `.finder`（`com.yy.kitty-tools.native.finder`，Debug `com.yy.kitty-tools.native.dev.finder`），同一个证书签、开沙盒，以后也不改（改了用户要在系统设置里重新打开）；`build-dmg.sh` 自检它在包里、是本团队签名、开着沙盒、没有 `get-task-allow`。不公证也能用：2026-11-08 在本机临时打开 Gatekeeper 实测（同样签法的 Kitty Box 扩展），用户「仍要打开」放行 App 之后扩展照常加载，不会再单独弹框。
 - 正在播放服务（XPC，§2）的 bundle id 是 `com.apple.kittytools.nowplaying`，Debug、Release 同一个（XPC 服务是每个 App 自己的，Kitty Tools 和 Dev 版同时开着不撞），**以后不改**（mediaremoted 认这个前缀；改成别的就读不到）。同一个证书签、开强化运行时、不要权利、不开沙盒；`build-dmg.sh` 自检它在 `Contents/XPCServices/`、bundle id 对、本团队签名、开着强化运行时、没有 `get-task-allow`。用 Apple Development 证书签 `com.apple.` 开头的 bundle id 不要描述文件、Xcode 自动签名直接过（2026-11-13 实测）。不公证的包「仍要打开」放行之后服务照常运行，不另外弹框（同日实测）。
 - 授权卡住：`tccutil reset Accessibility com.yy.kitty-tools.native.dev`，然后重新授权。重置文件夹授权时顺手 `defaults delete com.yy.kitty-tools.native.dev folderAccessRequested`（文件搜索问过之后才读受保护目录判断授权，状态被重置后读会弹框）。
