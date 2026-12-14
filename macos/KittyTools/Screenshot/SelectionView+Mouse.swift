@@ -355,6 +355,7 @@ extension SelectionView {
       return
     }
     let finished = drag
+    let wasDragged = dragPoint != nil
     guides = (nil, nil)
     dragPoint = nil
     drag = nil
@@ -393,6 +394,10 @@ extension SelectionView {
     case .annotate?:
       let drawn = draft
       draft = nil
+      // 拖画工具在第二下松手时判断双击，带拖动的那一下照常画标注。
+      if !wasDragged, event.clickCount == 2, selection?.contains(point(event)) == true {
+        return confirm()
+      }
       // 画完自动选中（工具保持）：接着就能改样式、拖手柄
       if let drawn, drawn.isMeaningful {
         commit(annotations + [drawn])
