@@ -504,6 +504,44 @@ struct AnnotationEditingTests {
     #expect(capture.action == .copy)
   }
 
+  /// 拖画工具仍选中时，双击选区空白处复制，并带上现有标注。
+  @Test(arguments: [
+    Annotation.Tool.rectangle, .ellipse, .arrow, .line, .pen, .highlighter, .mosaic, .spotlight,
+  ])
+  func doubleClickWithDrawingToolCopiesTheSelection(_ tool: Annotation.Tool) async throws {
+    let h = harness(tool: tool)
+    let box = Annotation(shape: .rectangle(CGRect(x: 360, y: 330, width: 90, height: 80)))
+    h.view.annotations = [box]
+    let blank = CGPoint(x: 600, y: 260)
+    let outcome = await h.outcome {
+      h.click(blank)
+      h.click(blank, clicks: 2)
+    }
+    guard case .capture(let capture)? = outcome else {
+      Issue.record("选中 \(tool) 时双击空白处应复制截图")
+      return
+    }
+    #expect(capture.action == .copy)
+    #expect(capture.annotations.map(\.id) == [box.id])
+  }
+
+  /// 双击的第二下带拖动时继续画矩形，只有两次快捷点击才出图。
+  @Test func draggingAfterSecondPressKeepsDrawing() async throws {
+    let h = harness(tool: .rectangle)
+    let start = CGPoint(x: 550, y: 280)
+    let end = CGPoint(x: 640, y: 360)
+    let outcome = await h.outcome {
+      h.click(start)
+      h.down(start, clicks: 2)
+      h.view.mouseDragged(with: h.event(.leftMouseDragged, end, clicks: 2))
+      h.view.mouseUp(with: h.event(.leftMouseUp, end, clicks: 2))
+    }
+    if case .capture? = outcome { Issue.record("第二下拖动时不应出图") }
+    let box = try #require(h.view.annotations.first)
+    #expect(box.shape == .rectangle(CGRect(x: 550, y: 280, width: 90, height: 80)))
+    #expect(h.view.selectedAnnotation == box.id)
+  }
+
   // 字号：输入时 ⌘+ / 托盘 A− A+ / 选中后 ⌘− / 滚轮，都记撤销、记住给下一条（拍板 A1 A2 O1）
   @Test func fontSizeByKeysTrayAndWheel() throws {
     let h = harness(tool: .text)
