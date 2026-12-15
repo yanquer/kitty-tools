@@ -6,6 +6,45 @@ import Testing
 @testable import KittyTools
 
 struct AppUninstallerTests {
+  /// 全选仅影响当前清单的可选文件，支持从部分选择切换，受保护应用和只读组不开放全选。
+  @Test @MainActor func toggleAllRelatedFilesRespectsReviewBoundaries() throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let app = try fixture.app("Editor")
+    let urls = try ["", ".Extension", ".Service"].map {
+      try fixture.directory("Application Scripts/" + fixture.bundleID + $0)
+    }
+    let files = urls.map {
+      AppUninstaller.File(url: $0, kind: .support, identity: .init($0), wasEmptyDirectory: true)
+    }
+    let readOnly = AppUninstaller.File(
+      url: fixture.library.appending(path: "Shared"), kind: .groupContainer)
+    let background = AppUninstaller.File(
+      url: fixture.library.appending(path: "Agent"), kind: .background)
+    let group = UninstallResidues.Group(
+      id: fixture.bundleID, data: files + [readOnly], background: [background])
+    let target = AppUninstallSheet.Target.residue(group)
+    let all = Set(urls.map(\.path))
+    #expect(target.togglingAll([]) == all)
+    #expect(target.togglingAll([urls[0].path]) == all)
+    #expect(target.togglingAll(all).isEmpty)
+    #expect(
+      AppUninstallSheet.Target.residue(.init(id: "protected", data: [readOnly])).selectableIDs
+        .isEmpty)
+    let bundle = AppUninstaller.File(url: app.url, kind: .app, identity: .init(app.url))
+    let installed = AppUninstallSheet.Target.app(
+      .init(
+        app: app, bundle: bundle, data: group.data, background: group.background, sharedData: false)
+    )
+    #expect(installed.togglingAll([]) == all)
+    #expect(installed.togglingAll(all).isEmpty)
+    let locked = AppUninstallSheet.Target.app(
+      .init(
+        app: app, bundle: .init(url: app.url, kind: .app), data: files, background: [],
+        sharedData: true))
+    #expect(locked.selectableIDs.isEmpty)
+  }
+
   /// 已安装 App、登录配置、系统 helper、残留和相似名字应保留各自的归属。
   @Test func inventoryLinksBackgroundUsingBundleMetadataAndProgram() async throws {
     let fixture = try Fixture()
@@ -2242,6 +2281,35 @@ struct AppUninstallerTests {
     let plan = await AppUninstaller.preview(
       builtIn, inventory: inventory, registeredCopies: [copy.url], userLibrary: fixture.library)
     #expect(!plan.bundle.canRemove)
+  }
+
+  /// 应用范围与搜索共同生效；隐藏系统项不影响完整目录，也不改变副本和只读规则。
+  @Test @MainActor func installedAppFilterRespectsSearchAndSystemProtection() {
+    let installed = listedApp("Stats", version: "3.0.22")
+    let old = listedApp(".Stats-previous", version: "2.12.12")
+    let system = AppUninstaller.App(
+      item: .init(
+        kind: .app, target: "/System/Applications/Calculator.app", title: "Calculator",
+        subtitle: "", appBundleID: "com.apple.calculator"), ownBundleID: nil)
+    let inventory = UninstallInventory(
+      apps: [installed, old, system], background: [], unreadable: [])
+    let normal = AppUninstallerTab.filteredGroups(inventory, filter: .nonSystem, matching: "")
+    #expect(normal.installed.count == 1 && normal.system.isEmpty)
+    let all = AppUninstallerTab.filteredGroups(inventory, filter: .all, matching: "")
+    #expect(all.installed.count == 1 && all.system.count == 1)
+    #expect(all.installed.first?.copies.first?.id == old.id)
+    #expect(all.system.first?.group.primary.canRemove == false)
+    let key = LauncherMatch.fold("Calculator")
+    let hidden = AppUninstallerTab.filteredGroups(inventory, filter: .nonSystem, matching: key)
+    #expect(hidden.installed.isEmpty && hidden.system.isEmpty)
+    let only = AppUninstallerTab.filteredGroups(inventory, filter: .systemOnly, matching: key)
+    #expect(only.installed.isEmpty && only.system.first?.group.primary.id == system.id)
+    let previous = AppUninstallerTab.filteredGroups(inventory, filter: .all, matching: "previous")
+    #expect(previous.installed.first?.openForSearch == true && previous.system.isEmpty)
+    let excluded = AppUninstallerTab.filteredGroups(
+      inventory, filter: .systemOnly, matching: "stats")
+    #expect(excluded.installed.isEmpty && excluded.system.isEmpty)
+    #expect(inventory.apps.count == 3)
   }
 
   /// 隐藏的历史包和正常安装按 Bundle ID 归入一组，仍能用原路径搜到指定副本。
