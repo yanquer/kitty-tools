@@ -16,11 +16,24 @@ struct AppUninstallerTab: View {
     }
   }
 
+  /// 只筛选已安装列表，不改变残留扫描使用的完整应用目录。
+  enum AppFilter: CaseIterable {
+    case nonSystem, all, systemOnly
+
+    var title: LocalizedStringResource {
+      switch self {
+      case .nonSystem: "非系统应用"
+      case .all: "全部应用"
+      case .systemOnly: "仅系统应用"
+      }
+    }
+  }
+
   @State private var inventory: UninstallInventory?
   @State private var scope = Scope.apps
   @State private var query = ""
   @State private var expandedCopies: [String: Bool] = [:]
-  @State private var systemAppsExpanded: Bool?
+  @State private var appFilter: AppFilter
   @State private var auxiliaryExpanded: Bool?
   @State private var scanning = false
   @State private var preparing = false
@@ -30,9 +43,11 @@ struct AppUninstallerTab: View {
   /// 截图自检可以直接传入样例，不读本机应用和服务。
   init(
     inventory: UninstallInventory? = nil, showBackground: Bool = false,
-    residues: UninstallResidues.Scan? = nil, initialQuery: String = ""
+    residues: UninstallResidues.Scan? = nil, initialQuery: String = "",
+    initialAppFilter: AppFilter = .nonSystem
   ) {
     _inventory = State(initialValue: inventory)
+    _appFilter = State(initialValue: initialAppFilter)
     _residues = State(initialValue: residues)
     _query = State(initialValue: initialQuery)
     _scope = State(initialValue: residues != nil ? .residues : showBackground ? .background : .apps)
@@ -57,6 +72,15 @@ struct AppUninstallerTab: View {
               Label("清除搜索", systemImage: "xmark.circle.fill").labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
+          }
+          if scope == .apps {
+            Picker("应用范围", selection: $appFilter) {
+              ForEach(AppFilter.allCases, id: \.self) { Text(plain: $0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel(Text("应用范围"))
           }
           if scanning || preparing {
             ProgressView().controlSize(.small).accessibilityLabel(Text("正在扫描…"))
@@ -87,9 +111,9 @@ struct AppUninstallerTab: View {
     }
     .onChange(of: query) {
       expandedCopies.removeAll()
-      systemAppsExpanded = nil
       auxiliaryExpanded = nil
     }
+    .onChange(of: appFilter) { expandedCopies.removeAll() }
     .onChange(of: scope) { _, mode in
       if mode == .residues, residues == nil { Task { await reload() } }
     }
@@ -98,50 +122,61 @@ struct AppUninstallerTab: View {
     }
   }
 
-  /// 普通应用和系统应用都参与搜索，系统组默认折叠。
+  /// 选中全部应用时两组直接展开，系统应用始终只提供定位。
   private func applications(_ inventory: UninstallInventory) -> some View {
-    let key = searchKey
-    let installed = visibleGroups(inventory.appGroups, matching: key)
-    let system = visibleGroups(inventory.systemAppGroups, matching: key)
+    let visible = Self.filteredGroups(inventory, filter: appFilter, matching: searchKey)
     return Group {
-      if installed.isEmpty && system.isEmpty {
+      if visible.installed.isEmpty && visible.system.isEmpty {
         Section {
-          if inventory.apps.isEmpty { Text("应用程序目录中没有找到 App。") } else { Text("没有符合搜索条件的 App。") }
-        }
-      }
-      if !installed.isEmpty {
-        Section {
-          appRows(installed, in: inventory)
-        }
-      }
-      if !system.isEmpty {
-        Section {
-          DisclosureGroup(
-            isExpanded: Binding(
-              get: { systemAppsExpanded ?? !key.isEmpty },
-              set: { systemAppsExpanded = $0 })
-          ) {
-            VStack(alignment: .leading, spacing: 12) {
-              appRows(system, in: inventory, system: true)
-            }
-            .padding(.top, 8)
-          } label: {
-            HStack(spacing: 8) {
-              Text("系统应用")
-              Text("\(system.count) 项").font(.caption).foregroundStyle(.secondary)
-            }
+          if inventory.apps.isEmpty {
+            Text("应用程序目录中没有找到 App。")
+          } else if searchKey.isEmpty {
+            Text("当前范围内没有应用。")
+          } else {
+            Text("没有符合搜索条件的 App。")
           }
+        }
+      }
+      if !visible.installed.isEmpty {
+        Section {
+          appRows(visible.installed, in: inventory)
+        } header: {
+          if appFilter == .all { groupHeader("非系统应用", count: visible.installed.count) }
+        }
+      }
+      if !visible.system.isEmpty {
+        Section {
+          appRows(visible.system, in: inventory, system: true)
+        } header: {
+          groupHeader("系统应用", count: visible.system.count)
         }
       }
     }
   }
 
-  private typealias VisibleAppGroup = (
+  /// 数量使用当前搜索命中的应用组，同一应用的旧副本不重复计数。
+  private func groupHeader(_ title: LocalizedStringResource, count: Int) -> some View {
+    HStack(spacing: 8) {
+      Text(plain: title)
+      Text("\(count) 项").font(.caption).foregroundStyle(.secondary)
+    }
+  }
+
+  typealias VisibleAppGroup = (
     group: UninstallInventory.AppGroup, copies: [AppUninstaller.App], openForSearch: Bool
   )
 
+  /// 在选定范围内搜索，切换范围时复用已扫描数据和当前关键词。
+  static func filteredGroups(
+    _ inventory: UninstallInventory, filter: AppFilter, matching key: String
+  ) -> (installed: [VisibleAppGroup], system: [VisibleAppGroup]) {
+    let installed = filter == .systemOnly ? [] : visibleGroups(inventory.appGroups, matching: key)
+    let system = filter == .nonSystem ? [] : visibleGroups(inventory.systemAppGroups, matching: key)
+    return (installed, system)
+  }
+
   /// 搜到副本时展开该组，按名称或路径只保留匹配的组。
-  private func visibleGroups(
+  private static func visibleGroups(
     _ groups: [UninstallInventory.AppGroup], matching key: String
   ) -> [VisibleAppGroup] {
     groups.compactMap { group in
@@ -440,6 +475,19 @@ struct AppUninstallSheet: View {
       }
     }
 
+    /// 全选和单行复选框共用同一范围，不包含主程序、后台组件和仅查看项。
+    var selectableIDs: Set<String> {
+      if case .app(let preview) = self, !preview.bundle.canRemove { return [] }
+      if case .residue(let group) = self, group.isAuxiliary { return [] }
+      return Set(files.filter(\.canRemove).map(\.id))
+    }
+
+    /// 部分选中时选满，再次点击才清空。
+    func togglingAll(_ selected: Set<String>) -> Set<String> {
+      let ids = selectableIDs
+      return ids == selected ? [] : ids
+    }
+
     var background: [AppUninstaller.File] {
       switch self {
       case .app(let preview): preview.background
@@ -449,6 +497,7 @@ struct AppUninstallSheet: View {
   }
 
   let target: Target
+  private let selectableIDs: Set<String>
   let finished: () -> Void
   @Environment(\.dismiss) private var dismiss
   @State private var selected: Set<String>
@@ -456,13 +505,14 @@ struct AppUninstallSheet: View {
   @State private var isRunning = false
   @State private var outcome: AppUninstaller.Outcome?
 
-  /// 关联数据初始由用户逐项选择；主程序只在最后的确认按钮按下后移动。
+  /// 关联数据默认不勾选；主程序只在最后的确认按钮按下后移动。
   init(
     target: Target, selected: Set<String> = [], finished: @escaping () -> Void = {}
   ) {
     self.target = target
     self.finished = finished
-    _selected = State(initialValue: selected)
+    selectableIDs = target.selectableIDs
+    _selected = State(initialValue: selected.intersection(selectableIDs))
   }
 
   private var bundle: AppUninstaller.File? {
@@ -475,7 +525,7 @@ struct AppUninstallSheet: View {
   }
 
   private var hasRemovableItems: Bool {
-    bundle?.canRemove ?? target.files.contains(where: \.canRemove)
+    bundle?.canRemove ?? !selectableIDs.isEmpty
   }
 
   var body: some View {
@@ -589,12 +639,25 @@ struct AppUninstallSheet: View {
         }
       }
       if !target.files.isEmpty {
-        Section("关联文件") {
+        Section {
           if case .app(let preview) = target, preview.sharedData {
             Text("另一份同标识符的应用可能还在使用这些数据。").foregroundStyle(.secondary)
           }
           ForEach(target.files) { file in
-            fileRow(file, selectable: hasRemovableItems && file.canRemove)
+            fileRow(file, selectable: selectableIDs.contains(file.id))
+          }
+        } header: {
+          HStack {
+            Text("关联文件")
+            Spacer()
+            if !selectableIDs.isEmpty {
+              Button {
+                selected = target.togglingAll(selected)
+              } label: {
+                if selected == selectableIDs { Text("取消全选") } else { Text("全选") }
+              }
+              .buttonStyle(.borderless)
+            }
           }
         }
       }
