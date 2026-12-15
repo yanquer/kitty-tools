@@ -33,7 +33,8 @@ struct SnapshotProbeTests {
         subtitle: "", appBundleID: "com.apple.calculator"),
       ownBundleID: nil)
     let agent = AppUninstaller.File(
-      url: URL(filePath: "/Library/LaunchDaemons/com.example.orchard.service.plist"), kind: .background)
+      url: URL(filePath: "/Library/LaunchDaemons/com.example.orchard.service.plist"), kind: .background,
+      missingLaunchTarget: "/Applications/Orchard Studio Legacy.app")
     let left = AppUninstaller.File(
       url: URL(filePath: "/Library/PrivilegedHelperTools/com.example.old-editor.helper"), kind: .helper)
     let inventory = UninstallInventory(
@@ -50,11 +51,40 @@ struct SnapshotProbeTests {
           label: "com.google.GoogleUpdater.wake", executable: "/Users/demo/Library/Application Support/Google/GoogleUpdater.app/Contents/MacOS/GoogleUpdater"),
       ], unreadable: [])
     let identity = try #require(AppUninstaller.Identity(URL(filePath: "/bin/ls")))
+    let web = AppUninstaller.App(
+      item: .init(kind: .app, target: "/Users/demo/Applications/Notebook.app", title: "Notebook",
+        subtitle: "", appBundleID: "com.example.browser.app.dkkohaldfdkeohnijckjbaeehfpjfnnh"),
+      ownBundleID: nil, version: "1.0", webAppBrowser: "Orchard Browser")
+    var linked = AppUninstaller.App(
+      item: .init(kind: .app, target: "/Applications/Navigator.app", title: "Navigator",
+        subtitle: "", appBundleID: "com.example.navigator"), ownBundleID: nil)
+    linked.linkTarget = URL(filePath: "/opt/homebrew/example/Navigator.app")
+    let tool = AppUninstaller.App(
+      item: .init(kind: .app, target: "/Applications/Example Suite/uninstall.app", title: "uninstall",
+        subtitle: "", appBundleID: "com.installbuilder.appinstaller.uninstall"),
+      ownBundleID: nil, version: "3.0", executableName: "installbuilder.sh")
+    let toolInventory = UninstallInventory(apps: [tool], background: [], unreadable: [])
+    let toolPlan = AppUninstaller.Preview(
+      app: tool, bundle: .init(url: tool.url, kind: .app),
+      data: [], background: [], sharedData: false)
+    let linkedInventory = UninstallInventory(apps: [linked], background: [], unreadable: [])
+    let linkedPlan = AppUninstaller.Preview(
+      app: linked, bundle: .init(url: linked.url, kind: .app),
+      data: [], background: [], sharedData: false)
+    let webInventory = UninstallInventory(apps: [web], background: [], unreadable: [])
+    let webPlan = AppUninstaller.Preview(
+      app: web, bundle: .init(url: web.url, kind: .app, identity: identity),
+      data: [], background: [], sharedData: false)
     let cache = AppUninstaller.File(
       url: URL(filePath: "/Users/demo/Library/Caches/com.example.orchard.studio"), kind: .cache, identity: identity)
     let preview = AppUninstaller.Preview(
       app: app, bundle: .init(url: app.url, kind: .app, identity: identity),
       data: [cache], background: [agent], sharedData: false)
+    let helperPreview = AppUninstaller.Preview(
+      app: app, bundle: preview.bundle, data: [], background: [
+        .init(url: URL(filePath: "/Library/PrivilegedHelperTools/com.example.orchard.helper"),
+          kind: .helper, helperVersions: .init(installed: "1.1.0", bundled: "1.2.1"), matchingHelperApp: copy),
+      ], sharedData: false)
     let sharedPreview = AppUninstaller.Preview(
       app: app, bundle: .init(url: app.url, kind: .app, identity: identity), data: [
         .init(url: URL(filePath: "/Users/demo/Library/Group Containers/AB12CD34EF.com.example.orchard"),
@@ -65,16 +95,74 @@ struct SnapshotProbeTests {
     let residue = UninstallResidues.Group(
       id: "com.example.old-editor",
       data: [.init(
-        url: URL(filePath: "/Users/demo/Library/Containers/com.example.old-editor"), kind: .container, identity: identity)],
+        url: URL(filePath: "/Users/demo/Library/Containers/com.example.old-editor"), kind: .container, identity: identity),
+        .init(url: URL(filePath: "/Volumes/External/Applications/Old Editor.app"), kind: .incompleteApp)],
       background: [left])
     let auxiliary = UninstallResidues.Group(
       id: "org.swift.swiftpm",
       data: [.init(url: URL(filePath: "/Users/demo/Library/Caches/org.swift.swiftpm"), kind: .cache)],
       isAuxiliary: true)
-    let residues = UninstallResidues.Scan(groups: [residue], unreadable: [], auxiliary: [auxiliary])
+    let empty = UninstallResidues.Group(
+      id: "com.example.old-calendar",
+      data: [.init(url: URL(filePath: "/Users/demo/Library/Application Scripts/com.example.old-calendar"),
+        kind: .support, identity: identity, wasEmptyDirectory: true)])
+    let project = UninstallResidues.Group(
+      id: "com.example.--------",
+      data: [
+        .init(url: URL(filePath: "/Users/demo/Library/Application Support/com.example.--------"),
+          kind: .support, identity: identity, wasEmptyDirectory: true),
+        .init(url: URL(filePath: "/Users/demo/Library/Preferences/com.example.--------.plist"),
+          kind: .settings, preferenceKind: .unity),
+      ])
+    let named = UninstallResidues.Group(
+      id: "com.galambalazs.Neo-Noir",
+      data: [.init(url: URL(filePath: "/Users/demo/Library/Application Scripts/com.galambalazs.Neo-Noir"),
+        kind: .support, identity: identity, wasEmptyDirectory: true)], productName: "Dark Night")
+    let alternate = UninstallResidues.Group(
+      id: "com.example.messaging",
+      data: [.init(url: URL(filePath: "/Users/demo/Library/Containers/com.example.messaging"),
+        kind: .container, identity: identity)], productName: "Example Chat", containerDisplayName: "OrchardTalk")
+    let alternateScan = UninstallResidues.Scan(groups: [alternate, empty], unreadable: [])
+    let namedScan = UninstallResidues.Scan(groups: [named, empty], unreadable: [])
+    let residues = UninstallResidues.Scan(groups: [residue, empty, project], unreadable: [], auxiliary: [auxiliary])
     let size = NSSize(width: 620, height: 490)
     for dark in [false, true] {
       let suffix = dark ? "-dark" : ""
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, residues: alternateScan, initialQuery: "OrchardTalk"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-container-search\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, residues: namedScan, initialQuery: "Dark Night"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-owner-search\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .residue(named)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-owner-detail\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(helperPreview)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-helper\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: toolInventory, initialQuery: "Example Suite"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-tool-list\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(toolPlan)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-tool-detail\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: linkedInventory, initialQuery: "homebrew"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-link-list\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(linkedPlan)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-link-detail\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: webInventory, initialQuery: "Orchard"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-web-list\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .app(webPlan)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-web-detail\(suffix).png")
       try snapshot(
         AppUninstallerTab(inventory: inventory), size: size, dark: dark,
         to: "\(out)/app-uninstaller-list\(suffix).png")
@@ -93,6 +181,17 @@ struct SnapshotProbeTests {
       try snapshot(
         AppUninstallerTab(inventory: inventory, residues: residues, initialQuery: "swiftpm"),
         size: size, dark: dark, to: "\(out)/app-uninstaller-auxiliary\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, residues: residues, initialQuery: "Unity"),
+        size: size, dark: dark, to: "\(out)/app-uninstaller-pref-search\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .residue(project)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-pref-detail\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: .residue(empty)),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-empty\(suffix).png")
       try snapshot(
         AppUninstallSheet(target: .residue(residue)),
         size: NSSize(width: 620, height: 510), dark: dark,
