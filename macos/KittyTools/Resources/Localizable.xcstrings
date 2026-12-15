@@ -111,6 +111,56 @@
         }
       }
     },
+    "应用范围" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "App Filter"
+          }
+        }
+      }
+    },
+    "非系统应用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Non-System Apps"
+          }
+        }
+      }
+    },
+    "全部应用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "All Apps"
+          }
+        }
+      }
+    },
+    "仅系统应用" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "System Apps Only"
+          }
+        }
+      }
+    },
+    "当前范围内没有应用。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No apps in this category."
+          }
+        }
+      }
+    },
     "符号链接" : {
       "localizations" : {
         "en" : {
@@ -25512,6 +25562,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Stop Skipping"
+          }
+        }
+      }
+    },
+    "取消全选" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Deselect All"
           }
         }
       }

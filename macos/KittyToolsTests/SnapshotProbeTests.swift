@@ -114,6 +114,12 @@ struct SnapshotProbeTests {
         .init(url: URL(filePath: "/Users/demo/Library/Preferences/com.example.--------.plist"),
           kind: .settings, preferenceKind: .unity),
       ])
+    let multiple = AppUninstallSheet.Target.residue(.init(
+      id: "cn.better365.iRightMousePro",
+      data: ["", ".Extension", ".Service"].map { suffix in
+        .init(url: URL(filePath: "/Users/demo/Library/Application Scripts/cn.better365.iRightMousePro" + suffix),
+          kind: .support, identity: identity, wasEmptyDirectory: true)
+      }, productName: "超级右键专业版"))
     let named = UninstallResidues.Group(
       id: "com.galambalazs.Neo-Noir",
       data: [.init(url: URL(filePath: "/Users/demo/Library/Application Scripts/com.galambalazs.Neo-Noir"),
@@ -128,6 +134,14 @@ struct SnapshotProbeTests {
     let size = NSSize(width: 620, height: 490)
     for dark in [false, true] {
       let suffix = dark ? "-dark" : ""
+      try snapshot(
+        AppUninstallSheet(target: multiple),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-select-none\(suffix).png")
+      try snapshot(
+        AppUninstallSheet(target: multiple, selected: multiple.togglingAll([])),
+        size: NSSize(width: 620, height: 510), dark: dark,
+        to: "\(out)/app-uninstaller-select-all\(suffix).png")
       try snapshot(
         AppUninstallerTab(inventory: inventory, residues: alternateScan, initialQuery: "OrchardTalk"),
         size: size, dark: dark, to: "\(out)/app-uninstaller-container-search\(suffix).png")
@@ -170,8 +184,18 @@ struct SnapshotProbeTests {
         AppUninstallerTab(inventory: inventory, initialQuery: "before-update"), size: size, dark: dark,
         to: "\(out)/app-uninstaller-copies\(suffix).png")
       try snapshot(
-        AppUninstallerTab(inventory: inventory, initialQuery: "calculator"), size: size, dark: dark,
+        AppUninstallerTab(inventory: inventory, initialQuery: "calculator", initialAppFilter: .systemOnly),
+        size: size, dark: dark,
         to: "\(out)/app-uninstaller-system-apps\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, initialAppFilter: .all), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-scope-all\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, initialQuery: "calculator"), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-scope-hidden\(suffix).png")
+      try snapshot(
+        AppUninstallerTab(inventory: inventory, initialAppFilter: .systemOnly), size: size, dark: dark,
+        to: "\(out)/app-uninstaller-scope-system\(suffix).png")
       try snapshot(
         AppUninstallerTab(inventory: inventory, showBackground: true), size: size, dark: dark,
         to: "\(out)/app-uninstaller-background\(suffix).png")
