@@ -1,6 +1,206 @@
 {
   "sourceLanguage" : "zh-Hans",
   "strings" : {
+    "不完整的应用包（缺少主程序）" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incomplete App Bundle (Missing Executable)"
+          }
+        }
+      }
+    },
+    "卸载器" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uninstaller"
+          }
+        }
+      }
+    },
+    "卸载器 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Uninstaller · %@"
+          }
+        }
+      }
+    },
+    "已安装 %@ · 应用内 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Installed %@ · Bundled %@"
+          }
+        }
+      }
+    },
+    "与应用版本 %@ 内的助手文件一致" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Matches the helper bundled with app version %@"
+          }
+        }
+      }
+    },
+    "CleanMyMac X 中文版" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "CleanMyMac X Chinese"
+          }
+        }
+      }
+    },
+    "腾讯视频" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tencent Video"
+          }
+        }
+      }
+    },
+    "网易有道词典" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Youdao Dictionary"
+          }
+        }
+      }
+    },
+    "超级右键专业版" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "iRightMouse Pro"
+          }
+        }
+      }
+    },
+    "腾讯设计 Ardot" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tencent Design Ardot"
+          }
+        }
+      }
+    },
+    "轻历" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "QingCal"
+          }
+        }
+      }
+    },
+    "符号链接" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Symbolic Link"
+          }
+        }
+      }
+    },
+    "实际位置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Actual Location"
+          }
+        }
+      }
+    },
+    "符号链接和目标应用仅供查看。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The symbolic link and its target app are view-only."
+          }
+        }
+      }
+    },
+    "Java 偏好设置" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Java Preferences"
+          }
+        }
+      }
+    },
+    "窗口状态偏好" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Window State Preferences"
+          }
+        }
+      }
+    },
+    "Unity 运行时偏好" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unity Runtime Preferences"
+          }
+        }
+      }
+    },
+    "空目录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empty Folder"
+          }
+        }
+      }
+    },
+    "仅空目录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Empty Folders Only"
+          }
+        }
+      }
+    },
+    "无法确认目录仍为空，请重新扫描。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Couldn’t confirm the folder is still empty. Scan again."
+          }
+        }
+      }
+    },
     "腾讯柠檬" : {
       "localizations" : {
         "en" : {
@@ -97,6 +297,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Shared data is view-only."
+          }
+        }
+      }
+    },
+    "网页应用 · %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Web App · %@"
           }
         }
       }
@@ -309,6 +519,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Background Components"
+          }
+        }
+      }
+    },
+    "启动目标缺失" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Launch Target Missing"
           }
         }
       }

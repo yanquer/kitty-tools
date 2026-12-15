@@ -201,7 +201,17 @@ struct AppUninstallerTab: View {
           .font(.caption)
           .foregroundStyle(.secondary)
         }
-        UninstallPath(url: app.url)
+        if let folder = app.uninstallerDirectory {
+          Text("卸载器 · \(folder)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        if let browser = app.webAppBrowser {
+          Text("网页应用 · \(browser)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+        }
+        if let destination = app.linkTarget {
+          UninstallLinkedPaths(link: app.url, destination: destination)
+        } else {
+          UninstallPath(url: app.url)
+        }
       }
       Spacer(minLength: 8)
       if system {
@@ -213,7 +223,7 @@ struct AppUninstallerTab: View {
         .disabled(scanning || preparing)
         .accessibilityLabel(Text("查看「\(app.name)」的清单"))
       }
-      UninstallRevealButton(url: app.url)
+      if app.linkTarget == nil { UninstallRevealButton(url: app.url) }
     }
   }
 
@@ -263,24 +273,46 @@ struct AppUninstallerTab: View {
     }
   }
 
+  /// 混合清单保留各类偏好的名称，不把同组其他目录也判为偏好。
+  private func preferenceTitles(_ group: UninstallResidues.Group) -> [String] {
+    Set(group.data.compactMap { $0.preferenceKind.title.map { String(localized: $0) } }).sorted()
+  }
+
   /// 搜索组名与原始文件名，合并后的子组件仍可单独找到。
   private func matchesResidue(_ group: UninstallResidues.Group) -> Bool {
-    matches([group.id] + group.data.map(\.id) + group.background.map(\.id))
+    matches(
+      [group.id, group.productName ?? "", group.containerDisplayName ?? ""] + group.data.map(\.id)
+        + group.background.map(\.id)
+        + preferenceTitles(group))
   }
 
   /// 每组显示独立清单，辅助数据沿用只读行和访达定位。
   private func residueRow(_ group: UninstallResidues.Group) -> some View {
     HStack(spacing: 8) {
       VStack(alignment: .leading, spacing: 2) {
-        Text(verbatim: group.id).lineLimit(1).truncationMode(.middle)
-        Text("\(group.data.count + group.background.count) 项")
-          .foregroundStyle(.secondary).font(.caption)
+        Text(verbatim: group.productName ?? group.id).lineLimit(1).truncationMode(.middle)
+        if group.productName != nil {
+          Text(verbatim: group.id).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle).help(group.id)
+        }
+        HStack(spacing: 6) {
+          Text("\(group.data.count + group.background.count) 项")
+          ForEach(preferenceTitles(group), id: \.self) { title in
+            Text(verbatim: title).lineLimit(1)
+          }
+          if group.background.isEmpty && !group.data.isEmpty
+            && group.data.allSatisfy({ $0.wasEmptyDirectory })
+          {
+            Text("仅空目录")
+          }
+        }
+        .foregroundStyle(.secondary).font(.caption)
       }
       Spacer(minLength: 8)
       if group.isAuxiliary { Text("仅查看").font(.caption).foregroundStyle(.secondary) }
       Button("查看清单…") { preview = .residue(group) }
         .disabled(scanning)
-        .accessibilityLabel(Text("查看「\(group.id)」的清单"))
+        .accessibilityLabel(Text("查看「\(group.productName ?? group.id)」的清单"))
     }
   }
 
@@ -326,6 +358,9 @@ struct AppUninstallerTab: View {
         UninstallPath(url: item.file.url)
         if item.emptyConfiguration {
           Text("空配置").font(.caption).foregroundStyle(.secondary)
+        }
+        if item.file.missingLaunchTarget != nil {
+          Text("启动目标缺失").font(.caption).foregroundStyle(Style.danger)
         }
         if let executable = item.targetExecutable {
           Text(verbatim: executable)
@@ -494,6 +529,12 @@ struct AppUninstallSheet: View {
         VStack(alignment: .leading, spacing: 3) {
           Text(verbatim: preview.app.name)
             .font(.title2.weight(.semibold)).lineLimit(1).accessibilityAddTraits(.isHeader)
+          if let folder = preview.app.uninstallerDirectory {
+            Text("卸载器 · \(folder)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+          }
+          if let browser = preview.app.webAppBrowser {
+            Text("网页应用 · \(browser)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+          }
           HStack(spacing: 8) {
             if let id = preview.app.bundleID { Text(verbatim: id).lineLimit(1) }
             if let version = preview.app.version, !version.isEmpty {
@@ -505,6 +546,10 @@ struct AppUninstallSheet: View {
         }
       case .residue(let group):
         VStack(alignment: .leading, spacing: 3) {
+          if let name = group.productName {
+            Text(verbatim: name).font(.title2.weight(.semibold)).lineLimit(1)
+              .accessibilityAddTraits(.isHeader)
+          }
           if group.isAuxiliary {
             Text("工具与组件数据").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
           } else {
@@ -524,15 +569,22 @@ struct AppUninstallSheet: View {
     Group {
       if let bundle {
         Section("主程序") {
-          HStack(spacing: 8) {
-            UninstallPath(url: bundle.url)
-            Spacer(minLength: 8)
-            if bundle.canRemove {
-              Text("将移到废纸篓").foregroundStyle(.secondary).font(.caption)
-            } else {
-              Text("这个应用无法从此处卸载。").foregroundStyle(.secondary).font(.caption)
+          if case .app(let preview) = target, let destination = preview.app.linkTarget {
+            UninstallLinkedPaths(link: bundle.url, destination: destination)
+            Text("符号链接和目标应用仅供查看。").font(.caption).foregroundStyle(.secondary)
+          } else {
+            HStack(spacing: 8) {
+              UninstallPath(url: bundle.url)
+              Spacer(minLength: 8)
+              if case .app(let preview) = target, preview.app.uninstallerDirectory != nil {
+                Text("仅查看").foregroundStyle(.secondary).font(.caption)
+              } else if bundle.canRemove {
+                Text("将移到废纸篓").foregroundStyle(.secondary).font(.caption)
+              } else {
+                Text("这个应用无法从此处卸载。").foregroundStyle(.secondary).font(.caption)
+              }
+              UninstallRevealButton(url: bundle.url)
             }
-            UninstallRevealButton(url: bundle.url)
           }
         }
       }
@@ -585,12 +637,29 @@ struct AppUninstallSheet: View {
   private func fileDescription(_ file: AppUninstaller.File) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       HStack(spacing: 6) {
-        Text(plain: file.kind.title)
+        Text(plain: file.preferenceKind.title ?? file.kind.title)
+        if file.wasEmptyDirectory { Text("空目录").foregroundStyle(.secondary).font(.caption) }
         if file.possibleAssociation {
           Text("可能关联").foregroundStyle(.secondary).font(.caption)
         }
       }
+      if let versions = file.helperVersions {
+        HStack(spacing: 6) {
+          Text("已安装 \(versions.installed) · 应用内 \(versions.bundled)")
+          if versions.isOlder { Text("旧版本") }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      }
+      if let copy = file.matchingHelperApp, let version = copy.version, !version.isEmpty {
+        Text("与应用版本 \(version) 内的助手文件一致")
+          .font(.caption).foregroundStyle(.secondary).help(copy.id)
+      }
       UninstallPath(url: file.url)
+      if let target = file.missingLaunchTarget {
+        Text("启动目标缺失").font(.caption).foregroundStyle(Style.danger)
+        UninstallPath(url: URL(filePath: target))
+      }
     }
   }
 
@@ -665,6 +734,30 @@ private struct UninstallAppIcon: View {
     .aspectRatio(contentMode: .fit)
     .frame(width: size, height: size)
     .accessibilityHidden(true)
+  }
+}
+
+/// 同时显示入口和真实位置，分别定位到访达中的两个对象。
+private struct UninstallLinkedPaths: View {
+  let link: URL
+  let destination: URL
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      row("符号链接", url: link)
+      row("实际位置", url: destination)
+    }
+    .buttonStyle(.borderless)
+  }
+
+  /// 路径过长时保留两端，定位按钮明确对应当前行。
+  private func row(_ title: LocalizedStringResource, url: URL) -> some View {
+    HStack(spacing: 6) {
+      Text(plain: title).font(.caption).fixedSize()
+      UninstallPath(url: url)
+      Spacer(minLength: 4)
+      UninstallRevealButton(url: url)
+    }
   }
 }
 
