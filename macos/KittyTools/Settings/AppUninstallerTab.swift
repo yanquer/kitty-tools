@@ -39,6 +39,10 @@ struct AppUninstallerTab: View {
   @State private var preparing = false
   @State private var preview: AppUninstallSheet.Target?
   @State private var residues: UninstallResidues.Scan?
+  @State private var selectedGroups: Set<String> = []
+  @State private var pendingCleanup: [UninstallResidues.Group]?
+  @State private var cleaning = false
+  @State private var cleanupOutcome: AppUninstaller.Outcome?
 
   /// 截图自检可以直接传入样例，不读本机应用和服务。
   init(
@@ -82,7 +86,9 @@ struct AppUninstallerTab: View {
             .fixedSize()
             .accessibilityLabel(Text("应用范围"))
           }
-          if scanning || preparing {
+          if cleaning {
+            ProgressView().controlSize(.small).accessibilityLabel(Text("正在移到废纸篓…"))
+          } else if scanning || preparing {
             ProgressView().controlSize(.small).accessibilityLabel(Text("正在扫描…"))
           }
           Button {
@@ -106,20 +112,62 @@ struct AppUninstallerTab: View {
       PluginAboutSection(plugin: .appUninstaller)
     }
     .formStyle(.grouped)
+    .disabled(cleaning)
     .task {
       if inventory == nil { await reload() }
     }
     .onChange(of: query) {
       expandedCopies.removeAll()
       auxiliaryExpanded = nil
+      selectedGroups.removeAll()
     }
     .onChange(of: appFilter) { expandedCopies.removeAll() }
     .onChange(of: scope) { _, mode in
+      selectedGroups.removeAll()
       if mode == .residues, residues == nil { Task { await reload() } }
+    }
+    .confirmationDialog(
+      cleanupTitle,
+      isPresented: Binding(
+        get: { pendingCleanup != nil },
+        set: { if !$0 { pendingCleanup = nil } }),
+      titleVisibility: .visible, presenting: pendingCleanup
+    ) { groups in
+      Button("移到废纸篓", role: .destructive) {
+        guard !cleaning, !scanning, !preparing, Feature.appUninstaller.isOn else { return }
+        cleaning = true
+        Task { await cleanResidues(groups) }
+      }
+      Button("取消", role: .cancel) {}
+    } message: { groups in
+      let count = groups.reduce(0) { $0 + AppUninstallSheet.Target.residue($1).selectableIDs.count }
+      Text("将移动 \(count) 项。仅查看的文件和后台组件会保留。")
     }
     .sheet(item: $preview) { preview in
       AppUninstallSheet(target: preview) { Task { await reload() } }
     }
+    .sheet(
+      isPresented: Binding(
+        get: { cleanupOutcome != nil },
+        set: { if !$0 { cleanupOutcome = nil } })
+    ) {
+      if let cleanupOutcome {
+        VStack(spacing: 0) {
+          Text("清理结果").font(.title2.bold()).padding()
+          Form { AppUninstallSheet.result(cleanupOutcome) }.formStyle(.grouped)
+          Button("完成") { self.cleanupOutcome = nil }
+            .keyboardShortcut(.defaultAction).padding()
+        }
+        .frame(width: 620, height: 510)
+      }
+    }
+  }
+
+  private var cleanupTitle: Text {
+    if let groups = pendingCleanup, groups.count == 1, let group = groups.first {
+      return Text("清理「\(group.productName ?? group.id)」的残留？")
+    }
+    return Text("清理所选 \(pendingCleanup?.count ?? 0) 组残留？")
   }
 
   /// 选中全部应用时两组直接展开，系统应用始终只提供定位。
@@ -262,10 +310,17 @@ struct AppUninstallerTab: View {
     }
   }
 
+  /// 只从当前搜索结果生成清理范围，沿用详情页的文件保护规则。
+  static func cleanableGroups(_ visible: [UninstallResidues.Group]) -> [UninstallResidues.Group] {
+    visible.filter { !AppUninstallSheet.Target.residue($0).selectableIDs.isEmpty }
+  }
+
   /// 疑似残留与只供核对的工具及组件数据分开显示。
   private func residueList(_ scan: UninstallResidues.Scan) -> some View {
     let visible = scan.groups.filter(matchesResidue)
     let auxiliary = scan.auxiliary.filter(matchesResidue)
+    let eligible = Self.cleanableGroups(visible)
+    let chosen = eligible.filter { selectedGroups.contains($0.id) }
     return Group {
       Section {
         if !visible.isEmpty || auxiliary.isEmpty {
@@ -286,6 +341,20 @@ struct AppUninstallerTab: View {
           } else {
             Text("没有符合搜索条件的残留。")
           }
+        }
+        if !eligible.isEmpty {
+          HStack(spacing: 8) {
+            Button {
+              selectedGroups = chosen.count == eligible.count ? [] : Set(eligible.map(\.id))
+            } label: {
+              if chosen.count == eligible.count { Text("取消全选") } else { Text("全选") }
+            }
+            Text("已选 \(chosen.count) 组").foregroundStyle(.secondary)
+            Spacer()
+            Button("清理所选…") { pendingCleanup = chosen }
+              .disabled(chosen.isEmpty)
+          }
+          .disabled(scanning || preparing)
         }
         ForEach(visible) { group in residueRow(group) }
       }
@@ -321,9 +390,58 @@ struct AppUninstallerTab: View {
         + preferenceTitles(group))
   }
 
+  /// 同一批确认后读取一次安装证据，逐组复核运行状态、应用登记和文件身份。
+  private func cleanResidues(_ groups: [UninstallResidues.Group]) async {
+    defer { cleaning = false }
+    guard Feature.appUninstaller.isOn else { return }
+    let evidence = await AppDataOwnership.installedEvidence()
+    cleanupOutcome = await Self.cleanGroups(groups) { group, selected in
+      let runningIDs = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        .compactMap(\.bundleIdentifier)
+      return await UninstallResidues.remove(
+        group, selected: selected, runningIDs: runningIDs, installedEvidence: { evidence })
+    }
+    await reload()
+  }
+
+  /// 每组独立执行，保留前面各组的成功和失败项，最后统一展示。
+  static func cleanGroups(
+    _ groups: [UninstallResidues.Group],
+    remove: (UninstallResidues.Group, Set<String>) async -> AppUninstaller.Outcome
+  ) async -> AppUninstaller.Outcome {
+    var moved: [AppUninstaller.File] = []
+    var failed: [AppUninstaller.Failure] = []
+    for group in groups {
+      let selected = AppUninstallSheet.Target.residue(group).selectableIDs
+      guard !selected.isEmpty else { continue }
+      let result = await remove(group, selected)
+      moved += result.moved
+      failed += result.failed
+    }
+    return .init(moved: moved, failed: failed)
+  }
+
   /// 每组显示独立清单，辅助数据沿用只读行和访达定位。
   private func residueRow(_ group: UninstallResidues.Group) -> some View {
-    HStack(spacing: 8) {
+    let target = AppUninstallSheet.Target.residue(group)
+    let canClean = !target.selectableIDs.isEmpty
+    return HStack(spacing: 8) {
+      if canClean {
+        Toggle(
+          isOn: Binding(
+            get: { selectedGroups.contains(group.id) },
+            set: { checked in
+              if checked {
+                selectedGroups.insert(group.id)
+              } else {
+                selectedGroups.remove(group.id)
+              }
+            })
+        ) {
+          Text(verbatim: group.productName ?? group.id)
+        }
+        .labelsHidden().toggleStyle(.checkbox).disabled(scanning || preparing)
+      }
       VStack(alignment: .leading, spacing: 2) {
         Text(verbatim: group.productName ?? group.id).lineLimit(1).truncationMode(.middle)
         if group.productName != nil {
@@ -344,10 +462,15 @@ struct AppUninstallerTab: View {
         .foregroundStyle(.secondary).font(.caption)
       }
       Spacer(minLength: 8)
-      if group.isAuxiliary { Text("仅查看").font(.caption).foregroundStyle(.secondary) }
-      Button("查看清单…") { preview = .residue(group) }
+      if !canClean { Text("仅查看").font(.caption).foregroundStyle(.secondary) }
+      Button("查看清单…") { preview = target }
         .disabled(scanning)
         .accessibilityLabel(Text("查看「\(group.productName ?? group.id)」的清单"))
+      if canClean {
+        Button("清理…") { pendingCleanup = [group] }
+          .disabled(scanning || preparing)
+          .accessibilityLabel(Text("清理「\(group.productName ?? group.id)」的残留"))
+      }
     }
   }
 
@@ -425,6 +548,7 @@ struct AppUninstallerTab: View {
   /// 刷新列表并保留当前筛选条件。
   @MainActor private func reload() async {
     guard !scanning else { return }
+    selectedGroups.removeAll()
     scanning = true
     defer { scanning = false }
     let latest = await UninstallInventory.scan()
@@ -534,7 +658,7 @@ struct AppUninstallSheet: View {
 
       Form {
         if let outcome {
-          result(outcome)
+          Self.result(outcome)
         } else {
           contents
         }
@@ -727,7 +851,7 @@ struct AppUninstallSheet: View {
   }
 
   /// 显示移动成功的项目数、逐项失败原因和原位置。
-  private func result(_ outcome: AppUninstaller.Outcome) -> some View {
+  fileprivate static func result(_ outcome: AppUninstaller.Outcome) -> some View {
     Group {
       Section {
         if outcome.moved.isEmpty {

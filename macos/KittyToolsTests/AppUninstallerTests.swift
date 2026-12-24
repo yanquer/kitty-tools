@@ -24,6 +24,15 @@ struct AppUninstallerTests {
     let group = UninstallResidues.Group(
       id: fixture.bundleID, data: files + [readOnly], background: [background])
     let target = AppUninstallSheet.Target.residue(group)
+    let other = UninstallResidues.Group(id: "other", data: [files[2]])
+    let visible: [UninstallResidues.Group] = [
+      .init(id: "aux", data: [files[0]], isAuxiliary: true),
+      .init(id: group.id, data: [files[0], readOnly], background: [background]),
+      .init(id: "locked", data: [readOnly]),
+      .init(id: "service", background: [background]), other,
+    ]
+    #expect(AppUninstallerTab.cleanableGroups(visible).map(\.id) == [group.id, other.id])
+    #expect(AppUninstallerTab.cleanableGroups([other]).map(\.id) == [other.id])
     let all = Set(urls.map(\.path))
     #expect(target.togglingAll([]) == all)
     #expect(target.togglingAll([urls[0].path]) == all)
@@ -484,6 +493,33 @@ struct AppUninstallerTests {
     #expect(result.moved.map(\.id) == [preferences.path] && result.failed.isEmpty)
     #expect(FileManager.default.fileExists(atPath: cookies.path))
     #expect(FileManager.default.fileExists(atPath: helper.path))
+  }
+
+  @Test @MainActor func residueBatchContinuesAfterFailures() async throws {
+    let fixture = try Fixture()
+    defer { fixture.cleanup() }
+    let groups = try ["first", "blocked", "denied", "last"].map { name in
+      let id = "com.example." + name
+      let url = try fixture.file("Preferences/\(id).plist")
+      return UninstallResidues.Group(
+        id: id, data: [.init(url: url, kind: .settings, identity: .init(url))])
+    }
+    let result = await AppUninstallerTab.cleanGroups(groups) { group, selected in
+      await UninstallResidues.remove(
+        group, selected: selected, runningIDs: [groups[1].id], installedEvidence: { .init() },
+        registered: { _ in false },
+        recycle: { url in
+          if url == groups[2].data[0].url { throw CocoaError(.fileWriteNoPermission) }
+          try FileManager.default.moveItem(
+            at: url, to: fixture.trash.appending(path: url.lastPathComponent))
+        })
+    }
+    #expect(result.moved.map(\.id) == [groups[0].data[0].id, groups[3].data[0].id])
+    #expect(result.failed.map(\.id) == [groups[1].data[0].id, groups[2].data[0].id])
+    #expect(
+      result.failed.allSatisfy {
+        !$0.detail.isEmpty && FileManager.default.fileExists(atPath: $0.id)
+      })
   }
 
   /// Downie、Docker 和已登记的 Logitech 驱动样例不会被当成可清理残留。
