@@ -15,7 +15,7 @@ import Observation
   @ObservationIgnored private var bar: RecordingToolsBar?
   @ObservationIgnored private var visibleFrame = CGRect.zero
   @ObservationIgnored private var attemptedEscape = false
-  @ObservationIgnored private var escapes = false
+  @ObservationIgnored private var escapes: Int?
 
   /// 全局动作与设置页共用同一个开关入口。
   func toggle() {
@@ -105,20 +105,20 @@ import Observation
     if needsEscape, !attemptedEscape {
       attemptedEscape = true
       escapes =
-        hotKeys?.registerEscape { [weak self] in
+        hotKeys?.registerEscape(forwardingToPanels: false) { [weak self] in
           self?.bar?.dismissOptions()
           self?.apply(.mode(.pointer))
-        } ?? false
-      if !escapes {
+        }
+      if escapes == nil {
         Log.capture.error("演示画布 Esc 注册失败，保留工具栏返回操作入口")
         onNotice("演示画布的 Esc 不可用，请点工具栏左侧箭头返回操作窗口")
       }
     } else if !needsEscape, attemptedEscape {
-      if escapes { hotKeys?.unregisterEscape() }
+      hotKeys?.unregisterEscape(escapes)
       attemptedEscape = false
-      escapes = false
+      escapes = nil
     }
-    bar.update(state, escapes: escapes)
+    bar.update(state, escapes: escapes != nil)
     let anchor = CGRect(x: visibleFrame.midX - 1, y: visibleFrame.minY + 8, width: 2, height: 1)
     bar.present(anchor: anchor, visible: visibleFrame)
   }
@@ -127,9 +127,9 @@ import Observation
   func stop() {
     guard isActive else { return }
     isActive = false
-    if escapes { hotKeys?.unregisterEscape() }
+    hotKeys?.unregisterEscape(escapes)
     attemptedEscape = false
-    escapes = false
+    escapes = nil
     NotificationCenter.default.removeObserver(self)
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     let canvas = self.canvas

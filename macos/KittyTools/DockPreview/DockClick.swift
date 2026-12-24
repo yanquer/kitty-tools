@@ -152,8 +152,7 @@ import AppKit
       guard let selected = Self.targetAction(
         pid: pid, frontmostPID: NSWorkspace.shared.frontmostApplication?.processIdentifier,
         clickCount: event.clickCount, modifiers: event.modifierFlags,
-        excluded: Self.excluded(
-          bundleID: target.bundleIdentifier, isSelf: pid == getpid(), style: Self.style),
+        excluded: pid == getpid(),
         onlySingle: Self.multiple == .ignore, previous: previous, restorable: restorable,
         look: { DockWindows.look(pid: $0) })
       else { return }

@@ -21,6 +21,20 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum VideoExport {
+  /// 使用 QuickTime Player 打开原片，保留外部修剪入口。
+  static func trimInQuickTime(_ url: URL) {
+    guard
+      let player = NSWorkspace.shared.urlForApplication(
+        withBundleIdentifier: "com.apple.QuickTimePlayerX")
+    else {
+      NSWorkspace.shared.open(url)
+      return
+    }
+    NSWorkspace.shared.open(
+      [url], withApplicationAt: player, configuration: NSWorkspace.OpenConfiguration())
+  }
+
+
   nonisolated static let frameRate = 15
   nonisolated static let maxSeconds: Double = 60
   nonisolated static let maxWidth: CGFloat = 960

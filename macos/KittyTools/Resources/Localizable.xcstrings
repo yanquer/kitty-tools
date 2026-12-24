@@ -21843,6 +21843,16 @@
         }
       }
     },
+    "用 QuickTime Player 修剪" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Trim in QuickTime Player"
+          }
+        }
+      }
+    },
     "修剪…" : {
       "localizations" : {
         "en" : {

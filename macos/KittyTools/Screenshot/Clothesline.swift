@@ -89,7 +89,7 @@ import SwiftUI
     guard item.filePath == nil else {
       let convert = VideoJob.available(
         for: item.kind, file: item.filePath.map { URL(filePath: $0) })
-      let trim: [ShelfCard.Command] = ShotHistory.canTrim(item) ? [.trim] : []
+      let trim: [ShelfCard.Command] = ShotHistory.canTrim(item) ? [.trim, .quickTimeTrim] : []
       let transcribe: [ShelfCard.Command] =
         ShotHistory.canTranscribe(item, pluginOn: transcribeOn) ? [.transcribe] : []
       return [
@@ -359,8 +359,8 @@ import SwiftUI
     case .reveal: ShotHistory.reveal(item, notice: actions.notice)
     case .open: ShotHistory.open(item, notice: actions.notice)
     case .share: actions.share(item)
-    case .upload: actions.upload(item)
-    case .trim: ShotHistory.trim(item, actions: actions, onLine: true)
+    case .trim: ShotHistory.trim(item, actions: actions)
+    case .quickTimeTrim: ShotHistory.quickTimeTrim(item, notice: actions.notice)
     case .unpeg: unpeg(item.id, undoable: true)
     case .keep: keep(item.id, true)
     case .unkeep: keep(item.id, false)

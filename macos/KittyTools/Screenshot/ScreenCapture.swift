@@ -95,24 +95,7 @@ enum ScreenCapture {
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
     let own = ownWindows()
-    // 菜单开着时，窗口服务器说在弹出菜单层级的自家窗口一律留：不指望 AppKit 画菜单的窗口都在 NSApp.windows 里（27.3 换成了
-    // 玻璃窗口，见 OwnWindow.isMenu）
-    let popUp = Int(CGWindowLevelForKey(.popUpMenuWindow))
-    let menuWindows =
-      menus
-      ? Set(
-        content.windows.filter {
-          $0.owningApplication?.processID == getpid() && $0.windowLayer == popUp
-        }.map(\.windowID)) : []
-    let kept = keptOwnWindows(own, menus: menus).union(menuWindows)
-    let known = Set(own.map(\.id))
-    if menus {
-      let named = own.filter { menuWindows.contains($0.id) }.map { "\($0.className)@\($0.level)" }
-      // 日志可记：本 App 自己窗口的类名和层级
-      Log.screenshot.info(
-        "冻结：本 App 的菜单开着，留下弹出菜单层级的窗口 \(menuWindows.count) 扇（NSApp.windows 里的：\(named.joined(separator: ", "))）"
-      )
-    }
+    let kept = keptOwnWindows(own, menus: menus)
     let listed = windowFrames(
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? [],

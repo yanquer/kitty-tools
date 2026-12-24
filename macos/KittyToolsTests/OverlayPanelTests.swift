@@ -14,6 +14,13 @@ import Testing
 
 @testable import KittyTools
 
+// 面板的根视图类型由宿主封装，按实际 NSHostingView 检查尺寸策略。
+@MainActor private protocol PanelSizingProbe: NSView {
+  var sizingOptions: NSHostingSizingOptions { get }
+}
+
+extension NSHostingView: PanelSizingProbe {}
+
 struct OverlayPanelTests {
   /// 内容要的高度：变了就让面板改高（同启动器的 model.resize）
   @Observable fileprivate final class Resizing {
@@ -92,7 +99,11 @@ struct OverlayPanelTests {
     let panel = OverlayPanel(
       size: NSSize(width: 320, height: 100), firstMouse: true, autoHide: .clickOutside,
       isPinned: { false }, content: Text("快捷键").frame(width: 640, height: 280))
-    let host = try #require(find(NSHostingView<AnyView>.self, in: panel.contentView))
+    func hostingView(in view: NSView) -> (any PanelSizingProbe)? {
+      (view as? any PanelSizingProbe) ?? view.subviews.firstNonNil { hostingView(in: $0) }
+    }
+    let content = try #require(panel.contentView)
+    let host = try #require(hostingView(in: content))
     #expect(host.acceptsFirstMouse(for: nil))
     #expect(host.sizingOptions.isEmpty)
     panel.layoutIfNeeded()
