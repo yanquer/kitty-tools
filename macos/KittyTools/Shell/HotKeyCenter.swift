@@ -429,10 +429,10 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
       .home, .reminderNew, .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection, .snippets, .transcribe, .windowSwitch, .windowSwitchPrevious, .appWindowSwitch,
       .appWindowSwitchPrevious,
       .windowLayoutPicker,
-      .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
     ] + WindowLayoutAction.allCases.map(Self.windowLayout) + [.presentation]
     + QuickScreenshot.Action.allCases.map(Self.quickScreenshot)
     + [.imageEditFile, .imageEditClipboard, .imageCompose, .appUninstaller]
+    + [.menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext]
 
   /// 稳定存储名兼容已有快捷键、命令别名和设置文件。
   var rawValue: String {
@@ -556,6 +556,20 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .appWindowSwitchPrevious: "反向切换当前 App 的窗口"
     case .windowLayoutPicker: "窗口管理"
     case .windowLayout(let action): action.displayTitleResource
+    case .menuBarTidy: "显示收起的图标"
+    case .menuBarTidyAll: "显示全部菜单栏图标"
+    case .menuBarTidyPanel: "打开收起的图标"
+    case .menuBarTidyProfile: "切换菜单栏配置档"
+    case .menuBarTidyPresent: "菜单栏演示模式"
+    case .pasteNext: "粘贴下一条"
+    }
+  }
+
+  /// 快捷键页这一行名字下面的灰字（只有要多说一句的才有）：「粘贴下一条」只在排着粘贴队列时有用，有辅助功能时按 ⌘V 就会自动换
+  var rowNote: LocalizedStringResource? {
+    switch self {
+    case .pasteNext: "剪贴板 ⌘K「排成队列」后按它粘下一条；授权了辅助功能，直接按 ⌘V 就会自动换下一条"
+    default: nil
     }
   }
 
@@ -1729,8 +1743,6 @@ extension UserDefaults {
     failures[action] == Self.needsAccessibility
   }
 
-  /// 演示绘图独占临时 Esc；其他会话优先转发给自家浮层。
-  private var escapeForwardsToPanels = true
 
   /// 录屏倒数期间临时抢一个不带修饰键的 Esc（mac-overlay-panel §4）：录制 HUD 永不当 key，按键到不了它。只在倒数那几秒
   /// 挂着，倒数结束 / 取消 / 开录立刻 unregisterEscape（挂着时别的 App 都收不到 Esc）。本 App 自己的面板拿着键盘时
@@ -1741,7 +1753,7 @@ extension UserDefaults {
   /// 几处同时要（延时截图倒数中开了录音条、录音条开着进长截图……）叠成一摞（第七轮体检 E14：原来全 App 只有一个，
   /// 后挂的顶掉先挂的，先挂的那方结束时又把后挂的注销了——倒数一结束录音条的 Esc 就没了）：Esc 交给最上面那个，
   /// 它注销了下面那个接着收；Carbon 的热键只注册一次，摞空了才注销。标识不许丢（不加 @discardableResult）：丢了就注销不掉
-  func registerEscape(toWindows: Bool = false, _ handler: @escaping () -> Void) -> Int? {
+  func registerEscape(toWindows: Bool = false, forwardingToPanels: Bool = true, _ handler: @escaping () -> Void) -> Int? {
     if escapeRef == nil {
       installHandlerIfNeeded()
       var ref: EventHotKeyRef?
@@ -1754,7 +1766,7 @@ extension UserDefaults {
       }
       escapeRef = ref
     }
-    return escapes.push(toWindows: toWindows, handler)
+    return escapes.push(toWindows: toWindows, forwardingToPanels: forwardingToPanels, handler)
   }
 
   /// 只拿掉自己挂的那一个（token 是 registerEscape 交回的；nil = 当初没注册上，什么都不做）
@@ -1772,15 +1784,16 @@ extension UserDefaults {
       let token: Int
       /// 本 App 的普通窗口当 key 时也把 Esc 转给它（录音待录条）
       let toWindows: Bool
+      let forwardingToPanels: Bool
       let handler: () -> Void
     }
     private var holders: [Holder] = []
     private var lastToken = 0
 
     /// 挂上，交回这一个的标识
-    mutating func push(toWindows: Bool, _ handler: @escaping () -> Void) -> Int {
+    mutating func push(toWindows: Bool, forwardingToPanels: Bool = true, _ handler: @escaping () -> Void) -> Int {
       lastToken += 1
-      holders.append(Holder(token: lastToken, toWindows: toWindows, handler: handler))
+      holders.append(Holder(token: lastToken, toWindows: toWindows, forwardingToPanels: forwardingToPanels, handler: handler))
       return lastToken
     }
 
@@ -1791,6 +1804,10 @@ extension UserDefaults {
   }
 
   /// 长截图期间临时挂的一个键：组合、合成按键时打出的字（交给本 App 自己拿着键盘的面板时用）、按下时做什么
+  static func sessionEscapeIndex(_ keys: [SessionKey]) -> Int? {
+    keys.firstIndex { $0.hotKey.keyCode == UInt32(kVK_Escape) && $0.hotKey.modifiers == 0 }
+  }
+
   struct SessionKey {
     let hotKey: HotKey
     let characters: String
@@ -1810,7 +1827,7 @@ extension UserDefaults {
     for (index, key) in keys.enumerated() {
       // 不带修饰键的 Esc 放进临时 Esc 那一摞（第七轮体检 E14）：单独注册会和录音待录条挂着的撞（同一组合注册不上），
       // Esc 关的就成了录音条。进了摞，长截图在上面先收；本 App 自己的面板拿着键盘时照样交给它（escapePressed）
-      if key.hotKey == HotKey(keyCode: UInt32(kVK_Escape), modifiers: 0) {
+      if index == escape {
         sessionEscape = registerEscape(key.handler)
         continue
       }
@@ -1893,7 +1910,8 @@ extension UserDefaults {
   /// 才回调（取消倒数）。录音待录条挂的（toWindows）本 App 的普通窗口当 key 时也交给它
   private func escapePressed() {
     guard let holder = escapes.top else { return }
-    guard let window = NSApp.keyWindow, window is NSPanel || holder.toWindows,
+    guard holder.forwardingToPanels, let window = NSApp.keyWindow,
+      (holder.token == sessionEscape ? Self.forwardsSessionKey(to: window) : window is NSPanel || holder.toWindows),
       let escape = NSEvent.keyEvent(
         with: .keyDown, location: .zero, modifierFlags: [],
         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,

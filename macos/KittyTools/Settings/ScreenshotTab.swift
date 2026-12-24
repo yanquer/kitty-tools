@@ -248,6 +248,12 @@ struct ScreenshotTab: View {
           Text("拖动框选，数字键换标注工具，↩ 拷贝")
         }
         .settingsAnchor(.screenshotKeys)
+        SettingRow(
+          title: "图片处理与快捷截图",
+          info: "从菜单栏、主界面或启动器标注图片、拼图与导出 PDF，也可直接复制或存储窗口、屏幕和上次区域。"
+        ) {
+          ShortcutsButton()
+        }
       }
       .gated(by: .screenshot)
       Section {

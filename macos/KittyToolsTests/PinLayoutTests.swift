@@ -171,7 +171,7 @@ struct PinLayoutTests {
     defer { window.orderOut(nil) }
     let hud = try #require(view.subviews.first { $0 is HUDBar })
     let controls = try #require(
-      view.subviews.first { !($0 is HUDBar) && !($0 is PinTextSelection) })
+      view.subviews.first { !($0 is PinTextSelection) && !($0 is HUDBar) && !($0 is PinTextSelection) })
 
     /// 转一下 run loop：崩溃是显示周期（NSDisplayCycleFlush → 窗口 layoutIfNeeded）里抛的，光 layoutSubtreeIfNeeded 走不到
     func settle() {
@@ -238,7 +238,7 @@ struct PinLayoutTests {
     let panel = try #require(board.panels.first)
     panel.finishPopIn()
     let view = try #require(panel.contentView)
-    let controls = try #require(view.subviews.first { !($0 is HUDBar) })
+    let controls = try #require(view.subviews.first { !($0 is PinTextSelection) && !($0 is HUDBar) })
     let start = panel.frame
     func press(_ action: String) throws {
       let key = try #require(
@@ -271,7 +271,7 @@ struct PinLayoutTests {
     expectOnWindow("⌘0")
   }
 
-  /// 悬停圆钮（2026-12-11 加了缩小、放大）：放得下四颗时缩小、放大、透明度、关闭，太窄时只留透明度、关闭；圆钮栏跟着变窄、
+  /// 悬停圆钮（2026-12-11 加了缩小、放大）：放得下五颗时缩小、放大、透明度、锁定、关闭，太窄时只留透明度、锁定、关闭；圆钮栏跟着变窄、
   /// 照旧贴右上角。点放大 / 缩小以右上角为锚点一下子变一档、连着点右上角不动
   @Test func pinZoomButtonsFoldWhenNarrow() throws {
     func stack(in view: NSView) -> NSStackView? {
@@ -280,14 +280,15 @@ struct PinLayoutTests {
     func button(in view: NSView) -> NSButton? {
       view as? NSButton ?? view.subviews.firstNonNil { button(in: $0) }
     }
-    for (width, expected) in [(400.0, ["缩小", "放大", "透明度", "关闭"]), (100.0, ["透明度", "关闭"])] {
+    let compact = ["透明度", "锁定钉图（⌘L）", "关闭"]
+    for (width, expected) in [(400.0, ["缩小", "放大"] + compact), (100.0, compact)] {
       let board = PinBoard()
       board.pin(Self.image, frame: CGRect(x: -20000, y: -20000, width: width, height: 100))
       defer { board.closeAll() }
       let panel = try #require(board.panels.first)
       panel.finishPopIn()
       let view = try #require(panel.contentView)
-      let controls = try #require(view.subviews.first { !($0 is HUDBar) && $0.subviews.count > 0 })
+      let controls = try #require(view.subviews.first { !($0 is PinTextSelection) && !($0 is HUDBar) && $0.subviews.count > 0 })
       let buttons = try #require(stack(in: controls)).arrangedSubviews.filter { !$0.isHidden }
       let names = buttons.compactMap { button(in: $0)?.accessibilityLabel() }
       #expect(names == expected, "宽 \(width)：\(names)")

@@ -139,11 +139,11 @@ struct VideoCardTests {
     // 产品体检 C5 N2：「拷贝」后面「共享…」，「打开」后面「修剪…」（第七轮体检 N5 起开 App 里的修剪窗口）
     #expect(
       video.menu == [
-        [.copy, .share, .gif, .compress, .open, .trim, .reveal, .history], [.trash], [.close],
+        [.copy, .share, .gif, .compress, .open, .trim, .quickTimeTrim, .reveal, .history], [.trash], [.close],
       ])
     #expect(
       video.menu.flatMap { $0 }.map(\.title) == [
-        "拷贝", "共享…", "转成 GIF", "压缩", "打开", "修剪…", "在访达中显示", "在历史里看",
+        "拷贝", "共享…", "转成 GIF", "压缩", "打开", "修剪…", "用 QuickTime Player 修剪", "在访达中显示", "在历史里看",
         "移到废纸篓", "关闭",
       ])
     #expect(video.canCompress)
@@ -154,7 +154,7 @@ struct VideoCardTests {
       isCompressed: true)
     #expect(
       compressed.menu == [
-        [.copy, .share, .gif, .open, .trim, .reveal, .history], [.trash], [.close],
+        [.copy, .share, .gif, .open, .trim, .quickTimeTrim, .reveal, .history], [.trash], [.close],
       ])
     #expect(!compressed.canCompress && compressed.accessibilityName == "录屏，1 分 23 秒")
     #expect(video.accessibilityName == "录屏，1 分 23 秒")
@@ -252,7 +252,7 @@ struct VideoCardTests {
     shelf.historyIsOn = { false }
     let video = card(URL(filePath: "/tmp/录屏 a.mp4"), shelf: shelf)
     #expect(
-      video.menu == [[.copy, .share, .gif, .compress, .open, .trim, .reveal], [.trash], [.close]])
+      video.menu == [[.copy, .share, .gif, .compress, .open, .trim, .quickTimeTrim, .reveal], [.trash], [.close]])
     let image = try #require(
       CGContext(
         data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,

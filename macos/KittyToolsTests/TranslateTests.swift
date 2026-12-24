@@ -576,8 +576,11 @@ struct HistoryStoreTests {
         .translateReplace, .screenRecord, .audioRecord, .pinClipboard, .statusScreen, .noteCapture,
         .noteNew, .noteAll, .launchpad, .shotHistory, .island, .clothesline, .home, .reminderNew,
         .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection,
-        .snippets, .transcribe, .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel,
-        .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
+        .snippets, .transcribe,
+      ])
+    #expect(
+      Array(HotKeyAction.allCases.suffix(6)) == [
+        .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
       ])
     #expect(HotKeyAction.snippets.defaultHotKey == nil)
     #expect(HotKeyAction.noteFromSelection.defaultHotKey == nil)

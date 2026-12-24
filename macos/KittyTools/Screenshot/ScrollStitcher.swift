@@ -185,7 +185,7 @@ nonisolated struct ScrollStitcher: Sendable {
   }
 
   /// 接一帧（尺寸必须和第一帧相同）：当场算帧再接（单测、截图自检用；长截图会话在主线程外算帧，见 frame(_:layout:)）
-  mutating func add(_ image: CGImage, heading: Int = 0) -> Outcome {
+  mutating func add(_ image: CGImage, heading: Int = 0, requiresReference: Bool = false) -> Outcome {
     add(Frame(image, layout: layout), heading: heading, requiresReference: requiresReference)
   }
 

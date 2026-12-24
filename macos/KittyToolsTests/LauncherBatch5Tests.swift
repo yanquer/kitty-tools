@@ -276,7 +276,7 @@ struct LauncherBatch5Tests {
   @Test func builtInActionsFollowTheMenu() {
     let plain = LauncherItem.actions()
     let base = [
-        "clipboard", "snippets", "pause-clipboard", "selectionTranslate", "translate-input",
+        "clipboard", "snippets", "pause-clipboard", "skip-next-copy", "selectionTranslate", "translate-input",
         "translateReplace",
         "translate-screenshot", "copyToTranslate", "screenshot", "screenshotLastRegion",
         "delayedScreenshot", "ocr",
@@ -293,7 +293,8 @@ struct LauncherBatch5Tests {
       "windowLayoutPicker",
     ] + WindowLayoutAction.allCases.map { "windowLayout.\($0.rawValue)" }
     let end = [
-      "keepAwake", "appShortcuts", "transcribe", "island", "presentation", "appUninstaller", "home",
+      "keepAwake", "appShortcuts", "transcribe", "menuBarTidy", "menuBarTidyAll",
+      "menuBarTidyPanel", "menuBarTidyProfile", "menuBarTidyPresent", "island", "presentation", "appUninstaller", "home",
       "settings", "shortcuts", "about", "quit",
     ]
     #expect(plain.map(\.target) == base + screenshots + plugins + end)

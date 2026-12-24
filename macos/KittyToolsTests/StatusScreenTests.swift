@@ -1242,9 +1242,9 @@ struct StatusScreenTests {
     let sections = HotKeyAction.visibleSections(enabled: Set(Feature.allCases))
     // 2026-11-17 保持唤醒后面加了「App 快捷键」一节，2026-12-09 转文字后面加了「菜单栏收纳」
     #expect(
-      sections.suffix(12).map(\.title) == [
+      sections.suffix(13).map(\.title) == [
         "提醒", "状态屏", "启动台", "窗口切换", "窗口管理", "保持唤醒", "App 快捷键",
-        "转文字", "菜单栏收纳", "刘海岛", "演示画布", "主界面",
+        "转文字", "菜单栏收纳", "刘海岛", "演示画布", "应用卸载", "主界面",
       ])
     #expect(sections.first(where: { $0.title == "状态屏" })?.actions == [.statusScreen])
     #expect(LauncherItem.actions().allSatisfy { !$0.isStatusPreset })

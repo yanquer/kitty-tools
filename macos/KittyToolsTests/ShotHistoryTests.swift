@@ -629,6 +629,20 @@ struct ShotHistoryTests {
     #expect(columns.contains("ocr_text"))
   }
 
+  @Test func imageTextCombinesWithTagAndDate() {
+    let now = Date.now
+    var current = item(.shot, 0, source: "Safari", now: now)
+    current.text = "Invoice 123"
+    current.tags = ["工作"]
+    var older = item(.shot, 3, source: "Safari", now: now)
+    older.text = current.text
+    older.tags = current.tags
+    let found = ShotHistoryModel.filtered(
+      [older, current], search: "Safari 123 工作", filter: .shot, tag: "工作",
+      dateFilter: .today, now: now)
+    #expect(found.map(\.id) == [current.id])
+  }
+
   /// 搜图里的字（N2）：不分大小写、全半角；只命中来源的不露摘录，命中字的露从命中处前面几个字起的一段
   @Test func searchesTextInImages() {
     var invoice = item(.shot, 0, source: "Safari")

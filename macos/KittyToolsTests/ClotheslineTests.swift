@@ -345,6 +345,31 @@ struct ClotheslineTests {
   /// 右键菜单（拍板 C3 D2）：截图是常驻缩略图那一整套 + 改标注，末尾「取下」「从历史里删掉」各一节；
   /// 存过的才有「在访达中显示」；录制的那几条没有图，只有拷贝 / 共享… / 打开 / 在访达中显示，录屏另有转成 GIF / 压缩
   /// （第四轮体检 U1，同视频卡；压缩出来的那段没有「压缩」，录音没有这两样）和修剪…（第七轮体检 N5，原来是用 QuickTime Player 修剪）
+  /// 双击编辑时第一下不应改写剪贴板，单击仍只复制一次。
+  @MainActor @Test func doubleClickEditsWithoutCopying() async throws {
+    let view = CardMouse.MouseView(frame: CGRect(x: 0, y: 0, width: 180, height: 120))
+    var copies = 0
+    var edits = 0
+    view.onClick = { copies += 1 }
+    view.onDoubleClick = { edits += 1 }
+    func click(_ count: Int) throws {
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        let event = try #require(NSEvent.mouseEvent(
+          with: type, location: CGPoint(x: 60, y: 60), modifierFlags: [], timestamp: 0,
+          windowNumber: 0, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+        if type == .leftMouseDown { view.mouseDown(with: event) }
+        else { view.mouseUp(with: event) }
+      }
+    }
+    try click(1)
+    try click(2)
+    try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+    #expect(edits == 1 && copies == 0)
+    try click(1)
+    try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+    #expect(edits == 1 && copies == 1)
+  }
+
   @Test func cardMenu() {
     let shot = ShotHistory.Item(
       id: UUID(), kind: .shot, createdAt: .now, pixelSize: CGSize(width: 800, height: 600),
@@ -367,14 +392,14 @@ struct ClotheslineTests {
     video.filePath = "/tmp/录屏.mp4"
     #expect(
       ClotheslineModel.menu(for: video, screenshotOn: true, transcribeOn: false) == [
-        [.copy, .share, .gif, .compress, .open, .trim, .reveal, .history], [.keep, .unpeg],
+        [.copy, .share, .gif, .compress, .open, .trim, .quickTimeTrim, .reveal, .history], [.keep, .unpeg],
         [.forget],
       ])
     var compressed = video
     compressed.filePath = "/tmp/录屏 压缩版 2.mp4"
     #expect(
       ClotheslineModel.menu(for: compressed, screenshotOn: true, transcribeOn: false) == [
-        [.copy, .share, .gif, .open, .trim, .reveal, .history], [.keep, .unpeg], [.forget],
+        [.copy, .share, .gif, .open, .trim, .quickTimeTrim, .reveal, .history], [.keep, .unpeg], [.forget],
       ])
     var audio = video
     audio.kind = .audio
@@ -386,7 +411,7 @@ struct ClotheslineTests {
     // 添加了转文字插件：录屏、录音多「转文字」，排在转成 GIF / 压缩后面（2026-12-03）
     #expect(
       ClotheslineModel.menu(for: video, screenshotOn: true, transcribeOn: true) == [
-        [.copy, .share, .gif, .compress, .transcribe, .open, .trim, .reveal, .history],
+        [.copy, .share, .gif, .compress, .transcribe, .open, .trim, .quickTimeTrim, .reveal, .history],
         [.keep, .unpeg],
         [.forget],
       ])

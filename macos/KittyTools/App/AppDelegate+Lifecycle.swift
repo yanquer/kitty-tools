@@ -150,11 +150,17 @@ extension AppDelegate {
     shelf.copy = { [unowned self] png, prepared in
       await copyPNG(png, offer: prepared?.offer, ticket: prepared?.ticket)
     }
+    shelf.canStartEditing = { [unowned self] in !keepsChangedAnnotate() }
     shelf.annotateFromHistory = { [unowned self] id in
       await openHistoryAnnotation(id, reportsMissing: false)
     }
     shelf.annotate = { [unowned self] image, scale, annotations in
-      openAnnotate(image, scale: scale, annotations: annotations)
+      if !openAnnotate(image, scale: scale, annotations: annotations) {
+        Task {
+          guard let rendered = ShotHistory.composeStrictly(image, annotations: annotations, scale: scale) else { return }
+          await keepRefusedAnnotate(rendered, scale: scale, inHistory: false)
+        }
+      }
     }
     shelf.island = island
     shelf.saveFallbackTicket = { [unowned self] in shotClipboardSnapshot() }

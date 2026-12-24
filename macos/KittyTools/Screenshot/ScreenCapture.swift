@@ -91,7 +91,6 @@ enum ScreenCapture {
       false, onScreenWindowsOnly: true)
     let own = ownWindows()
     let kept = keptOwnWindows(own, menus: menus)
-    let known = Set(own.map(\.id))
     let listed = windowFrames(
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? [],

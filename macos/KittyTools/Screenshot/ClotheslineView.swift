@@ -456,7 +456,7 @@ private enum PegArt {
 
 /// 一张卡片上的鼠标（第 2 批，拍板 C3）：本 App 从不激活、面板平时不当 key（HoverKeyPanel 只在停着时临时接键盘），SwiftUI 的 onHover 和点击手势在这种窗口里
 /// 都不稳（常驻缩略图同样自建追踪区，mac-overlay-panel §8），所以悬停、单击 / 双击、点图钉 / ✕、拖出去都在这里收。
-/// 单击当场拷贝、不等双击间隔（2026-12-11：等的话岛上的提示晚半秒）；双击的第一下也拷了，第二下再改标注 / 打开。
+/// 单击等待双击间隔，双击只编辑或打开，保留用户当前的剪贴板。
 /// 拖出去用 AppKit 的拖拽会话，**拖到废纸篓（operation 是 .delete）、拖进文件夹（.move）就取下**——SwiftUI 的 onDrag
 /// 没有结束回调，收不到这件事。拖出目录里那份才许 .move（ClotheslineLayout.dragOperations，第 3 批）：访达在同一块盘上
 /// 放下来报移动；拖进别的 App 报拷贝，卡片留着。ponytail: 拖到另一块盘上访达也报拷贝，和拖进别的 App 分不出来，卡片留着；
@@ -465,7 +465,7 @@ private enum PegArt {
 /// 一拖就真扔了。现在拖的是现合成的那份 / 拖的那一下才做的克隆（ShotHistory.dragFileNow）；克隆不了只能拖原文件
 /// 时不给 .delete，废纸篓不接，那张卡就点 ✕ 取下。
 /// 右键不接：落到宿主上弹 SwiftUI 的 contextMenu（危险项的红字交给系统画）
-private struct CardMouse: NSViewRepresentable {
+struct CardMouse: NSViewRepresentable {
   let image: NSImage?
   /// 拖的那一下才问（录制的那时才克隆，截图给已经做好的那份）
   let file: () -> URL?
@@ -538,10 +538,12 @@ private struct CardMouse: NSViewRepresentable {
     override func viewDidMoveToWindow() {
       super.viewDidMoveToWindow()
       guard window == nil else { return }
+      cancelClick()
       onHover(false)
     }
 
     override func mouseDown(with event: NSEvent) {
+      if event.clickCount >= 2 { cancelClick() }
       onHover(true)
       pressedAt = convert(event.locationInWindow, from: nil)
     }
@@ -552,6 +554,7 @@ private struct CardMouse: NSViewRepresentable {
       guard abs(point.x - pressedAt.x) > 4 || abs(point.y - pressedAt.y) > 4, let file = file()
       else { return }
       self.pressedAt = nil
+      cancelClick()
       dragging = file
       let item = NSDraggingItem(pasteboardWriter: file as NSURL)
       item.setDraggingFrame(bounds, contents: image)
@@ -561,13 +564,19 @@ private struct CardMouse: NSViewRepresentable {
     override func mouseUp(with event: NSEvent) {
       guard let pressedAt, bounds.contains(pressedAt) else { return }
       self.pressedAt = nil
+      cancelClick()
       if buttonRect(0).contains(pressedAt) { return onClose() }
       if buttonRect(1).contains(pressedAt) { return onKeep() }
       guard event.clickCount < 2 else { return onDoubleClick() }
-      // 单击当场拷贝（2026-12-11 用户：原来先等一个双击间隔、第二下没来才拷，岛上的「已复制」晚约半秒）。
-      // 双击照旧改标注 / 打开，它的第一下已经拷过了——剪贴板里多了这张图，不碍事
-      onClick()
+      perform(#selector(fireClick), with: nil, afterDelay: NSEvent.doubleClickInterval)
     }
+
+    private func cancelClick() {
+      NSObject.cancelPreviousPerformRequests(
+        withTarget: self, selector: #selector(fireClick), object: nil)
+    }
+
+    @objc private func fireClick() { onClick() }
 
     func draggingSession(
       _ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext

@@ -248,7 +248,7 @@ import Observation
       defer { if downloads[media]?.id == id { downloads[media] = nil } }
       do {
         try await install(locale) { [weak self] fraction in
-          guard self?.downloads[media]?.id == id, self?.downloads[media]?.task.isCancelled == false else { return }
+          guard let self, downloads[media]?.id == id, downloads[media]?.task.isCancelled == false else { return }
           document.state = .downloading(fraction)
           self.island?.progress(
             title, detail: "\(name) · \(Int(fraction * 100))%", fraction: fraction)

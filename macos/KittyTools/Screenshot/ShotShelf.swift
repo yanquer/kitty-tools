@@ -43,6 +43,7 @@ final class ShotShelf {
   /// 录屏、录音卡上的「转文字」（AppDelegate 给：交给 TranscribeCenter）
   var transcribe: (URL) -> Void = { _ in }
   /// 「改标注」（X7，AppDelegate 给）：这张图、像素 / 点、记历史的那个任务（等它给出编号就接着改历史里那一条；没记成是 nil）
+  var canStartEditing: () -> Bool = { true }
   var annotateFromHistory: (UUID) async -> Bool = { _ in false }
   var annotate: (CGImage, CGFloat, [Annotation]) -> Void = { _, _, _ in }
   /// 优先回到可读的历史原图，否则使用卡片自己的底图和标注。
@@ -274,7 +275,7 @@ final class ShotShelf {
   /// 右键菜单和 VoiceOver 自定义动作（同一份 menu）。
   /// edit / unpeg / forget 是晾衣绳（第十族，2026-10-26）用的：同一个动作全 App 一个名字，不各写一份
   enum Command {
-    case copy, gif, compress, save, share, pin, open, trim, reveal, history, trash, close
+    case copy, gif, compress, save, share, pin, open, trim, quickTimeTrim, reveal, history, trash, close
     case edit, unpeg, forget
     /// 晾衣绳上固定 / 取消固定（2026-12-09 重做第 3 批）：固定的排到最左、夹子换深灰，新截图挤不掉它
     case keep, unkeep
@@ -288,6 +289,7 @@ final class ShotShelf {
       case .share: String(localized: "共享…")
       // 开修剪窗口剪掉首尾（第七轮体检 N5，VideoTrimWindow；原来是交给 QuickTime Player，产品体检 N2）
       case .trim: String(localized: "修剪…")
+      case .quickTimeTrim: String(localized: "用 QuickTime Player 修剪")
       case .gif: String(localized: "转成 GIF")
       case .transcribe: String(localized: "转文字")
       case .compress: String(localized: "压缩")
@@ -477,7 +479,7 @@ final class ShotShelf {
       var trim: [Command] = []
       if case .video = kind {
         convert = canCompress ? [.gif, .compress] : [.gif]
-        trim = [.trim]
+        trim = [.trim, .quickTimeTrim]
       }
       let transcribe: [Command] = canTranscribe ? [.transcribe] : []
       return [
@@ -501,6 +503,9 @@ final class ShotShelf {
     case .pin: pin()
     case .open: open()
     case .trim: trim()
+    case .quickTimeTrim:
+      guard case .video(let url, _) = kind, exists(url) else { return }
+      VideoExport.trimInQuickTime(url)
     case .reveal: revealInFinder()
     case .history: shelf?.openHistory()
     case .trash: moveToTrash()
@@ -702,7 +707,7 @@ final class ShotShelf {
   /// 卡片收起：改完出的是新的图
   @discardableResult
   func edit() -> Task<Void, Never>? {
-    guard kind == .image, let full = fullImage, let shelf else { return nil }
+    guard kind == .image, let full = fullImage, let shelf, shelf.canStartEditing() else { return nil }
     let follow = Task { [scale, history, editable] in
       await shelf.edit(full, scale: scale, history: history, editable: editable)
     }

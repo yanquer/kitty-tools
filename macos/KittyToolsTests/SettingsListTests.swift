@@ -46,7 +46,7 @@ struct SettingsListTests {
         .finderMenu, .keepAwake,
         .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures,
         .transcribe, .menuBarTidy,
-        .island, .presentation, .hotkeys, .about,
+        .island, .presentation, .appUninstaller, .hotkeys, .about,
       ])
     // 分组盖住侧栏里的每一页（插件的页算「插件」那一行）、和 allCases 同序
     #expect(SettingsPage.groups.flatMap { $0 } == pages.filter { $0.sidebarPage == $0 })

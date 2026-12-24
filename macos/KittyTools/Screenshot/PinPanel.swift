@@ -780,7 +780,7 @@ private final class PinView: NSView {
   /// 缩小、放大两颗（2026-12-11 用户要的）：钉图窄到放不下四颗时藏起来，只留透明度、关闭（placeControls）
   private var zoomButtons: [NSView] = []
   /// 四颗圆钮放得下的最窄宽度：4 × 22 + 3 × 6 的按钮栏，两边各让 6
-  private static let zoomButtonsWidth: CGFloat = 4 * 22 + 3 * 6 + 12
+  private static let zoomButtonsWidth: CGFloat = 5 * 22 + 4 * 6 + 12
   private var lockButton: NSButton?
   /// 中央百分比供缩放和透明度共用。
   private let percentageHUD = HUDBar(radius: Style.Radius.control, height: 26)
@@ -1176,8 +1176,23 @@ private final class PinView: NSView {
     zoom(by: factor)
   }
 
+  /// 换钉图的大小：animated 走 settle，否则一下子到。都走 animator——直接 setFrame 盖不掉还在走的弹簧（按 ⌘+ 后马上滚轮）
+  private func resize(_ window: NSWindow, to frame: CGRect, animated: Bool) {
+    window.animateFrame(
+      frame, with: animated && !Style.reduceMotion ? Style.Motion.settle.curve : nil
+    ) { [weak window] in window?.invalidateShadow() }
+    window.invalidateShadow()
+  }
+
+  private var zoomFrame: (exact: CGRect, landed: CGRect)?
+
+  private func exactFrame(of window: NSWindow) -> CGRect {
+    guard let zoomFrame, zoomFrame.landed == window.frame else { return window.frame }
+    return zoomFrame.exact
+  }
+
   /// 普通缩放跟随指针，整窗滚动可固定到这段滚动开始时的最近边。
-  private func zoom(by factor: CGFloat, aroundCenter: Bool = false, scrollEvent: NSEvent? = nil) {
+  private func zoom(by factor: CGFloat, aroundCenter: Bool = false, aroundCorner: Bool = false, scrollEvent: NSEvent? = nil) {
     guard panel?.isTransforming != true, panel?.isLocked != true, panel?.isMiniature != true,
       panel?.isSuspended != true, panel?.isEditing != true,
       let window, factor.isFinite,
@@ -1187,8 +1202,8 @@ private final class PinView: NSView {
       return
     }
     panel?.finishPopIn()
-    let frame = window.frame
-    let pointer = aroundCenter ? CGPoint(x: frame.midX, y: frame.midY) : NSEvent.mouseLocation
+    let frame = exactFrame(of: window)
+    let pointer = aroundCorner ? CGPoint(x: frame.maxX, y: frame.maxY) : aroundCenter ? CGPoint(x: frame.midX, y: frame.midY) : NSEvent.mouseLocation
     if localZoom.isEnabled {
       resetScrollAnchor()
       let point = convert(window.convertPoint(fromScreen: pointer), from: nil)
@@ -1215,14 +1230,22 @@ private final class PinView: NSView {
         x: pointer.x - (pointer.x - frame.minX) * ratio,
         y: pointer.y - (pointer.y - frame.minY) * ratio)
     }
-    window.setFrame(CGRect(origin: origin, size: size), display: true)
-    window.invalidateShadow()
+    let target = CGRect(origin: origin, size: size)
+    let animated = aroundCenter && keyAnimates
+    resize(window, to: target, animated: animated)
+    zoomFrame = animated ? nil : (target, window.frame)
+    needsDisplay = true
     showZoom(scale)
   }
 
   /// 中央 HUD 显示当前倍数，停手 0.7 s 后淡出
-  func placeControls() {
-    let zoom = originalSize.width > 0 ? bounds.width / originalSize.width : 1
+  func placeControls(zoom: CGFloat? = nil) {
+    let zoom = zoom ?? (originalSize.width > 0 ? bounds.width / originalSize.width : 1)
+    let roomy = originalSize.width * zoom >= Self.zoomButtonsWidth
+    if zoomButtons.contains(where: { $0.isHidden == roomy }) {
+      for button in zoomButtons { button.isHidden = !roomy }
+      controls.frame.size = buttonStack.fittingSize
+    }
     let inset = panel?.isMiniature != true && !localZoom.isEnabled
       ? windowMargins ?? NSEdgeInsets() : NSEdgeInsets()
     controls.frame.origin = CGPoint(
@@ -1231,7 +1254,7 @@ private final class PinView: NSView {
   }
 
   private func showZoom(_ scale: CGFloat) {
-    placeControls()
+    placeControls(zoom: localZoom.isEnabled ? nil : scale)
     showPercentage("\(Int((scale * 100).rounded()))%")
   }
 
@@ -1685,6 +1708,14 @@ private final class PinView: NSView {
       positioning: nil, at: CGPoint(x: anchor.minX, y: anchor.minY - 4), in: self)
   }
 
+  private var keyAnimates: Bool {
+    guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
+    return !event.isARepeat
+  }
+
+  @objc private func zoomInFromButton() { zoom(by: AnnotateOverlay.zoomStep, aroundCorner: true) }
+  @objc private func zoomOutFromButton() { zoom(by: 1 / AnnotateOverlay.zoomStep, aroundCorner: true) }
+
   @objc private func zoomIn() { zoom(by: AnnotateOverlay.zoomStep, aroundCenter: true) }
   @objc private func zoomOut() { zoom(by: 1 / AnnotateOverlay.zoomStep, aroundCenter: true) }
 
@@ -1702,8 +1733,8 @@ private final class PinView: NSView {
       window,
       to: CGRect(
         x: frame.minX, y: frame.maxY - originalSize.height, width: originalSize.width,
-        height: originalSize.height), display: true)
-    window.invalidateShadow()
+        height: originalSize.height), animated: keyAnimates)
+    zoomFrame = nil
     showZoom(1)
   }
 
@@ -1711,98 +1742,6 @@ private final class PinView: NSView {
     board.pinch.leave(self)
     if let panel { board.close(panel) }
   }
-}
-
-// MARK: 选字（2026-11-17 拍板 C1–C5）
-
-extension PinView: ImageAnalysisOverlayViewDelegate {
-  /// 设置 › 截图「钉图上的字可以直接选」开着、这台 Mac 支持实况文本
-  private static var selectsText: Bool {
-    UserDefaults.standard.bool(forKey: Prefs.pinSelectsText) && LiveText.isSupported
-  }
-
-  /// 选中的字（没选中是 nil）
-  var selectedText: String? {
-    guard let textLayer, textLayer.hasActiveTextSelection else { return nil }
-    return textLayer.selectedText
-  }
-
-  /// 鼠标停上来 0.3 秒后认字，认出字才挂选字层。成功后即使没字也不再认；出错则下次重试。
-  /// 设置关掉后再停上来：摘掉选字层，下次打开再认。
-  @discardableResult func startText() -> Task<Void, Never>? {
-    guard Self.selectsText else {
-      stopText()
-      if let textLayer, let responder = window?.firstResponder as? NSView,
-        responder.isDescendant(of: textLayer)
-      {
-        window?.makeFirstResponder(self)  // 选过字时按键归选字层里的视图：摘掉之前还给钉图（Esc、O）
-      }
-      textLayer?.removeFromSuperview()
-      textLayer = nil
-      return nil
-    }
-    // 正在关（悬停那 0.3 s 里双击 / Esc 关掉的）：不再认
-    guard let panel, board.panels.contains(where: { $0 === panel }) else { return nil }
-    if let analyzing { return analyzing }
-    let image = image
-    let task = Task { [weak self] in
-      do {
-        guard let analysis = try await LiveText.analysis(of: image),
-          !Task.isCancelled, analysis.hasResults(for: .text)
-        else { return }
-        self?.attach(analysis)
-      } catch {
-        // 出错（系统服务刚起来、偶尔不答）：下次停上来再认；认出来没字的不再认
-        if !Task.isCancelled { self?.analyzing = nil }
-      }
-    }
-    analyzing = task
-    return task
-  }
-
-  /// 关钉图、关掉设置时：没认完的不认了
-  func stopText() {
-    analyzing?.cancel()
-    analyzing = nil
-  }
-
-  private func attach(_ analysis: ImageAnalysis) {
-    let layer = ImageAnalysisOverlayView()
-    layer.frame = bounds
-    layer.autoresizingMask = [.width, .height]
-    layer.delegate = self
-    layer.preferredInteractionTypes = .textSelection
-    layer.isSupplementaryInterfaceHidden = true  // 系统角上那颗「实况文本」钮不要
-    layer.analysis = analysis
-    addSubview(layer, positioned: .below, relativeTo: controls)
-    textLayer = layer
-  }
-
-  /// 按在字上才归选字层；按住 ⌥ 是挪钉图。空白处的拖动、双击、滚轮选字层本来就不接（实测），照旧落到 mouseDown 这些里
-  func overlayView(
-    _ overlayView: ImageAnalysisOverlayView, shouldBeginAt point: CGPoint,
-    forAnalysisType analysisType: ImageAnalysisOverlayView.InteractionTypes
-  ) -> Bool {
-    let modifiers = NSApp.currentEvent?.modifierFlags ?? []
-    // 设置刚关掉、还没停上来摘掉选字层的这一会儿也不选
-    guard Self.selectsText, overlayView.hasText(at: point), !modifiers.contains(.option) else {
-      return false
-    }
-    panel?.finishPopIn()
-    window?.makeKey()  // 选完 ⌘C、Esc 才归它
-    return true
-  }
-
-  /// 按键一律归钉图（⌘C、⌘A、Esc 看有没有选中的字，见 keyDown / perform）
-  func overlayView(
-    _ overlayView: ImageAnalysisOverlayView, shouldHandleKeyDownEvent event: NSEvent
-  ) -> Bool { false }
-
-  /// 右键换成钉图自己的菜单
-  func overlayView(
-    _ overlayView: ImageAnalysisOverlayView, updatedMenuFor menu: NSMenu, for event: NSEvent,
-    at point: CGPoint
-  ) -> NSMenu { self.menu(for: event) ?? menu }
 }
 
 /// 菜单里的透明度一行：滑块 + 右边的百分比，拖动时钉图跟着变。最低 10%：到 0 钉图就看不见了，

@@ -1454,6 +1454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             leading: small.map { Island.thumbnail(of: $0) } ?? .tone)
           return
         }
+        guard let image = await shotHistory.composed(item) else { return missingShot() }
         guard let copied = await copyImage(image, scale: item.scale, name: name, ticket: ticket) else { return }
         island.show(
           "已复制截图", detail: copied.detail.map { "\($0)" as LocalizedStringResource },

@@ -195,6 +195,8 @@ nonisolated extension TranscriptFiles {
     var identity: RecordingFileIdentity?
     var digest: String?
     var destinationVolume: [String: String]?
+    /// 异常结束的不可播放分段只保全文件，不登记成可播放媒体。
+    var unplayable: Bool?
   }
 
   /// 同卷改名保留 inode。重新挂载后优先用卷 UUID，避免把同名文件当成成品。
@@ -545,6 +547,11 @@ nonisolated extension TranscriptFiles {
           await RecordingFileIdentity.read(target.url) == identity
         else {
           Log.record.notice("录制恢复目标身份未确认，保留交接 id=\(path.lastPathComponent, privacy: .public)")
+          continue
+        }
+        if delivery.unplayable == true {
+          try FileManager.default.removeItem(at: path)
+          await discardRecoveryDrafts([delivery.source], in: directory)
           continue
         }
         let key = identity.associationKey

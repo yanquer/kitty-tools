@@ -80,7 +80,7 @@ struct TranslateServiceDetail: View {
         options(service)
         if current.kind == .ai { modelRow(service) }
         // 系统翻译只用已经下载的语言（2026-12-13）：系统设置里「翻译语言」没有直达的锚点，打开「语言与地区」，按钮在页底
-        if current.kind == .apple {
+        if current.kind == .apple, appleMode != AppleTranslation.Mode.online.rawValue {
           SettingRow(title: "翻译语言", subtitle: "在 系统设置 › 通用 › 语言与地区 › 翻译语言 里下载") {
             Button("打开系统设置") {
               NSWorkspace.shared.open(
@@ -89,7 +89,7 @@ struct TranslateServiceDetail: View {
           }
         }
       } footer: {
-        if current.kind == .apple {
+        if current.kind == .apple, appleMode == AppleTranslation.Mode.offline.rawValue {
           SectionFootnote("在这台 Mac 上翻译，文字不出这台电脑，没网也能用。只用已经下载的语言。")
         }
         // 哔哩哔哩 Index 的隐私说明（2026-11-27 用户要的）：从「+」加的时候也会推进这一页

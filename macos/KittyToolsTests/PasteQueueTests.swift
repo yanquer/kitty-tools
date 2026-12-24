@@ -154,7 +154,7 @@ struct PasteQueueTests {
     #expect(list.contains(.action(.snippets)))
     #expect(
       !list.contains {
-        if case .submenu(let title, _, _) = $0 { title == "剪贴板与启动器" } else { false }
+        if case .submenu(let title, _, _, _) = $0 { title == "剪贴板与启动器" } else { false }
       })
   }
 

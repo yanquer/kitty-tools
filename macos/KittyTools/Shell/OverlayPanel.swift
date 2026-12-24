@@ -1153,6 +1153,9 @@ final class PanelStandIn: NSPanel {
 private final class PanelHost<Content: View>: NSHostingView<PanelRoot<Content>> {
   var firstMouse = false
 
+  // Swift 6.3.3 的 EarlyPerfInliner 在 Release 下处理泛型宿主的合成析构时会崩溃。
+  nonisolated deinit {}
+
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
     firstMouse || super.acceptsFirstMouse(for: event)
   }

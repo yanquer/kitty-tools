@@ -842,6 +842,7 @@ struct ShortcutsSheet: View {
           Entry(String(localized: "右键"), text: "小箭头的菜单：收起、全部显示、设置"),
           Entry("←→", "↑↓", text: "面板里：挪选中；↩ 或空格打开它真的菜单"),
           Entry(text: "面板里：按图标右上角的字母直达；右键一个是它的右键菜单"),
+        ]),
       Group(
         title: "窗口切换", symbol: "rectangle.on.rectangle", color: Style.Family.dockPreview,
         globals: [
@@ -883,6 +884,10 @@ struct ShortcutsSheet: View {
           Entry(text: "工具栏白板按钮切换背景，选择操作窗口会收起白板"),
           Entry(text: "关闭按钮或再次执行演示画布：结束演示并清除本次标注"),
         ]),
+      Group(
+        title: "应用卸载", symbol: SettingsPage.appUninstaller.symbol, color: Style.Family.finderMenu,
+        globals: [.appUninstaller],
+        entries: [Entry(text: "搜索已安装的 App，逐项预览并选择要清理的文件")]),
       // 主界面（2026-10-29，Shell/HomePanel.swift 的 Home.key / Home.command）：不属于哪个功能，一直列
       Group(
         title: "主界面", symbol: HotKeyAction.home.symbol, color: Style.Family.general,

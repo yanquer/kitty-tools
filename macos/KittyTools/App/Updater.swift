@@ -821,7 +821,7 @@ import Synchronization
     earlyAccess: Bool = false,
     fetch: @escaping @MainActor (URL) async throws -> (data: Data, status: Int) = Updater.fetch
   ) async throws -> Release? {
-    let asking = earlyAccess ? Task { @MainActor in await beta(fetch: fetch) } : nil
+    let asking = earlyAccess ? Task { @MainActor in await Self.beta(fetch: fetch) } : nil
     var stable = await firstManifest(fetch: fetch)
     let beta = await asking?.value
     if stable == nil {

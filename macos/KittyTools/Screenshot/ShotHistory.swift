@@ -348,6 +348,7 @@ import UniformTypeIdentifiers
     edits[id] = edit
     if hasMosaic, !replacesOriginal {
       previous.annotations = annotations
+      previous.text = nil
       do {
         try persistEdit(previous)
         publishEdit(previous, saved: false)
@@ -418,12 +419,14 @@ import UniformTypeIdentifiers
           }
         }
         item.annotations = baked?.annotations ?? annotations
+        if png != nil { item.text = nil }
         let originalURL = url(for: id)
         let originalBytes = (try? originalURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize
         item.bytes = (png?.count ?? originalBytes ?? 0) + small.count
         try installEdit(
           item, token: edit, in: staging, replacesImage: png != nil, keepStaging: &keepStaging)
         publishEdit(item)
+        if png != nil { forgetText(id) }
         onThumbnailChanged(id)
         return true
       } catch {
@@ -613,10 +616,10 @@ import UniformTypeIdentifiers
     try db.execute(
       """
       UPDATE shots SET pixel_width = ?, pixel_height = ?, frame = ?, window = ?, window_pose = ?,
-        annotations = ?, bytes = ? WHERE id = ?
+        annotations = ?, bytes = ?, ocr_text = ? WHERE id = ?
       """,
       [Int(item.pixelSize.width), Int(item.pixelSize.height), item.frame.map(NSStringFromRect),
-        item.isWindow ? 1 : nil, pose, Self.encode(item.annotations), item.bytes, item.id.uuidString])
+        item.isWindow ? 1 : nil, pose, Self.encode(item.annotations), item.bytes, item.text, item.id.uuidString])
   }
 
   private func publishEdit(_ item: Item, saved: Bool = true) {
@@ -1077,9 +1080,24 @@ import UniformTypeIdentifiers
     guard let path = item.filePath, fileExists(item) else {
       return actions.notice(String(localized: "文件已经不在了"), true)
     }
-    VideoTrimWindow.show(
-      URL(filePath: path), notice: { actions.notice($0, true) },
-      trimmed: { actions.convert(item, .trim($0)) })
+    let file = URL(filePath: path)
+    guard let revision = TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey else {
+      return actions.notice(String(localized: "文件已经不在了"), true)
+    }
+    VideoTrimWindow.show(file, notice: { actions.notice($0, true) }) { range in
+      guard TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey == revision else {
+        return actions.notice(String(localized: "文件已经不在了"), true)
+      }
+      actions.convert(item, .trim(range))
+    }
+  }
+
+  /// 「用 QuickTime Player 修剪」（产品体检 N2；历史窗口、晾衣绳共用）：只有录屏有这一项（canTrim）
+  static func quickTimeTrim(_ item: Item, notice: (String, Bool) -> Void) {
+    guard let path = item.filePath, fileExists(item) else {
+      return notice(String(localized: "文件已经不在了"), true)
+    }
+    VideoExport.trimInQuickTime(URL(filePath: path))
   }
 
   static func canTrim(_ item: Item) -> Bool { item.kind == .video && item.filePath != nil }
@@ -1109,7 +1127,10 @@ import UniformTypeIdentifiers
 
   /// 下一条该识的（新的在前：刚截的先能搜）
   private var nextUnread: Item? {
-    items.first { Self.readsText($0.kind) && $0.text == nil && !textFailed.contains($0.id) }
+    items.first {
+      Self.readsText($0.kind) && $0.text == nil && !textFailed.contains($0.id)
+        && !$0.annotations.contains(where: { $0.tool == .mosaic })
+    }
   }
 
   /// 识下一条还没识的，一次只识一条（旧的几百条也不一口气识完：AppDelegate 每闲下来一次才叫一次，见 shotTextReader）；
@@ -1347,8 +1368,8 @@ import UniformTypeIdentifiers
         annotations: row.text(9).flatMap(Self.decode) ?? [],
         pinnedAt: row.double(10).map(Date.init(timeIntervalSinceReferenceDate:)),
         frame: row.text(12).map(NSRectFromString), bytes: Int(row.int(11) ?? 0),
-        isWindow: row.int(13) == 1, windowPose: row.text(14).flatMap(Self.readWindowPose),
-        text: row.text(18), tags: Self.readTags(row.text(15), id: id))
+        isWindow: row.int(13) == 1, text: row.text(18),
+        windowPose: row.text(14).flatMap(Self.readWindowPose), tags: Self.readTags(row.text(15), id: id))
     }.compactMap { $0 }
   }
 

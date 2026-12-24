@@ -504,6 +504,9 @@ struct ShotHistoryView: View {
         }
         if ShotHistory.canTrim(item) {
           row(ShelfCard.Command.trim.title, ShelfCard.trimSymbol) { model.trim(item) }
+          row(ShelfCard.Command.quickTimeTrim.title, "play.rectangle") {
+            ShotHistory.quickTimeTrim(item, notice: model.actions.notice)
+          }
         }
       }
       row(String(localized: "在访达中显示"), "folder", key: "⇧⌘R") { model.reveal(item) }
@@ -570,6 +573,9 @@ struct ShotHistoryView: View {
         }
         if ShotHistory.canTrim(item) {
           Button(ShelfCard.Command.trim.title) { model.trim(item) }
+          Button(ShelfCard.Command.quickTimeTrim.title) {
+            ShotHistory.quickTimeTrim(item, notice: model.actions.notice)
+          }
         }
       }
       Button("编辑标签…") { editTags([item]) }

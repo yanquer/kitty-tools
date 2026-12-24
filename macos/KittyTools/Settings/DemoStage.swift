@@ -31,6 +31,9 @@ import SwiftUI
   @ObservationIgnored private var leaving: Task<Void, Never>?
   @ObservationIgnored private var tokens = 0
 
+  // 避开 Swift 6.3.3 优化泛型类合成析构时的 EarlyPerfInliner 崩溃。
+  nonisolated deinit {}
+
   func enter(_ scene: Scene) {
     leaving?.cancel()
     if hovered != scene { hovered = scene }

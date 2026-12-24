@@ -543,7 +543,7 @@ final class ScreenRecorder: NSObject {
   private(set) var drawingCanvas: RecordingCanvas?
   private var toolsBar: RecordingToolsBar?
   private var drawingEscapeAttempted = false
-  private var drawingEscapes = false
+  private var drawingEscapes: Int?
   private var stopItem: NSStatusItem?
   private var timer: Timer?
   /// 本 App 的菜单开着时每 0.1 s 比一次例外（watchMenus）
@@ -1299,9 +1299,9 @@ final class ScreenRecorder: NSObject {
   private func hideChrome() {
     onHalted()
     island?.endActivity(Self.islandActivity)
-    if drawingEscapeAttempted { hotKeys?.unregisterEscape() }
+    if drawingEscapeAttempted { hotKeys?.unregisterEscape(drawingEscapes) }
     drawingEscapeAttempted = false
-    drawingEscapes = false
+    drawingEscapes = nil
     toolsBar?.close()
     toolsBar = nil
     drawingCanvas?.close()
@@ -1372,26 +1372,26 @@ final class ScreenRecorder: NSObject {
 
   /// 绘图或参数气泡打开期间复用临时 Esc；注册失败提示使用工具箱里的返回操作入口。
   private func drawingToolsChanged(_ state: RecordingTools) {
-    toolsBar?.update(state, escapes: drawingEscapes)
+    toolsBar?.update(state, escapes: drawingEscapes != nil)
     let needsEscape = state.isDrawing || toolsBar?.hasOptions == true
     if needsEscape, !drawingEscapeAttempted {
       drawingEscapeAttempted = true
       drawingEscapes =
-        hotKeys?.registerEscape { [weak self] in
+        hotKeys?.registerEscape(forwardingToPanels: false) { [weak self] in
           self?.toolsBar?.dismissOptions()
           self?.applyDrawingTool(.mode(.pointer))
-        } ?? false
-      if !drawingEscapes {
+        }
+      if drawingEscapes == nil {
         Log.record.error(
           "录屏画板 Esc 不可用 display=\(self.displayID) hotKeyCenter=\(self.hotKeys != nil)")
         island?.show("画板的 Esc 不可用", detail: "点工具箱左侧箭头返回操作窗口", tone: .warning)
       }
     } else if !needsEscape, drawingEscapeAttempted {
-      hotKeys?.unregisterEscape()
+      hotKeys?.unregisterEscape(drawingEscapes)
       drawingEscapeAttempted = false
-      drawingEscapes = false
+      drawingEscapes = nil
     }
-    toolsBar?.update(state, escapes: drawingEscapes)
+    toolsBar?.update(state, escapes: drawingEscapes != nil)
     placeToolsBar()
   }
 
@@ -2364,7 +2364,8 @@ final class ScreenRecorder: NSObject {
     if let path = defaults.string(forKey: medium.inProgressKey) {
       let gifs = medium == .screen ? Set(defaults.stringArray(forKey: pendingGIFKey) ?? []) : []
       let discarded = Set(defaults.stringArray(forKey: discardKey(medium)) ?? [])
-      let paths = (defaults.stringArray(forKey: medium.partsKey) ?? [path])
+      let parts = defaults.stringArray(forKey: medium.partsKey) ?? []
+      let paths = (parts.first == path ? parts : [path])
         .filter { !gifs.contains($0) && !discarded.contains($0) }
       if queue[path] == nil, !paths.isEmpty {
         queue[path] = paths
@@ -2623,7 +2624,17 @@ final class ScreenRecorder: NSObject {
       }
       switch playability {
       case .playable: playable.append(file)
-      case .damaged: broken.append(file)
+      case .damaged:
+        if paths.count > 1, isEmpty(file) {
+          await removeVerifiedWorkFiles([file], revisions: revisions)
+          if await recoveryAvailability(of: file, volume: volume) != .missing {
+            awaitingDelivery.append(file)
+          } else if let dataDirectory {
+            await TranscriptFiles.discardRecoveryDrafts([file], in: dataDirectory)
+          }
+        } else {
+          broken.append(file)
+        }
       case .retry: return saved
       }
     }
@@ -2667,7 +2678,7 @@ final class ScreenRecorder: NSObject {
     }
     var remaining = playable + broken
     storeRecordingRecovery(remaining + awaitingDelivery, id: id, defaults: defaults, medium: medium)
-    let expectedSeparate = playable.count > 1
+    let expectedSeparate = remaining.count > 1
     var warnings: [RecoveryNotice] = awaitingDelivery.isEmpty ? [] : [recoveryDestinationNotice]
     for part in remaining {
       let volume = recordingVolume(for: part, defaults: defaults, medium: medium)
@@ -2675,14 +2686,15 @@ final class ScreenRecorder: NSObject {
       let canPlay = !broken.contains(part)
       let notice = await recoverOne(
         part, playable: canPlay, into: directory, medium: medium,
-        volume: volume, dataDirectory: dataDirectory, expectedRevision: revisions[part])
+        volume: volume, dataDirectory: dataDirectory, expectedRevision: revisions[part],
+        preservesBrokenPart: paths.count > 1)
       let availability = await recoveryAvailability(of: part, volume: volume)
       if availability == .missing {
         saved.append(notice)
       } else {
         warnings.append(notice)
       }
-      if availability == .missing || (!canPlay && availability == .present) {
+      if availability == .missing || (!canPlay && paths.count == 1 && availability == .present) {
         remaining.removeAll { $0 == part }
         storeRecordingRecovery(
           remaining + awaitingDelivery, id: id, defaults: defaults, medium: medium)
@@ -2733,16 +2745,23 @@ final class ScreenRecorder: NSObject {
   /// （settle 改成存盘的名字）、打不开的不挪，都说路径和大小
   private static func recoverOne(
     _ found: URL, playable: Bool, into directory: URL, medium: Medium,
-    volume: [String: String]?, dataDirectory: URL?, expectedRevision: String? = nil
+    volume: [String: String]?, dataDirectory: URL?, expectedRevision: String? = nil,
+    preservesBrokenPart: Bool = false
   ) async -> (title: String, detail: String, tone: Island.Tone) {
     let manager = FileManager.default
     let file = found
-    if playable {
+    if playable || preservesBrokenPart {
       let target = savedURL(for: file, in: directory, medium: medium)
       let moved = await moveRecoveredFile(
         file, to: target, volume: volume, audio: medium == .audio, dataDirectory: dataDirectory,
-        expectedRevision: expectedRevision)
+        expectedRevision: expectedRevision, unplayable: !playable)
       if moved.completed {
+        if !playable {
+          let title = medium == .audio
+            ? String(localized: "上次录音没有正常结束，文件打不开")
+            : String(localized: "上次录屏没有正常结束，文件打不开")
+          return (title, String(localized: "\(target.lastPathComponent)（打不开）"), .warning)
+        }
         return recoveredRecordingNotice(target, medium: medium)
       }
     }
@@ -2779,13 +2798,13 @@ final class ScreenRecorder: NSObject {
   /// 先记录交付目标再移动。已移动的文件可单独重试字幕和历史登记。
   @concurrent nonisolated private static func moveRecoveredFile(
     _ source: URL, to target: URL, volume: [String: String]?, audio: Bool, dataDirectory: URL?,
-    expectedRevision: String?
+    expectedRevision: String?, unplayable: Bool = false
   ) async -> (completed: Bool, identity: TranscriptFiles.RecordingFileIdentity?) {
     guard await recoveryAvailability(of: source, volume: volume) == .present else {
       return (false, nil)
     }
     var delivery = TranscriptFiles.RecordingDelivery(
-      source: source, destination: target, volume: volume, audio: audio)
+      source: source, destination: target, volume: volume, audio: audio, unplayable: unplayable)
     let manager = FileManager.default
     let finishedIdentity: TranscriptFiles.RecordingFileIdentity?
     do {

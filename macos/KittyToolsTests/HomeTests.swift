@@ -133,8 +133,8 @@ struct HomeTests {
     var state = LauncherItem.ActionState()
     state.features = all
     let sections = Home.sections(state: state, keys: [:])
-    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 1, 3, 5, 5, 5, 2])
-    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<41))
+    #expect(Home.rows(sections).map(\.count) == [3, 4, 5, 3, 5, 1, 3, 5, 5, 5, 3])
+    #expect(Home.rows(sections).flatMap { $0 } == Array(0..<42))
     // 没传快捷键：每一行都不留快捷键那行小字（产品体检 V4）
     let rows: CGFloat = 11
     let titles: CGFloat = 6
