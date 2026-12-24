@@ -161,6 +161,86 @@
         }
       }
     },
+    "已选 %lld 组" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld groups selected"
+          }
+        }
+      }
+    },
+    "清理结果" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cleanup Results"
+          }
+        }
+      }
+    },
+    "清理所选 %lld 组残留？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clean up the selected groups (%lld)?"
+          }
+        }
+      }
+    },
+    "清理所选…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clean Up Selected…"
+          }
+        }
+      }
+    },
+    "清理…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clean Up…"
+          }
+        }
+      }
+    },
+    "清理「%@」的残留" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clean up leftovers for “%@”"
+          }
+        }
+      }
+    },
+    "清理「%@」的残留？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Clean up leftovers for “%@”?"
+          }
+        }
+      }
+    },
+    "将移动 %lld 项。仅查看的文件和后台组件会保留。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Items to move: %lld. View-only files and background components will be kept."
+          }
+        }
+      }
+    },
     "符号链接" : {
       "localizations" : {
         "en" : {
