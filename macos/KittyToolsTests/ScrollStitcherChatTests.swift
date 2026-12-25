@@ -265,6 +265,65 @@ struct ScrollStitcherChatTests {
     #expect(mismatched.isEmpty, "第一处不一致在第 \(mismatched.first ?? -1) 行，共 \(mismatched.count) 行")
   }
 
+  /// 会话正文按分数像素重绘，部分行保持清晰。固定标题和输入区各有一个变化的状态标记。
+  @Test func sessionRepaint() throws {
+    let width = 512
+    func render(_ offset: Int, mixed: Bool, changed: Bool = false, divisor: Int = 4) -> CGImage {
+      var bytes = [UInt8](repeating: 255, count: width * Self.height * 4)
+      func stroke(_ x: Int, _ row: Int) -> Int {
+        let line = row / 24
+        // 相同的代码每两行重复，左边的行号不同。
+        let pattern = row % 48
+        let value = (x * 31 + pattern * 71 + x * pattern * 7 + (x < 80 ? line * 59 : 0)) % 197
+        return row % 24 < 15 && x % 12 < 9 && value < 66 ? 44 + value : 245
+      }
+      for y in 0..<Self.height {
+        for x in 0..<width {
+          let row = y + offset
+          var v = 240
+          if (Self.title..<(Self.height - Self.input)).contains(y) {
+            v = stroke(x, row)
+            if mixed && row % 24 != 7 {
+              v = ((divisor - 1) * v + stroke(x, row + 1)) / divisor
+            }
+            if changed && (80..<94).contains(x) && row % 24 < 7 { v = 10 }
+          } else if mixed && (12..<20).contains(y % 360) && (25..<68).contains(x) {
+            v = 50
+          }
+          for c in 0..<3 { bytes[(y * width + x) * 4 + c] = UInt8(v) }
+        }
+      }
+      return Self.image(bytes, width: width)
+    }
+    var s = try #require(
+      ScrollStitcher(first: render(0, mixed: false), scrollbarWidth: 0, maxHeight: 5000))
+    #expect(s.add(render(14, mixed: false)) == .moved(grown: 14))
+    var cold = try #require(
+      ScrollStitcher(first: render(14, mixed: false), scrollbarWidth: 0, maxHeight: 5000))
+    let third = render(32, mixed: true, divisor: 3)
+    #expect(cold.add(third, requiresReference: true) == .lost)
+    #expect(cold.add(third) == .moved(grown: 18))
+    #expect(cold.movingRows == Self.title..<(Self.height - Self.input))
+    var conflict = s
+    #expect(conflict.add(render(32, mixed: true, changed: true)) == .lost)
+    #expect(conflict.outputHeight == Self.height + 14)
+    let before = Self.pixels(try #require(s.makeImage()))
+    let next = render(32, mixed: true)
+    let outcome = s.add(next)
+    try #require(outcome == .moved(grown: 18), "\(s.attempts)")
+    #expect(s.lastShift == 18)
+    #expect(s.outputHeight == Self.height + 32)
+    #expect(s.attempts.last?.step == "repaint")
+    // 上一帧保留到输入框之前，后面正好是新正文 18 行和最新的输入框。
+    let result = Self.pixels(try #require(s.makeImage()))
+    let row = width * 4
+    let retained = before.prefix((Self.height + 14 - Self.input) * row)
+    let added = Self.pixels(next).suffix((18 + Self.input) * row)
+    #expect(result.elementsEqual(retained + added))
+    #expect(s.add(render(14, mixed: false)) == .moved(grown: 0))
+    #expect(s.lastShift == -18)
+  }
+
   /// 往下翻、往上翻（聊天记录）、手在触控板上一甩越滚越慢；位移不均匀，有 1 行的也有半屏的
   static let down: [Double] = [100, 113, 160, 165, 255, 286, 330, 331, 400, 512, 560, 610, 700]
   static let inertia: [Double] = [100, 180, 240, 285, 318, 342, 360, 372, 380, 385, 388, 389]

@@ -253,9 +253,11 @@ nonisolated struct ScrollStitcher: Sendable {
         from: reference, to: frame, hint: hint, attempts: &attempts)
       ?? Self.stripeMatch(
         from: reference, to: frame, hint: hint, attempts: &attempts)
+    var repaintShift: Int?
     if found == nil, requiresReference {
       if confirmsReferencePosition(frame) { return .unchanged }
-      found = Self.fuzzyMatch(from: reference, to: frame, hint: hint, attempts: &attempts)
+      found = Self.fuzzyMatch(
+        from: reference, to: frame, hint: hint, attempts: &attempts, repaintShift: &repaintShift)
     } else if found == nil {
       let runs = Self.runAlignment(from: reference, to: frame, attempts: &attempts)
       if case .moved(let match) = runs { return .moved(match) }
@@ -270,7 +272,7 @@ nonisolated struct ScrollStitcher: Sendable {
       if found == nil {
         if case .lost = runs { return .lost }
         found = Self.fuzzyMatch(
-          from: reference, to: frame, hint: hint, attempts: &attempts)
+          from: reference, to: frame, hint: hint, attempts: &attempts, repaintShift: &repaintShift)
       }
       // 位置没变：原地变回了画布上更早的样子（.moved 的位移不会是 0，自动滚动拿它当除数）
       if found?.dy == 0 { return .unchanged }
@@ -288,6 +290,10 @@ nonisolated struct ScrollStitcher: Sendable {
       found =
         signatureMatch(from: reference, to: frame, attempts: &attempts)
         ?? halfPixelMatch(from: reference, to: frame, attempts: &attempts)
+    }
+    // 暂停后必须和最后一帧严格接回，不借暂停前的滚动趋势。
+    if found == nil, !requiresReference, let repaintShift {
+      found = repaintMatch(frame, dy: repaintShift, band: hint.band, attempts: &attempts)
     }
     return found.map(Alignment.moved) ?? .lost
   }
@@ -336,7 +342,7 @@ nonisolated struct ScrollStitcher: Sendable {
         prependTop(frame, rows: 0..<kept)
       }
     }
-    noteMoved(frame)
+    noteMoved(frame, within: match.verifiedBody ?? 0..<height)
     reference = frame
     referenceTop = position
     lastShift = dy
@@ -358,9 +364,9 @@ nonisolated struct ScrollStitcher: Sendable {
 
   /// 这一帧真滚过了（对上了、位移不是 0）：把和上一帧比变过的行 / 列记进去。没滚时原地变的（光标闪烁、悬停高亮、
   /// 选区里在放的动画 / 视频）不记——不然一开自动滚动，光标就被挪到动画上，滚的不是用户指着的那一块
-  private mutating func noteMoved(_ frame: Frame) {
+  private mutating func noteMoved(_ frame: Frame, within rows: Range<Int>) {
     var grew = false
-    for row in 0..<height where reference.hashes[row] != frame.hashes[row] {
+    for row in rows where reference.hashes[row] != frame.hashes[row] {
       if !movedRows[row] {
         movedRows[row] = true
         grew = true
@@ -464,6 +470,8 @@ nonisolated struct ScrollStitcher: Sendable {
     let first: Int
     let last: Int
     var needsPixelCheck = false
+    /// 重绘复核确认的正文范围，外面的动画不能污染下一帧的滚动范围。
+    var verifiedBody: Range<Int>?
   }
 
   /// 票数最高的那个位移（同票取靠前的），和离它 exclude 以外的位移里票最多的。逐字节比时两行以内的位移也不算第二名
@@ -785,7 +793,8 @@ nonisolated struct ScrollStitcher: Sendable {
   /// 先比总和筛掉一部分；1035 × 1079 的选区约 30 ms，接上的帧不受影响，1–2 ms）。整屏选区连着对不上时界面会顿；
   /// 真碰到再先用每行总和的互相关挑出几个候选位移、只对它们逐段比
   private static func fuzzyMatch(
-    from a: Frame, to b: Frame, hint: Hint, attempts: inout [Attempt]
+    from a: Frame, to b: Frame, hint: Hint, attempts: inout [Attempt],
+    repaintShift: inout Int?
   ) -> Match? {
     let height = a.ink.count
     let bins = a.bins
@@ -864,18 +873,81 @@ nonisolated struct ScrollStitcher: Sendable {
     defer { attempts.append(attempt) }
     guard votes >= minVotes else { return nil }
     let checked = verify(a, b, tally: tally, hint: hint, attempt: &attempt)
-    guard checked != nil || votes >= minLead * second else { return nil }
     let shift = checked ?? dy
     let overlap = voters.filter { (0..<height).contains($0 + shift) }
     let support = tally[shift + height]
     guard shift != 0, support >= minVotes, Double(support) >= fuzzyShare * Double(overlap.count)
     else { return nil }
+    // 得票接近时只能交给独立的笔画复核，不能直接接。
+    repaintShift = shift
+    guard checked != nil || votes >= minLead * second else { return nil }
     let matched = overlap.filter { close($0, $0 + shift) }
     return Match(
       dy: shift, overlap: max(0, -shift)..<min(height, height - shift),
       first: matched.first ?? 0, last: matched.last ?? height - 1,
       // 容差投票允许相邻行混色，重复表格的错位也会拿到两倍票。第二名有三分之一就核对笔画。
       needsPixelCheck: checked != nil || second * 3 >= votes)
+  }
+
+  /// 文字有的行重绘、有的行仍清晰。容差位移还要得到跨越半段重叠区的唯一笔画支持，
+  /// 再逐像素核对。延续同一方向时借上次滚动范围排除首尾小动画，不靠趋势挑位移。
+  private func repaintMatch(
+    _ frame: Frame, dy: Int, band: Range<Int>, attempts: inout [Attempt]
+  ) -> Match? {
+    var body = band
+    // 连续滚动或刚好退回上一帧时参考已验证的范围。首帧、变向时只看当前两帧，
+    // 排除只在一条竖带里闪动的图标。范围外仍有明显变化时保留整段复核。
+    let active: Range<Int>
+    if !movingRows.isEmpty, lastShift.signum() == dy.signum() || lastShift == -dy {
+      active = movingRows
+    } else {
+      let changed = (0..<height).map { y in
+        (0..<stripes).count { stripe in
+          let key = y * stripes + stripe
+          return reference.stripeHashes[key] != frame.stripeHashes[key]
+        } >= 2
+      }
+      active = Self.largestRun(changed, gap: Self.bandGap)
+    }
+    let outside = band.count { !active.contains($0) && reference.hashes[$0] != frame.hashes[$0] }
+    if !active.isEmpty, Double(outside) < Self.quietShare * Double(height) {
+      body = band.clamped(to: active)
+    }
+    let length = body.count - abs(dy)
+    guard length >= max(20, height / 4) else { return nil }
+    let start = body.lowerBound + max(0, -dy)
+    let overlap = start..<(start + length)
+    // 每个唯一片段也给它实际落到的位移投票。不能只数赞同候选的票，忽略另一组行号。
+    var tally = [Int: Int]()
+    var evidence: [Int] = []
+    for y in body {
+      for stripe in 0..<stripes {
+        let key = y * stripes + stripe
+        let hash = frame.stripeHashes[key]
+        guard !frame.stripeSolid[key], hash != reference.stripeHashes[key],
+          frame.stripeLookup[stripe][hash]?.count == 1,
+          let rows = reference.stripeLookup[stripe][hash], rows.count == 1,
+          let row = rows.first, body.contains(row)
+        else { continue }
+        tally[row - y, default: 0] += 1
+        if row - y == dy, evidence.last != y { evidence.append(y) }
+      }
+    }
+    let votes = tally.removeValue(forKey: dy) ?? 0
+    let second = tally.values.max() ?? 0
+    guard votes >= Self.minLead * second, evidence.count >= Self.minVotes,
+      let first = evidence.first, let last = evidence.last, last - first >= length / 2,
+      !ScrollOverlap.conflicts(
+        reference.pixels, frame.pixels, width: width, compared: compared, band: body,
+        dy: dy, checkBlend: true)
+    else { return nil }
+    attempts.append(
+      Attempt(
+        step: "repaint", dy: dy, votes: votes, second: second,
+        voters: votes + tally.values.reduce(0, +)))
+    return Match(
+      dy: dy, overlap: max(0, -dy)..<min(height, height - dy), first: start,
+      last: overlap.upperBound - 1, verifiedBody: body)
   }
 
   /// 画布第 row 行第 stripe 段的哈希

@@ -499,9 +499,11 @@ final class ScrollCapture {
   // MARK: 状态
 
   /// 这一次会话里每种结果各有几帧、开始滚动之前重取了几次第一帧（诊断日志的汇总）
-  private var counts = (moved: 0, unchanged: 0, lost: 0, restarts: 0)
-  /// 对不上：拼上新内容之前一直提示
-  private var isLost = false
+  private(set) var counts = (moved: 0, unchanged: 0, lost: 0, restarts: 0)
+  /// 普通采集连续失配才提醒，暂停后寻找接缝时立即反馈。自动滚动的回退计数单独维护。
+  private static let lossThreshold = 4
+  private var consecutiveMisses = 0
+  private(set) var isLost = false
   private var isFull = false
   /// 要停留的提示（授权、到头了、截屏失败）：拼上新内容时清掉
   private var notice: Status?
@@ -515,6 +517,7 @@ final class ScrollCapture {
     // 自上次接上以来、自上一帧以来各发了多少滚轮（自动滚动拿来校准、判断到头）
     let sent = postedAtCapture - postedAtReference
     let sentThisFrame = postedAtCapture - postedAtPreviousCapture
+    if outcome != .lost { consecutiveMisses = 0 }
     switch outcome {
     case .moved: counts.moved += 1
     case .unchanged: counts.unchanged += 1
@@ -531,7 +534,8 @@ final class ScrollCapture {
         escapeArm = .init()  // 又接上了新的一段：Esc 的上膛解除
       }
     case .lost:
-      isLost = true
+      consecutiveMisses += 1
+      if sampling == .reconnecting || consecutiveMisses >= Self.lossThreshold { isLost = true }
       // 诊断（issue #57）：各步投票的最高票，用户报「对不上」时拿日志看是哪一步、差多少（一次会话最多记 40 帧）
       if counts.lost <= 40 {
         let attempts = stitcher.attempts.map(\.description).joined(separator: ", ")
@@ -650,6 +654,7 @@ final class ScrollCapture {
       sampling = .paused
       samplingGeneration &+= 1
       isLost = false
+      consecutiveMisses = 0
       notice = nil
       inFlight?.cancel()
       nap?.cancel()
@@ -876,7 +881,7 @@ final class ScrollCapture {
       velocity = Self.velocity(speed: speed, height: region.height, scale: scale, gain: gain)
     case .lost:
       lostStreak += 1
-      if lostStreak >= 4 {
+      if lostStreak >= Self.lossThreshold {
         notice = Status(text: String(localized: "对不上，已停止自动滚动"), tone: .lost)
         return stopAutoScroll()
       }
