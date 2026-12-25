@@ -18,7 +18,7 @@
 // 安全输入（issue #27）：别的 App 开着它时只带 ⌥ 的出字的键收不到（HotKey.yieldsToSecureInput），注册照样成功、什么都看不出来；
 // 系统故意的，公开接口绕不过去（2026-11-20 实测）。主界面打开时看一眼（secureInputBlock），挡着就在底下写一行是哪个 App；
 // 菜单栏图标的橙色小锁跟着 checkSecureInput 走（切换前台 App、按下 ⌥ 或 ⌃ 时看，挡着时 3 秒复查到没了为止）；
-// 开着它的 App 在后台、被留着没关时按下 ⌥，刘海岛上说一次（onSecureInputHint，2026-12-11）。
+// Chrome 在后台仍挡着截图，或后台残留时按下 ⌥，刘海岛上说一次（onSecureInputHint，2026-12-11）。
 // 挡着的那段时间里，每个只带 ⌥ 的出字的键临时多挂一个「加 ⌃」的（⌃⌥C，applyFallbacks；设置 › 快捷键「输密码时加按 ⌃」，
 // 默认开，2026-12-04 用户拍板）：⌃⌥ 不出字、系统放行；没挡着时撤掉，平时不占这些组合。终端、iTerm2 开着「安全键盘输入」时不挂
 // （它会一直开着，⌃⌥ 加字母就一直被占；按 App 停用让出来的组合也不占回，第七轮体检 E16）。
@@ -1173,9 +1173,9 @@ extension UserDefaults {
   @ObservationIgnored private var frontObserver: NSObjectProtocol?
   /// 菜单栏图标的橙色小锁（AppDelegate 接）：挡着快捷键的安全输入出现、换了持有者、没了时调（checkSecureInput）
   @ObservationIgnored var onSecureInputChange: (SecureInputBlock?) -> Void = { _ in }
-  /// 刘海岛上说一次（AppDelegate 接）：被留着没关的安全输入挡着时按下了 ⌥（checkSecureInput 的 optionPressed）；这一段说过没有
+  /// 后台安全输入提醒（AppDelegate 接）。主动提醒和按 ⌥ 提醒共用一次机会。
   @ObservationIgnored var onSecureInputHint: (SecureInputBlock) -> Void = { _ in }
-  @ObservationIgnored private var secureHinted = false
+  @ObservationIgnored private var secureHint = SecureHint()
   /// 上次交给 onSecureInputChange 的；排着的那次复查；按下 ⌥ 时看一眼的全局监听
   @ObservationIgnored private var secureBlock: SecureInputBlock?
   @ObservationIgnored private var secureCheck: Task<Void, Never>?
@@ -1493,6 +1493,26 @@ extension UserDefaults {
     fallbackLive = []
   }
 
+  struct SecureHint {
+    private var shown = false
+
+    mutating func shouldShow(
+      _ block: SecureInputBlock?, frontID: String?, screenshot: HotKey?, optionPressed: Bool
+    ) -> Bool {
+      guard let block else {
+        shown = false
+        return false
+      }
+      guard !shown, block.likely else { return false }
+      let chromeInBackground =
+        block.bundleID == "com.google.Chrome" && frontID != nil && frontID != block.bundleID
+      guard optionPressed || (chromeInBackground && screenshot?.yieldsToSecureInput == true)
+      else { return false }
+      shown = true
+      return true
+    }
+  }
+
   /// 看一眼安全输入挡没挡着快捷键，和上次不一样就交给 onSecureInputChange（菜单栏图标的小锁）。挡着时过一会儿再看一次（recheckInterval），
   /// 直到没了——安全输入关掉没有通知，只能复查；不挡着时不排下一次，平时不轮询。delay：切换前台 App 时等半秒（从密码框
   /// 切走的那一刻安全输入可能还没关，马上看会让小锁闪一下）。optionPressed：只按下了 ⌥（没带 ⌃）——挡着、开着它的又不在
@@ -1515,10 +1535,12 @@ extension UserDefaults {
         )
         onSecureInputChange(block)
       }
-      if block == nil {
-        secureHinted = false
-      } else if optionPressed, let block, block.likely, !secureHinted {
-        secureHinted = true
+      // 暂停注册期间 bindings 暂时为空，别把同一段安全输入当成新的一段。
+      if !suspended,
+        secureHint.shouldShow(
+          block, frontID: frontID, screenshot: bindings[.screenshot], optionPressed: optionPressed),
+        let block
+      {
         onSecureInputHint(block)
       }
       guard let block else { return }

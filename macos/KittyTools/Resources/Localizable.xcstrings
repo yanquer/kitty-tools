@@ -35075,6 +35075,26 @@
         }
       }
     },
+    "立即截图" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capture Now"
+          }
+        }
+      }
+    },
+    "截图请按 %@" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Press %@ to take a screenshot"
+          }
+        }
+      }
+    },
     "帮我关掉" : {
       "localizations" : {
         "en" : {

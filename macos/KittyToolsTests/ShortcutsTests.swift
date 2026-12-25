@@ -62,6 +62,68 @@ struct ShortcutsTests {
       Set(grouped) == Set(HotKeyAction.allCases) && grouped.count == HotKeyAction.allCases.count)
   }
 
+  @Test func chromeHintOncePerBlock() {
+    typealias Block = HotKeyCenter.SecureInputBlock
+    let chrome = Block(holder: "Chrome", bundleID: "com.google.Chrome", likely: true, pid: 42)
+    let shot = HotKey(keyCode: kVK_ANSI_Q, modifiers: optionKey)
+    var hint = HotKeyCenter.SecureHint()
+    func show(_ block: Block?, _ key: HotKey?, front: String = "editor", option: Bool = false)
+      -> Bool
+    {
+      hint.shouldShow(block, frontID: front, screenshot: key, optionPressed: option)
+    }
+    #expect(!show(chrome, shot, front: "com.google.Chrome"))
+    #expect(!show(Block(holder: "Chrome", bundleID: "com.google.Chrome"), shot))
+    #expect(!show(chrome, nil))
+    #expect(!show(chrome, shot.secureInputFallback))
+    #expect(show(chrome, shot))
+    #expect(!show(chrome, shot, option: true))
+    #expect(!show(chrome, shot, front: "finder"))
+    #expect(!show(nil, shot))
+    #expect(show(chrome, shot))
+    #expect(!show(nil, shot))
+    let browser = Block(holder: "Safari", bundleID: "com.apple.Safari", likely: true)
+    #expect(!show(browser, shot))
+    #expect(show(browser, shot, option: true))
+  }
+
+  @Test func chromeScreenshotNotice() throws {
+    let shot = HotKey(keyCode: kVK_ANSI_Q, modifiers: optionKey)
+    let alternate = try #require(shot.secureInputFallback)
+    var block = HotKeyCenter.SecureInputBlock(
+      holder: "Chrome", bundleID: "com.google.Chrome", likely: true,
+      fallbacks: ["A", "B", "C", "D", alternate.display])
+    var actions: [String] = []
+    let notice = AppDelegate.secureInputNotice(
+      block, screenshot: shot, canRelease: true, capture: { actions.append("capture") },
+      release: { actions.append("release") })
+    #expect(notice.title.contains(alternate.display))
+    #expect(notice.detail.contains("Chrome"))
+    #expect(actions.isEmpty)
+    let titles = [String(localized: "立即截图"), String(localized: "帮我关掉")]
+    #expect(notice.actions.map(\.title) == titles)
+    try #require(notice.actions.first).run()
+    #expect(actions == ["capture"])
+    try #require(notice.actions.last).run()
+    #expect(actions == ["capture", "release"])
+    let custom = HotKey(keyCode: kVK_ANSI_R, modifiers: optionKey)
+    let customKey = try #require(custom.secureInputFallback)
+    block.fallbacks = [customKey.display]
+    let changed = AppDelegate.secureInputNotice(
+      block, screenshot: custom, canRelease: false, capture: {}, release: {})
+    #expect(changed.title.contains(customKey.display))
+    #expect(!changed.title.contains(alternate.display))
+    block.fallbacks = []
+    let unavailable = AppDelegate.secureInputNotice(
+      block, screenshot: shot, canRelease: false, capture: {}, release: {})
+    #expect(!unavailable.title.contains(alternate.display))
+    #expect(!unavailable.detail.contains(alternate.display))
+    #expect(unavailable.actions.map(\.title) == [String(localized: "立即截图")])
+    let disabled = AppDelegate.secureInputNotice(
+      block, screenshot: nil, canRelease: false, capture: {}, release: {})
+    #expect(disabled.actions.isEmpty)
+  }
+
   /// ⌘C、⇧⌘Z 这类各 App 通用的键设成全局会在所有 App 里失效：录制时拒绝；⌥C、⌘⇧C 照常能录
   /// 安全输入开着时收不到的：只带 ⌥ / ⌥⇧ 的出字的键（字母、数字、符号；macOS 27.0.1 实测 2026-11-16、11-20）；带 ⌘ / ⌃ 的、
   /// 不出字的键（⌥空格、⌥↩、⌥↓、F 键）、连按两下照常。默认键除了启动器的 ⌥空格全是这种

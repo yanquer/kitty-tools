@@ -216,14 +216,24 @@ extension AppDelegate {
     updater.onAvailableChange = { [weak statusItem] in statusItem?.updateVersion = $0?.name }
     // 别的 App 开着安全输入、挡着只带 ⌥ 的快捷键：菜单栏图标右下角出橙色小锁，没了就撤（issue #27）
     hotKeys.onSecureInputChange = { [weak statusItem] in statusItem?.secureInput = $0 }
-    // 被留着没关的安全输入挡着时按下 ⌥：岛上说一次那时按什么、怎么关；有能试的浏览器、密码管理器时带「帮我关掉」（2026-12-11）
+    // Chrome 在后台仍挡着截图时主动提示，其他后台占用沿用按 ⌥ 提醒。
     hotKeys.onSecureInputHint = { [unowned self] block in
+      let hint = Self.secureInputNotice(
+        block, screenshot: hotKeys.bindings[.screenshot],
+        canRelease: SecureInputRelease.available(block),
+        capture: { [weak self] in
+          guard let self, hotKeys.bindings[.screenshot] != nil else { return }
+          run(.screenshot)
+        },
+        release: { [weak self] in
+          guard let self, let current = hotKeys.secureInputBlock(), current.pid == block.pid,
+            current.bundleID == block.bundleID, current.likely
+          else { return }
+          releaseSecureInput(current)
+        })
       island.show(
-        "\(block.summary)",
-        detail: "\([block.keys, block.advice].compactMap(\.self).joined(separator: " · "))",
-        tone: .warning, symbol: "lock.fill",
-        actions: SecureInputRelease.available(block)
-          ? [Island.Action("帮我关掉") { [unowned self] in releaseSecureInput(block) }] : [])
+        "\(hint.title)", detail: "\(hint.detail)", tone: .warning, symbol: "lock.fill",
+        actions: hint.actions)
     }
     updater.start()
     // 刘海岛：点刘海、快捷键「打开刘海岛」叫出那一张。快捷动作每次打开时现取（照 设置 › 刘海岛 的先后和开关，
@@ -399,6 +409,26 @@ extension AppDelegate {
     publicLinks.ready()
     // 闲下来以后在屏外预排启动器和剪贴板面板（P7）
     panelPrewarm.schedule()
+  }
+
+  static func secureInputNotice(
+    _ block: HotKeyCenter.SecureInputBlock, screenshot: HotKey?, canRelease: Bool,
+    capture: @escaping () -> Void, release: @escaping () -> Void
+  ) -> (title: String, detail: String, actions: [Island.Action]) {
+    var title = block.summary
+    var keys = block.keys
+    var actions: [Island.Action] = []
+    if block.bundleID == "com.google.Chrome", let screenshot, screenshot.yieldsToSecureInput {
+      // 只展示实际注册成功的临时键，不受通用提示前四项的限制。
+      if let alternate = screenshot.secureInputFallback, block.fallbacks.contains(alternate.display)
+      {
+        keys = block.summary
+        title = String(localized: "截图请按 \(alternate.display)")
+      }
+      actions.append(Island.Action("立即截图", run: capture))
+    }
+    if canRelease { actions.append(Island.Action("帮我关掉", run: release)) }
+    return (title, [keys, block.advice].compactMap { $0 }.joined(separator: " · "), actions)
   }
 
   /// 「帮我关掉」（岛上那条提醒、菜单小锁那一行下面）：替用户把被浏览器、密码管理器留着的安全输入关掉，好了马上撤小锁和「加 ⌃」，
