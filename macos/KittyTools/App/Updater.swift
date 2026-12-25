@@ -46,7 +46,7 @@ import AppKit
 import OSLog
 import Synchronization
 
-@Observable final class Updater {
+@MainActor @Observable final class Updater {
   struct Release: Equatable, Sendable {
     let version: String
     /// 更新包（*_arm64.zip / *_x86_64.zip，archiveSuffix）

@@ -34,7 +34,7 @@
 
 import AppKit
 
-final class InputOverlay {
+@MainActor final class InputOverlay {
   /// 圈的样子：左键实心圆盘，右键 / 其它键空心环（形状分开，不只靠颜色）
   enum Look: Equatable {
     case disc, ring

@@ -280,7 +280,9 @@ struct ShortcutsSheet: View {
 
     /// 归左栏的哪一类（同名的设置页）：头一个功能那一页（截图 · 框选归截图、钉图归截图、录屏录音归录制）；
     /// 不归功能的（刘海岛、设置）归通用
-    var page: SettingsPage { (features.first ?? globals.first?.feature)?.page ?? .general }
+    @MainActor var page: SettingsPage {
+      (features.first ?? globals.first?.feature)?.page ?? .general
+    }
   }
 
   /// 只列开着的功能（Feature；macOS 15 上没有启动台那一组）

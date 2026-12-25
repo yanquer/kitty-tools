@@ -14,7 +14,7 @@ import AppKit
 import Synchronization
 import UniformTypeIdentifiers
 
-final class FileSearch {
+@MainActor final class FileSearch {
   enum Mode {
     /// ↩ 打开（⌘↩ 在访达中显示）
     case open

@@ -11,7 +11,37 @@ import AppKit
 import OSLog
 import ScreenCaptureKit
 
-enum ScreenCapture {
+@MainActor enum ScreenCapture {
+  // 旧 SDK 的 async 重载要求把仍由调用方持有的过滤器送出主 actor。同步提交，回调只交回图像。
+  static func captureImage(contentFilter: SCContentFilter, configuration: SCStreamConfiguration)
+    async throws -> CGImage
+  {
+    #if compiler(>=6.2)
+      return try await SCScreenshotManager.captureImage(
+        contentFilter: contentFilter, configuration: configuration)
+    #else
+      return try await withCheckedThrowingContinuation { continuation in
+        SCScreenshotManager.captureImage(contentFilter: contentFilter, configuration: configuration)
+        {
+          @Sendable image, error in
+          if let image {
+            continuation.resume(returning: image)
+          } else {
+            continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown))
+          }
+        }
+      }
+    #endif
+  }
+
+  // Xcode 16 的 SDK 未标注返回值的隔离域。把每次查询的新快照交给调用方独占。
+  nonisolated static func shareableContent(onScreenWindowsOnly: Bool) async throws
+    -> sending SCShareableContent
+  {
+    try await SCShareableContent.excludingDesktopWindows(
+      false, onScreenWindowsOnly: onScreenWindowsOnly)
+  }
+
   /// 普通和快捷截图从同一组偏好取值，纯识字、翻译和录屏框选可排除指针。
   struct StillOptions: Equatable {
     let includesCursor: Bool
@@ -31,7 +61,7 @@ enum ScreenCapture {
     }
 
     /// 在收面板或等待系统采集前固定指针和热点。
-    func cursor(at location: CGPoint) -> Result<ScreenshotCursor?, any Error> {
+    @MainActor func cursor(at location: CGPoint) -> Result<ScreenshotCursor?, any Error> {
       Result { includesCursor ? try ScreenshotCursor.capture(at: location) : nil }
     }
   }
@@ -87,8 +117,7 @@ enum ScreenCapture {
     cursor: ScreenshotCursor? = nil, hidesDesktopIcons: Bool? = nil, menus: Bool = false
   ) async throws -> [Shot] {
     let hidesIcons = hidesDesktopIcons ?? StillOptions(allowsCursor: false).hidesDesktopIcons
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: true)
+    let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: true)
     let own = ownWindows()
     let kept = keptOwnWindows(own, menus: menus)
     let listed = windowFrames(
@@ -129,7 +158,7 @@ enum ScreenCapture {
         configuration.width = Int(filter.contentRect.width * scale)
         configuration.height = Int(filter.contentRect.height * scale)
         configuration.showsCursor = false
-        return try await SCScreenshotManager.captureImage(
+        return try await ScreenCapture.captureImage(
           contentFilter: filter, configuration: configuration)
       }
     }
@@ -210,8 +239,7 @@ enum ScreenCapture {
       } else {
         chosen = try QuickScreenshot.region(for: request, screens: screens.map(\.frame))
       }
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        false, onScreenWindowsOnly: true)
+      let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: true)
       let filter: SCContentFilter
       let region: CGRect
       let source: CGRect?
@@ -283,7 +311,7 @@ enum ScreenCapture {
     configuration.showsCursor = false
     configuration.ignoreShadowsSingleWindow = true
     if let source { configuration.sourceRect = source }
-    return try await SCScreenshotManager.captureImage(
+    return try await ScreenCapture.captureImage(
       contentFilter: filter, configuration: configuration)
   }
 
@@ -319,7 +347,9 @@ enum ScreenCapture {
   /// within 里先到的那一个（结果或超时）：先到的叫醒等着的、停掉计时，后到的不算
   private final class Race<T> {
     /// 引用只由 MainActor 上的任务持有，空析构显式非隔离，避开 Swift 6.3 在 macOS 15 部署目标下的优化器崩溃。
-    nonisolated deinit {}
+    #if compiler(>=6.2)
+      nonisolated deinit {}
+    #endif
 
     var wake: CheckedContinuation<Void, Never>?
     var result: Result<T, any Error>?

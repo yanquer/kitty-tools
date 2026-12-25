@@ -13,7 +13,7 @@ import AVFoundation
 import Foundation
 import Observation
 
-@Observable final class Speaker {
+@MainActor @Observable final class Speaker {
   typealias Accent = DictionaryEntry.Phonetic.Accent
 
   /// 正在朗读的那一段的标识（按钮据此高亮）：句子是文字本身，单词是 key(word:accent:)

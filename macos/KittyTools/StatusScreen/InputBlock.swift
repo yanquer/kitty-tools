@@ -13,7 +13,7 @@
 
 import AppKit
 
-final class InputBlock {
+@MainActor final class InputBlock {
   enum Event: Equatable {
     /// 按键按下：键码、是不是按住不放的连发、有没有带 ⌘ ⌃ ⌥ ⇧
     case keyDown(code: Int, isRepeat: Bool, hasModifiers: Bool)
@@ -68,10 +68,11 @@ final class InputBlock {
       eventsOfInterest: mask,
       callback: { _, type, event, info in
         guard let info else { return Unmanaged.passUnretained(event) }
+        let block = Unmanaged<InputBlock>.fromOpaque(info).takeUnretainedValue()
         // 「拦截被停用」不是真事件，event 里是什么没有保证：先判它，不读任何字段
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
           MainActor.assumeIsolated {
-            Unmanaged<InputBlock>.fromOpaque(info).takeUnretainedValue().ensureEnabled()
+            block.ensureEnabled()
           }
           return Unmanaged.passUnretained(event)
         }
@@ -86,7 +87,7 @@ final class InputBlock {
         let subtype = system.map { Int($0.subtype.rawValue) }
         let data1 = system?.data1 ?? 0
         let swallow = MainActor.assumeIsolated {
-          Unmanaged<InputBlock>.fromOpaque(info).takeUnretainedValue().received(
+          block.received(
             type: raw, code: code, isRepeat: isRepeat, flags: flags, location: location,
             subtype: subtype, data1: data1)
         }

@@ -23,7 +23,7 @@ struct ShotCompositionInsertion: Equatable {
 }
 
 /// 面板只持有文件快照与缩小的预览，原图逐张解码，不跨任务缓存。
-@Observable final class ShotCompositionModel {
+@MainActor @Observable final class ShotCompositionModel {
   var sources: [ShotComposition.Source] = []
   var options = ShotComposition.Options()
   var pdf = false
@@ -759,7 +759,7 @@ struct ShotCompositionInsertion: Equatable {
 }
 
 /// 原生浮层复用既有显示和释放机制，不建立新的窗口子类。
-final class ShotCompositionPanel {
+@MainActor final class ShotCompositionPanel {
   let model = ShotCompositionModel()
   private let history: ShotHistory
   private lazy var surface = TransientPanel { [unowned self] in

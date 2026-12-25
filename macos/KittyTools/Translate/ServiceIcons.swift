@@ -12,7 +12,7 @@ import ImageIO
 import Observation
 import UniformTypeIdentifiers
 
-@Observable final class ServiceIcons {
+@MainActor @Observable final class ServiceIcons {
   static let shared = ServiceIcons()
 
   /// 取到的图标：四角有透明的垫白底留 14%，满版带底色的直接裁圆角（同内置 logo）

@@ -35,7 +35,7 @@ enum StatusMenuLayout {
   /// 最上面的四个（R1）：新装默认开的四个功能各一项，都有默认快捷键
   static let top: [HotKeyAction] = [.clipboard, .launcher, .screenshot, .selectionTranslate]
 
-  static func entries(_ state: LauncherItem.ActionState) -> [Entry] {
+  @MainActor static func entries(_ state: LauncherItem.ActionState) -> [Entry] {
     var result: [Entry] = []
     func group(_ entries: [Entry]) {
       guard !entries.isEmpty else { return }

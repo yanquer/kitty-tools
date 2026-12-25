@@ -9,7 +9,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-enum ReminderSound {
+@MainActor enum ReminderSound {
   static let folderName = "reminder-sounds"
   nonisolated static let filePrefix = "file:"
   /// 自己选的文件最多多大（拷进数据目录、在主线程上拷）

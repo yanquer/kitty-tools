@@ -9,7 +9,7 @@
 import AppKit
 import UniformTypeIdentifiers
 
-@Observable final class ScriptLibrary {
+@MainActor @Observable final class ScriptLibrary {
   nonisolated struct Problem: Hashable, Sendable {
     let path: String
     let problem: ScriptCommand.Problem
@@ -95,7 +95,7 @@ import UniformTypeIdentifiers
 
   /// 读几个文件夹：每个文件只读开头（ScriptCommand.headerBytes），不进子文件夹；同一个文件出现两次（添加了默认文件夹
   /// 自己、符号链接）只算一次。按文件名排
-  @concurrent static func scan(_ folders: [URL], bundled: [URL] = []) async -> Scan {
+  @concurrent nonisolated static func scan(_ folders: [URL], bundled: [URL] = []) async -> Scan {
     var scan = Scan()
     var seen = Set<String>()
     let manager = FileManager.default

@@ -15,7 +15,7 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
-@Observable final class ClipboardPanelModel {
+@MainActor @Observable final class ClipboardPanelModel {
   enum Scope: String, CaseIterable {
     case all, favorites, snippets
 

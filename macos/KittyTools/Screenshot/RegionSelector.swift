@@ -66,7 +66,7 @@ enum RegionSelector {
 
   /// 截图翻译 / 识字：在冻结帧上框选，松手返回裁好的图和选区（截图翻译的浮窗「盖回原图」要钉回原处）；取消返回 nil。
   /// hint 是屏幕上方的提示
-  static func select(_ shots: [ScreenCapture.Shot], hint: String) async -> Capture? {
+  @MainActor static func select(_ shots: [ScreenCapture.Shot], hint: String) async -> Capture? {
     guard case .capture(let capture)? = await run(shots, SelectionSession(mode: .quick, hint: hint))
     else { return nil }
     return capture
@@ -74,7 +74,7 @@ enum RegionSelector {
 
   /// 截图：lastRegion 是上次截图的区域（全局坐标，D 键选中）；preselect 时一开始就选中它（⌥X 截上次区域）；
   /// recordingBlocker 见 SelectionSession
-  static func capture(
+  @MainActor static func capture(
     _ shots: [ScreenCapture.Shot], lastRegion: CGRect?, preselect: Bool,
     autoTranslate: Bool = false,
     recordingBlocker: @escaping () -> (title: String, detail: String)? = { nil },
@@ -95,14 +95,17 @@ enum RegionSelector {
   }
 
   /// 录屏：框选同截图（lastRegion 同截图共用，D 键选中），交回 .record(选区)；C 复制色值时交回 .color，取消 nil
-  static func record(_ shots: [ScreenCapture.Shot], lastRegion: CGRect?) async -> Outcome? {
+  @MainActor static func record(_ shots: [ScreenCapture.Shot], lastRegion: CGRect?) async
+    -> Outcome?
+  {
     let session = SelectionSession(mode: .record, lastRegion: lastRegion)
     session.findsElements = SelectionSession.elementsAllowed
     session.wakesWebContent = session.findsElements && SelectionSession.webElementsAllowed
     return await run(shots, session)
   }
 
-  private static func run(_ shots: [ScreenCapture.Shot], _ session: SelectionSession) async
+  @MainActor private static func run(_ shots: [ScreenCapture.Shot], _ session: SelectionSession)
+    async
     -> Outcome?
   {
     await withCheckedContinuation { session.start(shots, continuation: $0) }
@@ -378,7 +381,7 @@ enum RegionSelector {
 }
 
 /// 一次框选会话：管各屏遮罩、选区只留一块屏、D 键上次区域、锁着的比例、结束时收起遮罩并交回结果
-final class SelectionSession {
+@MainActor final class SelectionSession {
   /// 截图调整时按 R 切成录屏（SelectionView.switchToRecording），其余一直不变
   var mode: SelectionView.Mode
   /// 松手即确认时屏幕上方的提示，几段之间用「 · 」隔开（截图、录屏、⌥S 模式自己拼）

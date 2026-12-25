@@ -8,7 +8,7 @@
 
 import Foundation
 
-enum SystemShortcuts {
+@MainActor enum SystemShortcuts {
   static let prefix = "shortcut:"
   static let tool = "/usr/bin/shortcuts"
   /// 列表多久重列一次

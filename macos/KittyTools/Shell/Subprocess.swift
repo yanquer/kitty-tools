@@ -13,7 +13,7 @@
 import Foundation
 import Synchronization
 
-enum Subprocess {
+@MainActor enum Subprocess {
   struct Result {
     var status: Int32
     var output = ""
@@ -25,7 +25,7 @@ enum Subprocess {
   }
 
   /// 正在跑的那个进程：取消处理在别的线程上调，只能经主线程拿它（主线程隔离的类是 Sendable）
-  private final class Running {
+  @MainActor private final class Running {
     var process: Process?
     var overflowed = false
   }

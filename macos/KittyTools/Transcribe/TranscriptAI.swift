@@ -506,7 +506,7 @@ extension TranscribeCenter {
 }
 
 /// 一步做完（存完盘、该说的都说了）才放开按钮：先放开的话，旧的那一步后写的失败条会挂到新的一步上
-private func finish(_ document: TranscriptDocument) {
+@MainActor private func finish(_ document: TranscriptDocument) {
   document.aiWork = nil
   document.aiTask = nil
 }

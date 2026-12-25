@@ -5,7 +5,7 @@
 
 import AppKit
 
-enum SharePicker {
+@MainActor enum SharePicker {
   /// 在 point（屏幕坐标，默认鼠标所在处：点菜单项的那一下就在那里）弹系统的共享面板
   static func show(_ files: [URL], at point: CGPoint = NSEvent.mouseLocation) {
     guard !files.isEmpty else { return }
@@ -17,6 +17,7 @@ enum SharePicker {
   /// 开着的面板（锚点窗口和代理要留到面板收起、服务做完）
   private static var sessions: [Session] = []
 
+  @MainActor
   private final class Session: NSObject, NSSharingServicePickerDelegate, NSSharingServiceDelegate {
     let anchor: NSPanel
     private var finished = false
@@ -48,15 +49,20 @@ enum SharePicker {
       picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }
 
-    func sharingServicePicker(
+    nonisolated func sharingServicePicker(
       _ sharingServicePicker: NSSharingServicePicker,
       delegateFor sharingService: NSSharingService
     ) -> (any NSSharingServiceDelegate)? { self }
 
-    func sharingServicePicker(
+    nonisolated func sharingServicePicker(
       _ sharingServicePicker: NSSharingServicePicker, didChoose service: NSSharingService?
     ) {
-      guard service != nil else { return end() }
+      let chosen = service != nil
+      MainActor.assumeIsolated { selected(chosen) }
+    }
+
+    private func selected(_ chosen: Bool) {
+      guard chosen else { return end() }
       // ponytail: 服务做完会回 didShare / didFail；不回的最多留 10 分钟（一块 1 点的透明窗口），要准得逐个服务实测
       fallback = Task { [weak self] in
         try? await Task.sleep(for: .seconds(600))

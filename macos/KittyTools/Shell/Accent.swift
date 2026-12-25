@@ -127,7 +127,7 @@ struct AccentPalette {
 }
 
 /// 当前强调色：选择存在 `Prefs.accent`，改了立刻生效（不用重启）
-@Observable final class Accent {
+@MainActor @Observable final class Accent {
   static let shared = Accent()
 
   private(set) var choice: AccentChoice

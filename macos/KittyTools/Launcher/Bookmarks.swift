@@ -10,7 +10,7 @@
 
 import AppKit
 
-enum Bookmarks {
+@MainActor enum Bookmarks {
   typealias Bookmark = (title: String, url: String)
 
   /// 每家浏览器解析出来的书签（同一家里网址去重），按它那几个文件的签名缓存（读失败的不缓存，下次再试）

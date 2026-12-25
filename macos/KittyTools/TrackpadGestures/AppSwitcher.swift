@@ -82,7 +82,7 @@ struct AppSwitch: Equatable {
 }
 
 /// 切换 App（TrackpadGestures 拿着，主线程）
-final class AppSwitcher {
+@MainActor final class AppSwitcher {
   private var recent = RecentApps()
   private var current: AppSwitch?
   /// 这一轮的 App（画图标、换过去用）

@@ -17,7 +17,7 @@
 import AppKit
 import SwiftUI
 
-enum WhatsNew {
+@MainActor enum WhatsNew {
   /// 一个新功能：在哪几处标
   struct Entry: Equatable {
     /// 记在「碰过」里的名字：发布后别改
@@ -39,7 +39,7 @@ enum WhatsNew {
   }
 
   /// 清单（新的版本往后加）
-  static let entries: [Entry] = [
+  @MainActor static let entries: [Entry] = [
     // 0.7.2（GitHub 上来的，release-0.7.2 发布分支上同一份）：截图翻译盖回截图上（设置 › 翻译 的开关，PR #5）、
     // 启动器不列常用（设置 › 启动器，issue #2）、钉住剪贴板内容能钉文字（issue #4）。从 0.7.1 直接跳到 0.8.0 的也标
     Entry(
@@ -249,7 +249,7 @@ enum WhatsNew {
 
   /// 插件页里这个插件的那一行要不要标：新插件本身，或者它自己那一页里有新东西（2026-11-23 插件侧栏改版 N3：插件的页不在侧栏、
   /// 从这一行推进，标在页里的新功能从外面也要看得到）
-  static func marks(plugin: Feature, in ids: Set<String>) -> Bool {
+  @MainActor static func marks(plugin: Feature, in ids: Set<String>) -> Bool {
     entries.contains { ids.contains($0.id) && ($0.plugin == plugin || $0.page == plugin.page) }
   }
 

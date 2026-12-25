@@ -968,7 +968,7 @@ struct PullFade: ViewModifier {
 
   func body(content: Content) -> some View {
     content
-      .opacity(max(0, 1 - amount * 1.8))
+      .opacity(max(0, 1 - Double(amount) * 1.8))
       .blur(radius: 8 * amount)
       .scaleEffect(1 - 0.1 * amount, anchor: .top)
   }

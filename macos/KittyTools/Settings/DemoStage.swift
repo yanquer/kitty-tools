@@ -9,7 +9,7 @@
 import SwiftUI
 
 /// 这一页停着、刚改了的是哪一行，和要演的一轮：进来马上换，出去 0.3 s 后才回到静止帧（行和行之间滑过不闪）
-@Observable final class DemoFocus<Scene: Hashable> {
+@MainActor @Observable final class DemoFocus<Scene: Hashable> {
   /// 演一遍这几段；loops = 一直轮着（介绍页）。token 每次 +1，同一段再要也重演
   struct Request: Hashable {
     let scenes: [Scene]
@@ -32,7 +32,9 @@ import SwiftUI
   @ObservationIgnored private var tokens = 0
 
   // 避开 Swift 6.3.3 优化泛型类合成析构时的 EarlyPerfInliner 崩溃。
-  nonisolated deinit {}
+  #if compiler(>=6.2)
+    nonisolated deinit {}
+  #endif
 
   func enter(_ scene: Scene) {
     leaving?.cancel()
@@ -82,7 +84,7 @@ import SwiftUI
 
   /// 演：能演就一段段演（停着的一直轮、一轮的演完报 finished），不能演就摆第一段的静止帧
   static func run(
-    _ play: Play, focus: DemoFocus?, still: (Scene) -> Void, cycle: (Scene) async -> Void
+    _ play: Play, focus: DemoFocus?, still: (Scene) -> Void, cycle: @MainActor (Scene) async -> Void
   ) async {
     guard play.animates else {
       still(play.scenes[0])

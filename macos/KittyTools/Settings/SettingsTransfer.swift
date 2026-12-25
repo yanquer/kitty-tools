@@ -745,7 +745,7 @@ struct TransferForm<Content: View>: View {
         Spacer()
         Button("取消") { dismiss() }
           .keyboardShortcut(.cancelAction)
-        Button(action, action: act)
+        Button(String(localized: action), action: act)
           .buttonStyle(BrandButtonStyle())
           .keyboardShortcut(.defaultAction)
           .disabled(!canAct)

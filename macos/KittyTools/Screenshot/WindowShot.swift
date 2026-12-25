@@ -22,7 +22,7 @@
 import AppKit
 import ScreenCaptureKit
 
-enum WindowShot {
+@MainActor enum WindowShot {
   /// 出图时换成单窗口截图的那扇（SelectionView.output 交出时就开始截）
   struct Pending {
     /// 单独截的那张（遮罩还在时就开始截；截不到 nil）
@@ -80,8 +80,7 @@ enum WindowShot {
   /// 窗口不到它两倍大时 nil）。截不到 nil（屏幕录制授权在截图开始时已经查过）。系统服务不答最多等 2 秒（同冻结帧的 E22）
   static func snapshot(_ id: CGWindowID, corner: CGFloat? = nil) async -> CGImage? {
     let shot = try? await ScreenCapture.within(.seconds(2)) { () async throws -> CGImage? in
-      let content = try await SCShareableContent.excludingDesktopWindows(
-        false, onScreenWindowsOnly: true)
+      let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: true)
       guard let window = content.windows.first(where: { $0.windowID == id }) else { return nil }
       let filter = SCContentFilter(desktopIndependentWindow: window)
       let configuration = SCStreamConfiguration()
@@ -97,7 +96,7 @@ enum WindowShot {
       configuration.showsCursor = false
       configuration.ignoreShadowsSingleWindow = true
       configuration.shouldBeOpaque = false
-      return try await SCScreenshotManager.captureImage(
+      return try await ScreenCapture.captureImage(
         contentFilter: filter, configuration: configuration)
     }
     return shot ?? nil

@@ -8,7 +8,7 @@
 
 import Foundation
 
-enum NoteSample {
+@MainActor enum NoteSample {
   /// 这次启动该做什么
   nonisolated enum Step: Equatable {
     /// 不放、也不记

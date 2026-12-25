@@ -12,7 +12,7 @@
 
 import AppKit
 
-final class NoteDeckPill {
+@MainActor final class NoteDeckPill {
   /// 纸条落进来时药丸顺着长边鼓多大（手感 F3，小样里调的）
   static let arrivalSwell = 1.12
   let panel: NSPanel

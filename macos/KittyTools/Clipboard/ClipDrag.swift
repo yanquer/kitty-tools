@@ -10,7 +10,7 @@
 import AppKit
 import SwiftUI
 
-enum ClipDrag {
+@MainActor enum ClipDrag {
   /// 在行的拖动手势里调：那时 NSApp.currentEvent 是面板里的 leftMouseDragged，会话从它开始。
   /// previews[i] 是第 i 项的预览，以指针为中心；没给的那几项不画、叠在同一处（AppKit 标个数），
   /// 第一项没图时换通用图标。给了不止一张就摞成一叠（.pile：叠在一起、各自歪一点，同访达拖几张照片）

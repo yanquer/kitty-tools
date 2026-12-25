@@ -40,7 +40,9 @@ struct TranscribeTab: View {
         .settingsAnchor(.transcribeLanguage)
         if let missing {
           LabeledContent {
-            Button(LocalizedStringResource("transcribe.download", defaultValue: "下载")) {
+            Button(
+              String(localized: LocalizedStringResource("transcribe.download", defaultValue: "下载"))
+            ) {
               center.installLanguage(missing)
             }
             // 同一时间只下一个；这种语言在文字稿窗口里正在下也不再开

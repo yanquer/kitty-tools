@@ -19,14 +19,14 @@ struct SearchEngine: Codable, Hashable, Identifiable {
 
   /// 显示的名字：自带的预设、名字还是存的那个中文名（没改过）时按界面语言翻（「百度」→ Baidu）；改过的、自己加的照存的写。
   /// 存的照旧是中文（拍板 D6：存过就固定，只翻显示；默认列表全 App 一套，不按语言变）
-  var displayName: String { labels.display }
+  @MainActor var displayName: String { labels.display }
 
   /// 搜索用的名字：显示的、存的和中文名的全拼（英文界面里打「百度」「baidu」都找得到）
-  var searchNames: [String] { labels.search }
+  @MainActor var searchNames: [String] { labels.search }
 
   /// 显示的名字和搜索用的名字只跟 id、名字有关（界面语言这次运行里不变）：启动器每打一个字都要问每个搜索一遍（查预设的中文名、
   /// 转拼音），按 id + 名字记下来（2026-11-23 美化与提速 P4）。ponytail: 不清，条数 = 用过的不同名字，涨到上千再改成跟着列表算
-  private var labels: (display: String, search: [String]) {
+  @MainActor private var labels: (display: String, search: [String]) {
     let key = id + "\u{1}" + name
     if let cached = WebSearch.labels[key] { return cached }
     let display = WebSearch.presetTitle(id: id, name: name).map { String(localized: $0) } ?? name
@@ -38,7 +38,7 @@ struct SearchEngine: Codable, Hashable, Identifiable {
   }
 }
 
-enum WebSearch {
+@MainActor enum WebSearch {
   /// 可添加的预置搜索（设置里「添加」菜单）；新装时默认用前 8 个，只有一个兜底（体检 A24：三个同类的通用搜索兜底是
   /// 三行做同一件事）：一般是 Google，地区是中国大陆时是百度（第四轮体检 U8：Google 打不开），别的只走关键词。
   /// 没存过列表的人 engines 取 defaults，会跟着变；改过列表的不变

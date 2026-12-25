@@ -505,10 +505,10 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     layoutAction != nil && other.layoutAction != nil && hotKey.doubleTap == nil
   }
 
-  var title: String { String(localized: titleResource) }
+  @MainActor var title: String { String(localized: titleResource) }
 
   /// 能本地化的标题（key 是中文原文；启动器搜索拿它的中文原文和拼音匹配，英文界面也搜得到中文）
-  var titleResource: LocalizedStringResource {
+  @MainActor var titleResource: LocalizedStringResource {
     switch self {
     case .clipboard: "剪贴板历史"
     // 「片段」这个 key 别处是单数（条目的种类）：和页名同一个显式 key（Snippets）
@@ -576,9 +576,11 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   /// 菜单栏、启动器里的标题：recording 是这一项正在录（录屏 / 录音录着时叫「停止录屏」/「停止录音」，再按一次快捷键也是停止；
   /// 录音控制条待录时不算在录，仍叫「录音」，点它 / 再按一次是开始）。保持唤醒手动开着一段时也算（再按一次是停止）。
   /// 暂停 / 继续录制（issue #48，只在录着时列）：recording 是那一段暂停着——叫「继续录制」，否则「暂停录制」
-  func title(recording: Bool) -> String { String(localized: titleResource(recording: recording)) }
+  @MainActor func title(recording: Bool) -> String {
+    String(localized: titleResource(recording: recording))
+  }
 
-  func titleResource(recording: Bool) -> LocalizedStringResource {
+  @MainActor func titleResource(recording: Bool) -> LocalizedStringResource {
     if self == .recordPause { return recording ? "继续录制" : "暂停录制" }
     guard recording else { return titleResource }
     return switch self {
@@ -591,20 +593,20 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   }
 
   /// 快捷键页、速查表里这一行的名字：状态屏的键照它实际做的事写（rowTitle(statusEntersFirst:)），别的同 title
-  var rowTitle: String {
+  @MainActor var rowTitle: String {
     rowTitle(
       statusEntersFirst: UserDefaults.standard.bool(forKey: Prefs.statusScreenHotKeyEntersFirst))
   }
 
   /// 状态屏的键默认是先出一排预览卡片、选一个再进（Z13a）；设置 › 状态屏打开「按快捷键直接进入排在最前面的状态」时
   /// 进的是列表里的第一个（Z10）
-  func rowTitle(statusEntersFirst: Bool) -> String {
+  @MainActor func rowTitle(statusEntersFirst: Bool) -> String {
     guard self == .statusScreen else { return title }
     return statusEntersFirst ? String(localized: "进入排在最前面的状态") : String(localized: "选一个状态进入")
   }
 
   /// nil = 默认不设键（静默替换这类用得少、又容易误触的）
-  var defaultHotKey: HotKey? {
+  @MainActor var defaultHotKey: HotKey? {
     switch self {
     // 沿用用户的 Maccy 唤起键；默认值只在这个动作没有保存过快捷键时采用。
     case .clipboard: HotKey(keyCode: kVK_ANSI_J, modifiers: cmdKey)
@@ -684,7 +686,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   }
 
   /// 没存过 → 默认组合（新装时替这台 Mac 空着的默认键除外，E9）；存了空数据 → 已清除（nil）
-  var hotKey: HotKey? {
+  @MainActor var hotKey: HotKey? {
     get {
       resolve(withheld: Self.withheld()) { UserDefaults.standard.data(forKey: $0.prefsKey) }
     }
@@ -699,7 +701,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   /// 这台 Mac 上不取这个默认（没存过的当没设、不注册），快捷键页那一行橙字说明（withheldNote），要用自己设一个。
   /// **不写 `hotkey.<动作>`**：那是改过的键，会跟着导出 / 同步去别的 Mac 把对面的默认键清掉，导入、加入同步时又被抹掉。
   /// 自己设的、同步 / 导入来的键照样盖过它（存着的就用存着的）。升级上来的不碰。swallows 单测里换掉
-  static func seedNewInstall(
+  @MainActor static func seedNewInstall(
     _ defaults: UserDefaults = .standard, domainName: String? = Bundle.main.bundleIdentifier,
     swallows: (HotKey) -> Bool = { $0.swallowedLetter != nil }
   ) {
@@ -720,7 +722,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   }
 
   /// 上游默认键改位后，按当前键位重算受影响动作。自定快捷键及未改位动作的保护独立保留。
-  static func migrateWithheldDefaults(
+  @MainActor static func migrateWithheldDefaults(
     _ defaults: UserDefaults = .standard,
     swallows: (HotKey) -> Bool = { $0.swallowedLetter != nil }
   ) {
@@ -739,7 +741,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   }
 
   /// 快捷键页这一行的橙字（E9）：新装时替这台 Mac 空着、现在也还空着的，说为什么空着；换了布局、现在不吞字母了的给一句通用的
-  var withheldNote: String? {
+  @MainActor var withheldNote: String? {
     guard hotKey == nil, Self.withheld().contains(self), let key = defaultHotKey else {
       return nil
     }
@@ -786,7 +788,9 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   /// stored：各动作存的数据（nil = 没存过）。没存过取默认，但默认键已被别的动作自己设走时让给它、这个当没设：
   /// 改了默认键（A15 输入翻译 ⌘⇧I → ⌥T）以后，早先把 ⌥T 手动给了别的动作的人不该被新默认顶掉（抢先注册会让那个动作
   /// 每次启动都注册失败）。只比别的动作存下的值，不递归取默认。withheld：这台 Mac 上替用户空着的默认键（E9），没存过也当没设
-  func resolve(withheld: Set<HotKeyAction> = [], stored: (HotKeyAction) -> Data?) -> HotKey? {
+  @MainActor func resolve(withheld: Set<HotKeyAction> = [], stored: (HotKeyAction) -> Data?)
+    -> HotKey?
+  {
     let decode = { (data: Data) in try? JSONDecoder().decode(HotKey.self, from: data) }
     if let data = stored(self) { return decode(data) }
     guard !withheld.contains(self), let fallback = defaultHotKey,
@@ -800,7 +804,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
 
   /// 快捷键页、菜单栏、启动器、引导的分组（N13 / N15：同名同序），只列开着的功能（Feature；macOS 15 上没有启动台）。
   /// 每次现算：功能随时能在设置里开关
-  static var sections: [Section] {
+  @MainActor static var sections: [Section] {
     visibleSections(enabled: Feature.enabled)
   }
 
@@ -809,7 +813,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
 
   /// 单测喂集合：关着的功能的动作去掉、空了的节去掉；两个功能合一节的（剪贴板与启动器、截图与录制）只剩一个功能时，
   /// 节标题换成它的名字。三个功能合一节的（剪贴板、片段与启动器）关掉一个时剩下两个的名字连起来（「片段与启动器」）
-  static func visibleSections(enabled: Set<Feature>) -> [Section] {
+  @MainActor static func visibleSections(enabled: Set<Feature>) -> [Section] {
     allSections.compactMap { section in
       let actions = section.actions.filter { action in
         // 显式传入功能，避开 Swift 6.2.4 在 Release 优化下对集合方法引用的错误编译。
@@ -962,7 +966,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
 
   /// 种类色块里的符号：自画的功能图标（2026-10-30 拍板，mac 和 Windows 共用一套，见 SymbolImage）。
   /// 色块、菜单栏菜单、主界面、刘海岛、速查表都用它；截图工具栏、⌘K 里的同名按钮照旧是 SF Symbols（拍板 D2）
-  var symbol: String {
+  @MainActor var symbol: String {
     switch self {
     case .clipboard: "kitty.clipboard"
     case .launcher: "kitty.launcher"
@@ -1083,7 +1087,7 @@ extension UserDefaults {
   }
 }
 
-@Observable final class HotKeyCenter {
+@MainActor @Observable final class HotKeyCenter {
   /// 当前生效的组合（菜单显示用）
   private(set) var bindings: [HotKeyAction: HotKey] = [:]
   /// 注册失败的动作及 OSStatus（-9868：15.0/15.1 上只带 ⌥ 的组合；-9878：本进程重复）。
@@ -2060,7 +2064,7 @@ extension UserDefaults {
 
 /// 菜单开始 / 结束跟踪的通知接收者。菜单通知在主线程同步发出，@objc 方法按默认的 MainActor 隔离
 /// （Swift 6 对 @objc 入口有运行时隔离检查兜底），所以不用在闭包里把 note.object 标成 nonisolated(unsafe)（mac-native §3）
-private final class MenuTracking: NSObject {
+@MainActor private final class MenuTracking: NSObject {
   weak var center: HotKeyCenter?
 
   init(center: HotKeyCenter) { self.center = center }

@@ -30,7 +30,7 @@ import Foundation
 import OSLog
 import Observation
 
-@Observable final class NoteStore {
+@MainActor @Observable final class NoteStore {
   nonisolated enum Failure: Error, Equatable, CustomStringConvertible {
     /// 库是更新版本的 Kitty Tools 写的（带读到的版本号）：不认识的表结构不能当成旧版去读写
     case newer(Int)

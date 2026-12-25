@@ -188,7 +188,7 @@ enum Home {
   /// 每节末尾接那一节的 MenuExtra 里是动作的（开关不列：isOn 不是 nil 的）。插件的格子不分节，按原来的先后全收进最后一节
   /// 「插件」。再照 layout 藏、排、分不分组（arranged）。
   /// keys：各动作当前生效的快捷键（HotKeyCenter.bindings 的 display）；fresh：这一版新加、还没碰过的动作（WhatsNew），格子标小圆点
-  static func sections(
+  @MainActor static func sections(
     state: LauncherItem.ActionState, keys: [HotKeyAction: String], fresh: Set<HotKeyAction> = [],
     layout: Layout = Layout(), commands: [Tile] = []
   ) -> [Section] {
@@ -289,7 +289,7 @@ enum Home {
 
   /// 设置 › 通用 › 菜单栏 列的格子（纯函数）：这台系统上有的功能的全部动作（关着的也列，设置里灰着），分节同面板；
   /// 钉图那两项（有钉图时才有、不让藏）、unlisted 的不列。暂停 / 继续录制只在录着时出现，这里照样列（能先藏掉）
-  static func catalog(available: Set<Feature>, commands: [Tile] = []) -> [Group] {
+  @MainActor static func catalog(available: Set<Feature>, commands: [Tile] = []) -> [Group] {
     var groups: [Group] = []
     var plugins: [Tile] = []
     for section in HotKeyAction.visibleSections(enabled: available) {
@@ -460,7 +460,7 @@ enum Home {
   }
 }
 
-@Observable final class HomeModel {
+@MainActor @Observable final class HomeModel {
   private(set) var sections: [Home.Section]
   private(set) var offCount: Int
   /// 格子全被藏光了（不是功能全关着）：中间放一颗「编辑主界面…」

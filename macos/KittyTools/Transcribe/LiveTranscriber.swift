@@ -61,19 +61,22 @@ nonisolated enum LiveAudio {
   }
 
   /// 换好的样本 → 识别器的输入（开始时刻按 16 kHz 的采样点记）
-  @available(macOS 26, *)
-  static func input(_ pcm: [Int16], at sample: Int64) -> AnalyzerInput? {
-    guard !pcm.isEmpty,
-      let format = AVAudioFormat(
-        commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true),
-      let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count)),
-      let channel = buffer.int16ChannelData?[0]
-    else { return nil }
-    buffer.frameLength = AVAudioFrameCount(pcm.count)
-    pcm.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: pcm.count) }
-    return AnalyzerInput(
-      buffer: buffer, bufferStartTime: CMTime(value: sample, timescale: CMTimeScale(rate)))
-  }
+  #if compiler(>=6.2)
+    @available(macOS 26, *)
+    static func input(_ pcm: [Int16], at sample: Int64) -> AnalyzerInput? {
+      guard !pcm.isEmpty,
+        let format = AVAudioFormat(
+          commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true),
+        let buffer = AVAudioPCMBuffer(
+          pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count)),
+        let channel = buffer.int16ChannelData?[0]
+      else { return nil }
+      buffer.frameLength = AVAudioFrameCount(pcm.count)
+      pcm.withUnsafeBufferPointer { channel.update(from: $0.baseAddress!, count: pcm.count) }
+      return AnalyzerInput(
+        buffer: buffer, bufferStartTime: CMTime(value: sample, timescale: CMTimeScale(rate)))
+    }
+  #endif
 
   /// 一块的开始放在第几个采样点（纯函数，配单测）：按时刻（离 origin 多少秒）算，但不早于上一块的结尾、不早于 0——
   /// 分析器碰到和上一块重叠、往回走的时刻会整个停掉（实测「Audio input timestamp overlaps or precedes prior audio input」，
@@ -107,37 +110,39 @@ nonisolated struct LiveChunk: Sendable {
 
 /// 交给分析器的那一路输入：一块块按 LiveAudio.startSample 对齐到采样点、绝不和上一块重叠，小缝补静音接上
 /// （LiveAudio.fill）。状态在迭代器里（分析器自己拉，不在主线程、不加锁）
-@available(macOS 26, *)
-nonisolated struct LiveInputs: AsyncSequence, Sendable {
-  let chunks: AsyncStream<LiveChunk>
-  /// 时刻从哪里算起（主机时钟，秒）：分析器的时间轴从 0 附近开始
-  let origin: Double
-
-  struct AsyncIterator: AsyncIteratorProtocol {
-    var base: AsyncStream<LiveChunk>.Iterator
+#if compiler(>=6.2)
+  @available(macOS 26, *)
+  nonisolated struct LiveInputs: AsyncSequence, Sendable {
+    let chunks: AsyncStream<LiveChunk>
+    /// 时刻从哪里算起（主机时钟，秒）：分析器的时间轴从 0 附近开始
     let origin: Double
-    var end: Int64?
 
-    mutating func next() async -> AnalyzerInput? {
-      while let chunk = await base.next(isolation: #isolation) {
-        var start = LiveAudio.startSample(chunk.start, origin: origin, after: end)
-        var samples = chunk.samples
-        let fill = LiveAudio.fill(before: start, after: end)
-        if fill > 0 {
-          samples.insert(contentsOf: repeatElement(0, count: fill), at: 0)
-          start -= Int64(fill)
+    struct AsyncIterator: AsyncIteratorProtocol {
+      var base: AsyncStream<LiveChunk>.Iterator
+      let origin: Double
+      var end: Int64?
+
+      mutating func next() async -> AnalyzerInput? {
+        while let chunk = await base.next(isolation: #isolation) {
+          var start = LiveAudio.startSample(chunk.start, origin: origin, after: end)
+          var samples = chunk.samples
+          let fill = LiveAudio.fill(before: start, after: end)
+          if fill > 0 {
+            samples.insert(contentsOf: repeatElement(0, count: fill), at: 0)
+            start -= Int64(fill)
+          }
+          end = start + Int64(samples.count)
+          if let input = LiveAudio.input(samples, at: start) { return input }
         }
-        end = start + Int64(samples.count)
-        if let input = LiveAudio.input(samples, at: start) { return input }
+        return nil
       }
-      return nil
+    }
+
+    func makeAsyncIterator() -> AsyncIterator {
+      AsyncIterator(base: chunks.makeAsyncIterator(), origin: origin)
     }
   }
-
-  func makeAsyncIterator() -> AsyncIterator {
-    AsyncIterator(base: chunks.makeAsyncIterator(), origin: origin)
-  }
-}
+#endif
 
 /// 识别器时间轴上的时刻（离这次开始多少秒）→ 录下的文件里的时刻：录着的几段首尾相接，暂停的时间不算（纯函数，配单测）
 nonisolated struct LiveTimeline: Equatable, Sendable {
@@ -263,7 +268,9 @@ struct LiveHooks {
   @ObservationIgnored private var pipes: [Source: Pipe]
   /// 这次的时间从哪里算起（主机时钟，秒）：识别器的时间轴、LiveTimeline 都是离它多少秒
   @ObservationIgnored let origin = LiveTimeline.now
-  @ObservationIgnored private var analyzers: [SpeechAnalyzer] = []
+  #if compiler(>=6.2)
+    @ObservationIgnored private var analyzers: [SpeechAnalyzer] = []
+  #endif
   @ObservationIgnored private var readers: [Task<Void, Never>] = []
   @ObservationIgnored private var cancelled = false
 
@@ -318,55 +325,59 @@ struct LiveHooks {
   /// （第七轮体检 E17：开录后马上移除插件、放弃录制时，原来照样建分析器和读结果的任务——输入已经收掉、finish 又不再收尾，
   /// 它们一直挂到退出。所以每个 await 之后都看一眼）
   func start(locale preferred: Locale) async throws {
-    let resolved = await Transcriber.locale(for: preferred)
-    guard !cancelled else { return }
-    guard let locale = resolved else { throw Transcriber.Failure.unsupportedLanguage }
-    let ready = await Transcriber.isReady(locale)
-    guard !cancelled else { return }
-    guard ready else { throw Transcriber.Failure.needsDownload }
-    try await Transcriber.install(locale)  // 系统里有的只登记
-    guard !cancelled else { return }
-    self.locale = locale
-    for (source, pipe) in pipes {
-      let module = SpeechTranscriber(
-        locale: locale, transcriptionOptions: [],
-        reportingOptions: [.volatileResults, .fastResults],
-        attributeOptions: [.audioTimeRange])
-      // 回调里按 16 kHz 单声道 Int16 换好：识别器要的格式不是它就不开（实测是它，以后的系统变了才会走到这里）
-      guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-        format.sampleRate == LiveAudio.rate, format.channelCount == 1,
-        format.commonFormat == .pcmFormatInt16
-      else { throw Transcriber.Failure.failed(String(localized: "识别器要的声音格式变了")) }
+    #if compiler(>=6.2)
+      let resolved = await Transcriber.locale(for: preferred)
       guard !cancelled else { return }
-      let analyzer = SpeechAnalyzer(
-        modules: [module], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
-      try await analyzer.start(inputSequence: LiveInputs(chunks: pipe.stream, origin: origin))
-      // 开分析器的这一下里被 cancel 了：cancel 那时它还不在 analyzers 里，这里自己停掉
-      guard !cancelled else { return await analyzer.cancelAndFinishNow() }
-      analyzers.append(analyzer)
-      let speaker = labels ? Self.speaker(source) : nil
-      readers.append(
-        Task { [weak self] in
-          do {
-            for try await result in module.results {
-              guard let self else { return }
-              if result.isFinal {
-                var segment = Transcriber.segment(from: result)
-                segment.speaker = speaker
-                if !segment.text.isEmpty {
-                  for piece in Transcript.split(segment) { insert(piece, from: source) }
+      guard let locale = resolved else { throw Transcriber.Failure.unsupportedLanguage }
+      let ready = await Transcriber.isReady(locale)
+      guard !cancelled else { return }
+      guard ready else { throw Transcriber.Failure.needsDownload }
+      try await Transcriber.install(locale)  // 系统里有的只登记
+      guard !cancelled else { return }
+      self.locale = locale
+      for (source, pipe) in pipes {
+        let module = SpeechTranscriber(
+          locale: locale, transcriptionOptions: [],
+          reportingOptions: [.volatileResults, .fastResults],
+          attributeOptions: [.audioTimeRange])
+        // 回调里按 16 kHz 单声道 Int16 换好：识别器要的格式不是它就不开（实测是它，以后的系统变了才会走到这里）
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
+          format.sampleRate == LiveAudio.rate, format.channelCount == 1,
+          format.commonFormat == .pcmFormatInt16
+        else { throw Transcriber.Failure.failed(String(localized: "识别器要的声音格式变了")) }
+        guard !cancelled else { return }
+        let analyzer = SpeechAnalyzer(
+          modules: [module], options: .init(priority: .userInitiated, modelRetention: .whileInUse))
+        try await analyzer.start(inputSequence: LiveInputs(chunks: pipe.stream, origin: origin))
+        // 开分析器的这一下里被 cancel 了：cancel 那时它还不在 analyzers 里，这里自己停掉
+        guard !cancelled else { return await analyzer.cancelAndFinishNow() }
+        analyzers.append(analyzer)
+        let speaker = labels ? Self.speaker(source) : nil
+        readers.append(
+          Task { [weak self] in
+            do {
+              for try await result in module.results {
+                guard let self else { return }
+                if result.isFinal {
+                  var segment = Transcriber.segment(from: result)
+                  segment.speaker = speaker
+                  if !segment.text.isEmpty {
+                    for piece in Transcript.split(segment) { insert(piece, from: source) }
+                  }
+                  drafts[source] = nil
+                } else {
+                  let text = Transcript.clean(String(result.text.characters))
+                  drafts[source] = text.isEmpty ? nil : text
                 }
-                drafts[source] = nil
-              } else {
-                let text = Transcript.clean(String(result.text.characters))
-                drafts[source] = text.isEmpty ? nil : text
               }
+            } catch {
+              Log.record.error("边录边转出错：\(error.localizedDescription, privacy: .public)")
             }
-          } catch {
-            Log.record.error("边录边转出错：\(error.localizedDescription, privacy: .public)")
-          }
-        })
-    }
+          })
+      }
+    #else
+      throw Transcriber.Failure.unavailable
+    #endif
   }
 
   /// 定稿按开始时刻插进去（两路交错着来；截图自检也用它）。两路都录时去掉回声：「我」那句像「对方」的就不要
@@ -408,13 +419,15 @@ struct LiveHooks {
   func finish() async -> [Transcript.Segment] {
     guard !cancelled else { return [] }
     for pipe in pipes.values { pipe.continuation.finish() }
-    for analyzer in analyzers {
-      do {
-        try await analyzer.finalizeAndFinishThroughEndOfInput()
-      } catch {
-        Log.record.error("边录边转收尾出错：\(error.localizedDescription, privacy: .public)")
+    #if compiler(>=6.2)
+      for analyzer in analyzers {
+        do {
+          try await analyzer.finalizeAndFinishThroughEndOfInput()
+        } catch {
+          Log.record.error("边录边转收尾出错：\(error.localizedDescription, privacy: .public)")
+        }
       }
-    }
+    #endif
     for reader in readers { await reader.value }
     drafts = [:]
     // 边录边改还没改完的：最多再等 15 s（一句一般一两秒），到点停掉，没改的照原样存
@@ -493,7 +506,9 @@ struct LiveHooks {
     correcting?.cancel()
     queue = []
     for pipe in pipes.values { pipe.continuation.finish() }
-    for analyzer in analyzers { Task { await analyzer.cancelAndFinishNow() } }
+    #if compiler(>=6.2)
+      for analyzer in analyzers { Task { await analyzer.cancelAndFinishNow() } }
+    #endif
     for reader in readers { reader.cancel() }
   }
 }

@@ -16,14 +16,14 @@
 import AppKit
 import SwiftUI
 
-enum FlyCard {
+@MainActor enum FlyCard {
   enum Badge {
     case copied
     /// 存到的文件
     case saved(URL)
 
     /// 结果的一句话（旁白；减弱动态效果时不飞，刘海岛说这句）
-    var title: String {
+    @MainActor var title: String {
       switch self {
       case .copied: String(localized: "已复制截图")
       case .saved: String(localized: "已保存到「\(folder ?? "")」")
@@ -32,7 +32,7 @@ enum FlyCard {
 
     /// 存到的文件夹的显示名（访达里的名字：中文系统上 Desktop 是「桌面」，同保存 ▾ 菜单的「存储到「桌面」」；
     /// 快速保存的文件夹读存下的名字，第五轮体检 P2）
-    var folder: String? {
+    @MainActor var folder: String? {
       if case .saved(let url) = self {
         ScreenshotOutput.folderName(of: url.deletingLastPathComponent())
       } else {
@@ -42,7 +42,7 @@ enum FlyCard {
   }
 
   /// 一张飞行卡片的结局：复制 / 保存成功后 land，落地（或已落地）时弹出角标
-  @Observable final class Landing {
+  @MainActor @Observable final class Landing {
     fileprivate(set) var badge: Badge?
     /// 角标真的弹出来的那一刻（卡片落地且复制 / 保存成功；卡片已经滑走就不会调）：菜单栏图标跟着弹一下
     @ObservationIgnored var onShow: (() -> Void)?
@@ -330,7 +330,7 @@ enum FlyCard {
 }
 
 /// 弹道那一路的时钟：跟着屏幕刷新走（显示链接），t 到点了调 onDone。NSObject：显示链接要 @objc 的靶子
-private final class TossClock: NSObject {
+@MainActor private final class TossClock: NSObject {
   @Observable final class Time {
     var t = 0.0
   }
@@ -588,11 +588,15 @@ struct FlyCardBadge: View {
   }
 
   @ViewBuilder private var check: some View {
-    if #available(macOS 26, *) {
-      // drawOn 生效期间对勾藏着，一关掉就描出来
-      Image(systemName: "checkmark").symbolEffect(.drawOn, isActive: drawsOn && !drawn)
-    } else {
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        // drawOn 生效期间对勾藏着，一关掉就描出来
+        Image(systemName: "checkmark").symbolEffect(.drawOn, isActive: drawsOn && !drawn)
+      } else {
+        Image(systemName: "checkmark").symbolEffect(.bounce, value: drawn)
+      }
+    #else
       Image(systemName: "checkmark").symbolEffect(.bounce, value: drawn)
-    }
+    #endif
   }
 }

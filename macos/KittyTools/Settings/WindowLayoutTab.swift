@@ -255,7 +255,9 @@ private struct WindowLayoutActionMenu: View {
           if !actions.isEmpty {
             Menu(String(localized: WindowLayoutAction.groupResource(group))) {
               ForEach(actions) { action in
-                Button(action.displayTitleResource) { selection = action.rawValue }
+                Button(String(localized: action.displayTitleResource)) {
+                  selection = action.rawValue
+                }
               }
             }
           }

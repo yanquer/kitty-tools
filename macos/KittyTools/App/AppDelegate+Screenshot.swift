@@ -526,7 +526,7 @@ extension AppDelegate {
   /// 冻结帧里、能悬停和单击选中，截完还开着（遮罩当 key、被点时浮层不自动收起，OverlayPanel.isSelectingRegion）；
   /// 按 S 转长截图时才收起没固定的。截图翻译 / 识字（hidingPanels）照旧收起没固定的浮层；固定着的不收，照样截进去
   func beginCapture(
-    hidingPanels: Bool, _ select: @escaping () async -> (() async -> Void)?
+    hidingPanels: Bool, _ select: @escaping @MainActor () async -> (() async -> Void)?
   ) {
     guard !isCapturing, !isReadingSelection else {
       if isCapturing { NSSound.beep() }
@@ -593,7 +593,7 @@ extension AppDelegate {
   func frozenSelection<T>(
     _ feature: LocalizedStringResource, cursor: Result<ScreenshotCursor?, any Error>? = nil,
     hidesDesktopIcons: Bool? = nil,
-    _ select: ([ScreenCapture.Shot]) async -> T?
+    _ select: @MainActor ([ScreenCapture.Shot]) async -> T?
   ) async -> T? {
     guard screenRecordingAllowed(for: feature) else {
       await hotKeys.closeOpenMenu()

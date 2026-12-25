@@ -42,7 +42,11 @@ import OSLog
     started = false
   }
 
-  isolated deinit { stop() }
+  #if compiler(>=6.2)
+    isolated deinit { stop() }
+  #else
+    deinit { MainActor.assumeIsolated { stop() } }
+  #endif
 
   /// 只列普通应用；避免对本进程发辅助功能消息导致主线程等待自己。
   func applications() -> [NSRunningApplication] {

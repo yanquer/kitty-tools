@@ -24,7 +24,7 @@ import OSLog
 import Observation
 import SwiftUI
 
-@Observable final class Island {
+@MainActor @Observable final class Island {
   enum Tone {
     case success, info, warning, error
     /// 进行中：一直挂着，直到下一条替换它（60 s 兜底）
@@ -464,7 +464,7 @@ import SwiftUI
 
     /// 窗口尺寸：一次定死成最大的那个（那一张，boardHeight）+ 两侧耳朵与阴影余量——开那一张不改窗口大小，
     /// 改大小会卡一下（窗口服务器的 frame 变化和图层动画不在一个事务里）。开过一次那一张和一直这么高，常驻内存一样
-    var windowSize: CGSize {
+    @MainActor var windowSize: CGSize {
       switch self {
       case .notch(_, let notch):
         // 底下留 72：四周的渐进模糊往外晕 68（IslandBackdrop.spread；窗口不够大，那一圈在窗口边上就是一道切口）
@@ -802,7 +802,7 @@ import SwiftUI
   func showIfSlow<T>(
     _ title: LocalizedStringResource, symbol: String? = nil,
     after delay: Duration = .milliseconds(300),
-    _ work: () async -> T
+    _ work: @MainActor () async -> T
   ) async -> T {
     await Self.whenSlow(
       after: delay, notice: { [weak self] in self?.show(title, tone: .progress, symbol: symbol) },
@@ -811,7 +811,7 @@ import SwiftUI
 
   /// work 超过 delay 还没做完才调 notice（单测不建岛的窗口，直接测这个）
   static func whenSlow<T>(
-    after delay: Duration, notice: @escaping () -> Void, work: () async -> T
+    after delay: Duration, notice: @escaping () -> Void, work: @MainActor () async -> T
   ) async -> T {
     let pending = Task {
       try? await Task.sleep(for: delay)
@@ -1629,7 +1629,7 @@ extension Island.Action {
   }
 
   /// 重新打开本 App（产品体检 D5：屏幕录制授权后系统让重开，点了「稍后」的从这里重开）。不算打开类：点岛本身不会退出本 App
-  static var relaunch: Self {
+  @MainActor static var relaunch: Self {
     Self("重新打开本 App") {
       // 起不了「等退出后重新打开」的那个 sh 就不退（同 设置 › 通用 换语言后的「现在重新打开」）
       if (try? Updater.relaunch(Bundle.main.bundleURL)) != nil { NSApp.terminate(nil) }

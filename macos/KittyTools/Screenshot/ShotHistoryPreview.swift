@@ -4,7 +4,7 @@ import AppKit
 import OSLog
 
 /// 预览的图像、错误与游标独立于历史网格的选择。
-@Observable final class ShotHistoryPreview {
+@MainActor @Observable final class ShotHistoryPreview {
   private struct Request: Equatable {
     let id: UUID
     let version: Int

@@ -28,7 +28,7 @@ import AppKit
 import Observation
 import os
 
-@Observable final class SystemFocus {
+@MainActor @Observable final class SystemFocus {
   /// 只有一份（设置 › 刘海岛、设置 › 提醒都读它）；刘海岛由 AppDelegate 接上
   static let shared = SystemFocus()
 

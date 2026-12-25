@@ -17,7 +17,7 @@
 
 import Foundation
 
-enum ExchangeRates {
+@MainActor enum ExchangeRates {
   /// 一天的汇率：1 美元换 rates[代码] 那么多（代码是大写 ISO 4217）；date 是数据源那天（yyyy-MM-dd）
   nonisolated struct Table: Codable, Equatable, Sendable {
     var date: String

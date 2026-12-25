@@ -117,14 +117,14 @@ enum SettingsSubpage: String, CaseIterable, Identifiable {
   var location: String { "\(page.title) › \(String(localized: title))" }
 
   /// 这一页「恢复默认」管的键
-  var resetKeys: [String] {
+  @MainActor var resetKeys: [String] {
     SettingsReset.keys(of: SettingsItem.allCases.filter { $0.place == .subpage(self) })
   }
 }
 
 extension SettingsPage {
   /// 这一页「高级…」表单底栏的「恢复默认」管的键（空的就不放那个按钮）
-  var advancedResetKeys: [String] {
+  @MainActor var advancedResetKeys: [String] {
     SettingsReset.keys(
       of: SettingsItem.allCases.filter { $0.page == self && $0.place == .advanced })
   }

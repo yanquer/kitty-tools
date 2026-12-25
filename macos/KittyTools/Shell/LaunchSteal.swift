@@ -65,7 +65,7 @@ final class LaunchSteal {
 
   /// 全 App 一份：App 启动完的时刻、前台的先后、切桌面的时刻、本 App 自己最近收到的按键和鼠标按下。
   /// 第一次有面板拿键盘时装上、之后一直听（只记几个数，不轮询）
-  private enum Recent {
+  @MainActor private enum Recent {
     static var finished: [pid_t: TimeInterval] = [:]
     /// 最近几个前台 App（含本 App），最后一个是现在的
     static var fronts: [NSRunningApplication] = []

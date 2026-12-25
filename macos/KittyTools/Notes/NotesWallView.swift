@@ -523,7 +523,7 @@ private struct WallDrag: Equatable {
 
 /// 不被看着的几样（见 NotesWall.spot）：滚到哪、墙多宽、可见区多高、墙顶上那一条多高（编辑卡那块纸的起点终点用，
 /// WallBoard 量到了写进来）；编辑卡开着没有（卡片的悬停看它：鼠标进来那一刻才问，编辑卡开 / 关时不用把每张卡片都重画一遍）
-final class WallSpot {
+@MainActor final class WallSpot {
   var scrollY: CGFloat = 0
   var width: CGFloat = 0
   var viewport: CGFloat = 0
@@ -545,7 +545,7 @@ private struct PaperFrame: ViewModifier {
 
 /// 编辑卡那块纸的状态：哪条便签（颜色是打开时记下的，它没了时用）、从哪长出来（nil = 中央略小一圈）、收回中没有、
 /// 缩到哪（nil = 中央略小一圈、淡掉）。每打开一次一个新的编号：收回的动画放完时认的是它（这时又打开了别的就不拆）
-private struct WallSheet {
+@MainActor private struct WallSheet {
   let id: String
   let color: Int
   let from: CGRect?

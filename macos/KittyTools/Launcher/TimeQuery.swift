@@ -16,7 +16,7 @@
 
 import Foundation
 
-enum TimeQuery {
+@MainActor enum TimeQuery {
   /// 城市（和只有一个时区的几个国家）：中文名、英文名（各自第一个是显示的名字）→ 时区
   private static let places: [(zh: [String], en: [String], zone: String)] = [
     (

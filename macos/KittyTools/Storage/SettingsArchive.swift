@@ -32,7 +32,7 @@ import CommonCrypto
 import CryptoKit
 import Foundation
 
-struct SettingsArchive: Codable, Equatable {
+@MainActor struct SettingsArchive: Codable, Equatable {
   /// 能分开勾选的七类（顺序即导出、导入表单里的顺序）
   enum Section: String, CaseIterable, Identifiable {
     case preferences, hotkeys, services, engines, clips, vocabulary, notes

@@ -13,7 +13,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-enum SystemControl {
+@MainActor enum SystemControl {
   enum Action: Equatable {
     case command(SystemCommand)
     // 下面四个的对象是 App 的路径（bundleURL）或宗卷的路径

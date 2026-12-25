@@ -7,7 +7,7 @@
 
 import AppKit
 
-final class ShotCountdown {
+@MainActor final class ShotCountdown {
   private nonisolated enum Event { case tick, now, cancel }
 
   private let seconds: Int

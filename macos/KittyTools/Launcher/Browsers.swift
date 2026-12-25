@@ -7,7 +7,7 @@
 
 import AppKit
 
-enum Browsers {
+@MainActor enum Browsers {
   struct Browser: Hashable, Identifiable {
     enum Format { case chromium, safari, firefox }
 
@@ -26,7 +26,7 @@ enum Browsers {
   /// com.operasoftware.Opera、Chromium（~/Library/Application Support 下的目录名）。其余按各家文档：Chrome Beta / Canary
   /// 的目录见 chromium.org「User Data Directory」，Edge Beta / Dev / Canary 见微软「原生消息」文档里的目录，Arc 在
   /// Arc/User Data，Firefox 的配置在 Firefox/Profiles（Mozilla 支持文档「配置文件」）
-  static let all: [Browser] = [
+  nonisolated static let all: [Browser] = [
     Browser(
       id: "safari", name: "Safari", bundleID: "com.apple.Safari", format: .safari,
       directory: "Library/Safari"),
@@ -51,7 +51,7 @@ enum Browsers {
     chromium("edge-canary", "Edge Canary", "com.microsoft.edgemac.Canary", "Microsoft Edge Canary"),
   ]
 
-  private static func chromium(
+  nonisolated private static func chromium(
     _ id: String, _ name: String, _ bundleID: String, _ directory: String
   ) -> Browser {
     Browser(

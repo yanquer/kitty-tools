@@ -37,7 +37,11 @@ import SwiftUI
     model.onRetry = { [weak self] in self?.reload() }
   }
 
-  isolated deinit { stop() }
+  #if compiler(>=6.2)
+    isolated deinit { stop() }
+  #else
+    deinit { MainActor.assumeIsolated { stop() } }
+  #endif
 
   /// 功能启用时只启动焦点观察，不建面板或截取缩略图。
   func start() { catalog.start() }

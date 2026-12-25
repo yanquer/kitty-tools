@@ -74,18 +74,18 @@ enum InterfaceLanguage: String, CaseIterable, Identifiable {
   }
 
   /// 启动时存的那一项（Main 里记下）：这次运行的语言是按它定的
-  static var storedAtLaunch = InterfaceLanguage.system
+  @MainActor static var storedAtLaunch = InterfaceLanguage.system
 
   /// 这次运行里改过、而且换成的语言和现在的不一样：要重新打开才生效。只看「改过没有」，不拿系统语言硬算——
   /// 单测宿主、用参数指定语言启动的，界面语言本来就和偏好推出来的不一样
-  static var needsRelaunch: Bool {
+  @MainActor static var needsRelaunch: Bool {
     stored != storedAtLaunch
       && resolved(stored, system: systemLanguages, localizations: Bundle.main.localizations)
         != running
   }
 
   /// 这次启动替用户定成了中文（Main 里记下，「已更新到」那座岛读）
-  static var keptChinese = false
+  @MainActor static var keptChinese = false
 
   /// 升级保持中文（Main 里、第一次取字之前调一次）：带英文的版本第一次打开、是升级（看过别的版本）、没自己选过语言、
   /// 按系统会落到英文 → 定成简体中文，返回 true。不管定没定，记下「第一次打开过了」，以后不再做

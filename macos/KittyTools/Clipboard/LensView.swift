@@ -11,7 +11,7 @@
 import AppKit
 import SwiftUI
 
-enum Lens {
+@MainActor enum Lens {
   /// 行头（= ClipRowView.height）、元信息行、底
   static let head: CGFloat = 40
   static let meta: CGFloat = 22
@@ -102,7 +102,7 @@ enum Lens {
 
 extension AttributedString {
   /// 给搜索词的每个命中加黄底（比较口径同搜索：不分大小写、全半角、变音符号）
-  mutating func highlight(_ query: String) {
+  @MainActor mutating func highlight(_ query: String) {
     for token in Search.tokens(query) {
       var start = startIndex
       while start < endIndex, let range = self[start...].range(of: token, options: Search.options) {

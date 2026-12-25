@@ -30,7 +30,7 @@ enum KeyTarget: Hashable {
   /// 快捷键页「鼠标按键」那一节在录一颗鼠标键（issue #92；不经这个录制框，只借「同一时刻只录一个、录的时候热键停着」）
   case mouse
 
-  var title: String {
+  @MainActor var title: String {
     switch self {
     case .global(let action): action.title
     case .shot(let key): key.title
@@ -41,7 +41,7 @@ enum KeyTarget: Hashable {
   }
 
   /// 现在的键（nil = 没设 / 清除了）
-  var current: HotKey? {
+  @MainActor var current: HotKey? {
     switch self {
     case .global(let action): action.hotKey
     case .shot(let key): key.key()
@@ -51,7 +51,7 @@ enum KeyTarget: Hashable {
     }
   }
 
-  var defaultKey: HotKey? {
+  @MainActor var defaultKey: HotKey? {
     switch self {
     case .global(let action): action.defaultHotKey
     case .shot(let key): key.defaultKey

@@ -13,7 +13,7 @@ import AppKit
 import ApplicationServices
 import FinderSync
 
-enum Permissions {
+@MainActor enum Permissions {
   /// 提示里「去系统设置授权」按钮要打开的那一项
   enum Kind: CaseIterable {
     case accessibility, screenRecording, filesAndFolders, automation, fullDiskAccess, microphone
@@ -57,7 +57,7 @@ enum Permissions {
     }
 
     /// 这台 Mac 给没给（不弹框）；nil = 查不了（自动化按 App 各问各的、文件夹和完全磁盘访问没有总的状态）
-    var isGranted: Bool? {
+    @MainActor var isGranted: Bool? {
       switch self {
       case .accessibility: Permissions.isAccessibilityTrusted
       case .screenRecording: Permissions.isScreenRecordingAllowed

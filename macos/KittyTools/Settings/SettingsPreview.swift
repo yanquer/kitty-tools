@@ -26,7 +26,7 @@ enum PreviewScene: Equatable {
 }
 
 /// 这一页停着的是哪一行：进来马上换，出去 0.3 s 后才回到静止帧（行和行之间滑过不闪）
-@Observable final class PreviewFocus {
+@MainActor @Observable final class PreviewFocus {
   private(set) var scene: PreviewScene?
   @ObservationIgnored private var leaving: Task<Void, Never>?
 

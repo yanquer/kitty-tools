@@ -894,7 +894,7 @@ enum Prefs {
   /// 另存的那份上次没存成的原因（「另存一份到」下面的橙字）；存成了、换了文件夹就删掉这个键
   nonisolated static let settingsBackupFolderProblem = "settingsBackupFolderProblem"
 
-  static func registerDefaults() { UserDefaults.standard.register(defaults: defaults) }
+  @MainActor static func registerDefaults() { UserDefaults.standard.register(defaults: defaults) }
 
   /// 新装才明写的几项（2026-11-27 产品体检 A7、C2；时机、条件同 Feature.seedNewInstall：registerDefaults 之前，没看过任何一版、
   /// 引导也没开过，只补没存过的）。注册的默认值不动——导出、同步里「没有这一项 = 默认值」，各台不同会把没动过的设置悄悄换掉；
@@ -905,7 +905,7 @@ enum Prefs {
   ///   老 Mac 的 Chrome 书签关掉。Safari 要完全磁盘访问权限，没给时启动器里提示一次（LauncherModel.safariAccessItem）。
   ///   只在新装时问一次默认浏览器；
   /// - 截图翻译盖回原图（2026-12-16 拍板 1：#74 要的就是这个；注册的 false 不动，升级上来没拨过的照旧在浮窗里看）
-  static func seedNewInstall(
+  @MainActor static func seedNewInstall(
     _ defaults: UserDefaults = .standard, domainName: String? = Bundle.main.bundleIdentifier,
     defaultBrowser: () -> String? = { Browsers.defaultBrowser()?.id }
   ) {
@@ -923,7 +923,7 @@ enum Prefs {
   }
 
   /// 各项设置的默认值（registerDefaults 注册的就是它）
-  static var defaults: [String: Any] {
+  @MainActor static var defaults: [String: Any] {
     [
       appearance: AppAppearance.system.rawValue,
       accent: AccentChoice.system.rawValue,
@@ -1305,7 +1305,7 @@ enum Prefs {
   /// 启动台原来的总开关 launchpadEnabled 挪进功能开关 feature.launchpad（只在新键没存过时，删掉旧键）；
   /// 常驻缩略图的布尔开关 screenshotShelf 升成「截完图放哪」三选一（晾衣绳拍板 B1，只在新键没存过、旧键关着时）；
   /// 截图历史的上限从旧键（字节）换进新键（MB，只在新键没存过时；0 照旧是不限），删掉旧键
-  static func migrate(
+  @MainActor static func migrate(
     _ defaults: UserDefaults = .standard, domainName: String? = Bundle.main.bundleIdentifier
   ) {
     // 只看用户自己存过的值（registerDefaults 给的默认不在持久域里）

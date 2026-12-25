@@ -21,7 +21,13 @@ import VisionKit
 
   static func analysis(of image: CGImage) async throws -> ImageAnalysis? {
     guard isSupported else { return nil }
-    return try await analyzer.analyze(
+    return try await scan(image, using: analyzer)
+  }
+
+  nonisolated static func scan(_ image: CGImage, using analyzer: ImageAnalyzer) async throws
+    -> sending ImageAnalysis
+  {
+    try await analyzer.analyze(
       image, orientation: .up, configuration: ImageAnalyzer.Configuration([.text]))
   }
 }

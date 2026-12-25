@@ -7,7 +7,7 @@
 
 import AppKit
 
-enum MenuBarSpacing {
+@MainActor enum MenuBarSpacing {
   enum Level: String, CaseIterable, Sendable {
     case standard, compact, tighter, tightest
 

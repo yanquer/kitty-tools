@@ -94,46 +94,62 @@ nonisolated enum AppleTranslation {
     guard let from = request.from ?? Lang.detect(request.text) else {
       throw TranslateError(message: "认不出原文是什么语言，在浮窗顶上选一下源语言")
     }
-    let source = Locale.Language(identifier: from.rawValue)
-    let target = Locale.Language(identifier: request.to.rawValue)
-    let availability: LanguageAvailability.Status? =
-      mode == .online ? nil : await LanguageAvailability().status(from: source, to: target)
-    let installed: Bool
-    if #available(macOS 26, *) { installed = availability == .installed } else { installed = false }
+    #if compiler(>=6.2)
+      let source = Locale.Language(identifier: from.rawValue)
+      let target = Locale.Language(identifier: request.to.rawValue)
+      let availability: LanguageAvailability.Status? =
+        mode == .online ? nil : await LanguageAvailability().status(from: source, to: target)
+      let installed: Bool
+      if #available(macOS 26, *) {
+        installed = availability == .installed
+      } else {
+        installed = false
+      }
+    #else
+      let installed = false
+    #endif
     guard mode.usesOffline(languagesInstalled: installed) else {
       Log.translate.notice("system_translate id=\(id, privacy: .public) route=online")
       return try await AppleOnlineTranslation.translate(request, from: from, id: id)
     }
-    guard #available(macOS 26, *) else {
-      throw TranslateError.config("系统离线翻译要 macOS 26 或更新，可以在设置中选择自动或在线")
-    }
-    guard availability == .installed else {
-      if availability == .unsupported {
-        throw TranslateError(message: "系统离线翻译不支持\(from.title)译\(request.to.title)")
+    #if compiler(>=6.2)
+      guard #available(macOS 26, *) else {
+        throw TranslateError.config("系统离线翻译要 macOS 26 或更新，可以在设置中选择自动或在线")
       }
-      throw TranslateError.config(
-        "系统离线翻译需要下载\(from.title)和\(request.to.title)：到 系统设置 › 通用 › 语言与地区 › 翻译语言 里下载，或选择自动、在线模式")
-    }
-    try Task.checkCancellation()
-    Log.translate.notice("system_translate id=\(id, privacy: .public) route=offline")
-    let session = TranslationSession(installedSource: source, target: target)
-    do {
-      return try await session.translate(request.text).targetText
-    } catch is CancellationError {
-      throw CancellationError()
-    } catch {
-      throw TranslateError(message: "系统翻译出错：\(error.localizedDescription)")
-    }
+      guard availability == .installed else {
+        if availability == .unsupported {
+          throw TranslateError(message: "系统离线翻译不支持\(from.title)译\(request.to.title)")
+        }
+        throw TranslateError.config(
+          "系统离线翻译需要下载\(from.title)和\(request.to.title)：到 系统设置 › 通用 › 语言与地区 › 翻译语言 里下载，或选择自动、在线模式")
+      }
+      try Task.checkCancellation()
+      Log.translate.notice("system_translate id=\(id, privacy: .public) route=offline")
+      let session = TranslationSession(installedSource: source, target: target)
+      do {
+        return try await session.translate(request.text).targetText
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch {
+        throw TranslateError(message: "系统翻译出错：\(error.localizedDescription)")
+      }
+    #else
+      throw TranslateError.config("系统离线翻译要 macOS 26 或更新，可以在设置中选择自动或在线")
+    #endif
   }
 
   /// 自动模式的浮窗缓存按实际可用引擎区分，语言包装卸后会重新选路。
   static func automaticRoute(for request: TranslateRequest) async -> Mode {
-    guard #available(macOS 26, *) else { return .online }
-    guard let from = request.from ?? Lang.detect(request.text) else { return .automatic }
-    let source = Locale.Language(identifier: from.rawValue)
-    let target = Locale.Language(identifier: request.to.rawValue)
-    return await LanguageAvailability().status(from: source, to: target) == .installed
-      ? .offline : .online
+    #if compiler(>=6.2)
+      guard #available(macOS 26, *) else { return .online }
+      guard let from = request.from ?? Lang.detect(request.text) else { return .automatic }
+      let source = Locale.Language(identifier: from.rawValue)
+      let target = Locale.Language(identifier: request.to.rawValue)
+      return await LanguageAvailability().status(from: source, to: target) == .installed
+        ? .offline : .online
+    #else
+      return .online
+    #endif
   }
 }
 

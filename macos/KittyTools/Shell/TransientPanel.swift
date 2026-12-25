@@ -6,7 +6,7 @@
 
 import AppKit
 
-final class TransientPanel {
+@MainActor final class TransientPanel {
   /// 现在这块；没建过、已经放掉时是 nil。只想对开着的那块做点什么时读它（open 会建）
   private(set) var panel: OverlayPanel?
   private let make: () -> OverlayPanel

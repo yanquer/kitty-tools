@@ -76,7 +76,7 @@ enum VideoExport {
   }
 
   /// 存成什么名字：和视频同名换扩展名（「录屏 <开录时刻>.gif」，重名加序号），存进 directory
-  static func target(for video: URL, in directory: URL) -> URL {
+  @MainActor static func target(for video: URL, in directory: URL) -> URL {
     ScreenRecorder.savedURL(for: video, in: directory, ext: "gif")
   }
 
@@ -102,7 +102,7 @@ enum VideoExport {
     do {
       try await verifySource(video, expected: expectedRevision)
       let asset = AVURLAsset(url: video)
-      guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+      guard let track = try await asset.mediaTracks(.video).first else {
         throw Failure(String(localized: "视频里没有画面"))
       }
       let (pixels, range) = try await track.load(.naturalSize, .timeRange)
@@ -246,20 +246,20 @@ enum VideoExport {
   /// 先写隐藏的临时名、做完再改名（export）；改名时 target 被占了就照 compressedTarget 再起一个。
   /// 返回最后存成的文件。取消（卡片被关掉）抛 CancellationError，压不成抛错
   @discardableResult
-  static func compress(
+  @MainActor static func compress(
     _ video: URL, to target: URL, defaults: UserDefaults = .standard,
     expectedRevision: String? = nil,
     progress: @escaping (Int) -> Void
   ) async throws -> URL {
     try await verifySource(video, expected: expectedRevision)
     let asset = AVURLAsset(url: video)
-    guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+    guard let track = try await asset.mediaTracks(.video).first else {
       throw Failure(String(localized: "视频里没有画面"))
     }
     let pixels = try await track.load(.naturalSize)
     let seconds = try await asset.load(.duration).seconds
     var audio = 0.0
-    for track in try await asset.loadTracks(withMediaType: .audio) {
+    for track in try await asset.mediaTracks(.audio) {
       audio += Double(try await track.load(.estimatedDataRate))
     }
     let bytes = (try? video.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
@@ -285,7 +285,7 @@ enum VideoExport {
   /// 或者 AVAssetReader / AVAssetWriter 只重编开头那一个 GOP。挑名字、改名在主线程碰保存目录（同 compress，第四轮体检
   /// F4 那类网络盘卡住的问题原来就有），要挪就把「起名 + 改名」放进 @concurrent，照 ScreenRecorder.move
   @discardableResult
-  static func trim(
+  @MainActor static func trim(
     _ video: URL, range: CMTimeRange, to target: URL, defaults: UserDefaults = .standard,
     expectedRevision: String? = nil, progress: @escaping (Int) -> Void
   ) async throws -> URL {
@@ -307,7 +307,7 @@ enum VideoExport {
   /// 中途退出 / 闪退在保存目录里留一个打不开的「压缩版」）；改名时 target 被占了用 retarget 另起一个（moveItem 不覆盖）。
   /// 临时文件的路径写的时候记在 defaults 里（Prefs.compressingFiles，同录制的「进行中」），做完、失败、取消都划掉；
   /// 中途退出没划掉的下次启动时删（removePartials）。取消抛 CancellationError；都会删掉写了一半的临时文件
-  private static func export(
+  @MainActor private static func export(
     _ session: AVAssetExportSession, video: URL, expectedRevision: String?, as type: AVFileType, to target: URL, partial name: String,
     defaults: UserDefaults, progress: @escaping (Int) -> Void, retarget: () -> URL
   ) async throws -> URL {
@@ -403,7 +403,7 @@ enum VideoExport {
 /// 进度岛（百分比 + 细进度条）、岛上的「取消」、做完的结果岛同一份——原来都挂在卡片上，卡片 6 秒滑走就找不到了，
 /// 历史和绳子上也没有。同一段录屏同时只做一件：再点只让岛把正在做的那件再说一次，不重复开。
 /// 名字和符号全 App 一个（ShelfCard.Command 的叫法、ShelfCard 的符号）
-enum VideoJob: Hashable {
+@MainActor enum VideoJob: Hashable {
   case gif, compress
   /// 留下 range 那一段（VideoTrimWindow 选的）
   case trim(CMTimeRange)
@@ -580,7 +580,7 @@ enum VideoJob: Hashable {
               fraction: Double(percent) / 100)
           }
           // 封面换成修剪版自己的最后一帧（剪掉了结尾的话原来那张对不上）；取不到用原来那张
-          let pixels = try? await AVURLAsset(url: saved).loadTracks(withMediaType: .video).first?
+          let pixels = try? await AVURLAsset(url: saved).mediaTracks(.video).first?
             .load(.naturalSize)
           let cover = await ScreenRecorder.poster(of: saved, pixels: pixels ?? .zero) ?? poster
           let kept = Int(range.duration.seconds.rounded())

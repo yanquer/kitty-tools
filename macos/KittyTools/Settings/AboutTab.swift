@@ -22,7 +22,7 @@ struct AboutTab: View {
       var textEn: String? = nil
 
       /// 界面语言那一份
-      var localizedText: String { AboutTab.localized(text, english: textEn) }
+      @MainActor var localizedText: String { AboutTab.localized(text, english: textEn) }
       var localizedScope: String { String(localized: String.LocalizationValue(scope)) }
     }
 
@@ -34,7 +34,7 @@ struct AboutTab: View {
     var id: String { version }
 
     /// 界面语言那一份（刘海岛「已更新到 x」也读它）
-    var localizedSummary: String { AboutTab.localized(summary, english: summaryEn) }
+    @MainActor var localizedSummary: String { AboutTab.localized(summary, english: summaryEn) }
   }
 
   /// 更新日志的一段字：英文界面用英文那份，没有（或是空的）就用中文
@@ -388,7 +388,7 @@ struct AboutTab: View {
   private func link(_ title: LocalizedStringResource, _ action: @escaping () async -> Void)
     -> some View
   {
-    Button(title) { Task { await action() } }
+    Button(String(localized: title)) { Task { await action() } }
       .buttonStyle(.plain).foregroundStyle(Style.brandInk).pointerStyle(.link)
   }
 }

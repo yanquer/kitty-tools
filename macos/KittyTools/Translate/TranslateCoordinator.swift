@@ -15,7 +15,7 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
-@Observable final class TranslateCoordinator {
+@MainActor @Observable final class TranslateCoordinator {
   enum CardState: Equatable {
     /// 没翻：服务折叠着，这次会话不自动翻译，点开才翻（expand）
     case idle

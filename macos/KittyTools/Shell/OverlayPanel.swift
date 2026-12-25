@@ -182,15 +182,17 @@ final class OverlayPanel: NSPanel {
 
   /// 材质底：返回窗口的 contentView 和放内容的那一层（面板和退场淡出的替身用同一份；程序坞预览的面板也用它，2026-10-22）
   static func makeBackground() -> (root: NSView, background: NSView) {
-    if #available(macOS 26, *) {
-      // 液态玻璃：圆角交给玻璃（不用 maskImage、PanelRim 不画），内容进它的 contentView（玻璃用 Auto Layout 撑满）
-      // 图层按同一个圆角再裁一遍（macOS 27 当 key 时圆角外的黑边，见 NSGlassEffectView.clipped）
-      let glass = NSGlassEffectView.clipped(cornerRadius: Style.Radius.panel)
-      let background = GlassUnderlay()  // 垫一层底：玻璃「透明」时字压不住背后（Style.panelUnderlay）
-      background.autoresizingMask = [.width, .height]  // 自动缩放掩码和玻璃撑满它的约束一致、不打架
-      glass.contentView = background
-      return (glass, background)
-    }
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        // 液态玻璃：圆角交给玻璃（不用 maskImage、PanelRim 不画），内容进它的 contentView（玻璃用 Auto Layout 撑满）
+        // 图层按同一个圆角再裁一遍（macOS 27 当 key 时圆角外的黑边，见 NSGlassEffectView.clipped）
+        let glass = NSGlassEffectView.clipped(cornerRadius: Style.Radius.panel)
+        let background = GlassUnderlay()  // 垫一层底：玻璃「透明」时字压不住背后（Style.panelUnderlay）
+        background.autoresizingMask = [.width, .height]  // 自动缩放掩码和玻璃撑满它的约束一致、不打架
+        glass.contentView = background
+        return (glass, background)
+      }
+    #endif
     // 系统毛玻璃底：state 必须 .active，本 App 从不激活，跟随窗口状态会一直是灰的非激活外观
     let effect = NSVisualEffectView()
     effect.material = .popover
@@ -1154,7 +1156,9 @@ private final class PanelHost<Content: View>: NSHostingView<PanelRoot<Content>> 
   var firstMouse = false
 
   // Swift 6.3.3 的 EarlyPerfInliner 在 Release 下处理泛型宿主的合成析构时会崩溃。
-  nonisolated deinit {}
+  #if compiler(>=6.2)
+    nonisolated deinit {}
+  #endif
 
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
     firstMouse || super.acceptsFirstMouse(for: event)

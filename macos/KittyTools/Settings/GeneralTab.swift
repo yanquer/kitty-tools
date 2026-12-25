@@ -635,7 +635,7 @@ struct PermissionStatus: View {
 
   var body: some View {
     HStack(spacing: 10) {
-      if !granted { Button(button, action: grant) }
+      if !granted { Button(String(localized: button), action: grant) }
       Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
         .font(.system(size: 16, weight: .medium))
         .foregroundStyle(Color(nsColor: granted ? .systemGreen : .systemOrange))
@@ -807,10 +807,10 @@ private struct AccentPicker: View {
 
 /// 外观：改 NSApp.appearance，没自己定外观的窗口（浮层毛玻璃、设置窗、菜单栏菜单、欢迎引导）立刻跟着变；
 /// 截图 HUD（vibrantDark）、刘海岛（纯黑）、飞行卡片本来就固定深色，不受影响（mac-whisker §2）
-enum AppAppearance: String, CaseIterable, Identifiable {
+@MainActor enum AppAppearance: String, CaseIterable, Identifiable {
   case system, light, dark
 
-  var id: String { rawValue }
+  nonisolated var id: String { rawValue }
 
   var title: String {
     switch self {
@@ -903,7 +903,7 @@ private struct FeatureGate: ViewModifier {
 }
 
 /// 登录时打开（登录项）：SMAppService.mainApp，系统设置里显示为本 App；通用页开关和欢迎引导第二屏的勾选框共用
-enum LaunchAtLogin {
+@MainActor enum LaunchAtLogin {
   /// 从 DMG（/Volumes/…）或 App Translocation 的随机只读路径运行时不注册：登录项会指向一个很快就失效的位置
   static var isInstalled: Bool {
     let path = Bundle.main.bundlePath

@@ -77,7 +77,9 @@ import ScreenCaptureKit
 
   // MARK: 截
 
-  @concurrent private static func capture(_ id: CGWindowID, maxPixels: CGSize) async -> CGImage? {
+  @concurrent nonisolated private static func capture(_ id: CGWindowID, maxPixels: CGSize) async
+    -> CGImage?
+  {
     guard let full = WindowServer.capture(id), !isBlank(full) else { return nil }
     return scaled(full, toFit: maxPixels)
   }
@@ -86,8 +88,7 @@ import ScreenCaptureKit
     -> CGImage?
   {
     guard
-      let content = try? await SCShareableContent.excludingDesktopWindows(
-        false, onScreenWindowsOnly: true),
+      let content = try? await ScreenCapture.shareableContent(onScreenWindowsOnly: true),
       let window = content.windows.first(where: { $0.windowID == id })
     else { return nil }
     let size = fitted(
@@ -97,7 +98,7 @@ import ScreenCaptureKit
     configuration.height = Int(size.height)
     configuration.showsCursor = false
     configuration.ignoreShadowsSingleWindow = true
-    return try? await SCScreenshotManager.captureImage(
+    return try? await ScreenCapture.captureImage(
       contentFilter: SCContentFilter(desktopIndependentWindow: window),
       configuration: configuration)
   }

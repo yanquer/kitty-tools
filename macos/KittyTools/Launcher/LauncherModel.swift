@@ -36,7 +36,7 @@ import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 
-@Observable final class LauncherModel {
+@MainActor @Observable final class LauncherModel {
   var query = "" {
     didSet {
       typedAt = ProcessInfo.processInfo.systemUptime
@@ -165,7 +165,7 @@ import UniformTypeIdentifiers
     var failure: String?
 
     /// 跑完：换上脚本写出来的（没收拾过的）输出——粘贴、复制的纯文字，显示开头一截（先按回车收好再数字数，数的是看得见的行）
-    mutating func show(_ raw: String) {
+    @MainActor mutating func show(_ raw: String) {
       text = ScriptCommand.payload(raw)
       let lines = ScriptCommand.carriageReturns(raw)
       let head = lines.prefix(LauncherModel.outputDisplayLimit)
@@ -175,7 +175,7 @@ import UniformTypeIdentifiers
 
     /// 跑着（一秒四次）：只排最后一截，从一行的开头起（第 1 批评审：每次把 1 MB 全收拾一遍、排 10 万字，主线程跟不上）；
     /// 纯文字跑完再算
-    mutating func showLive(_ raw: String) {
+    @MainActor mutating func showLive(_ raw: String) {
       var tail = raw.suffix(LauncherModel.liveDisplayLimit)
       if tail.startIndex != raw.startIndex, let newline = tail.firstIndex(where: \.isNewline) {
         tail = tail[tail.index(after: newline)...]

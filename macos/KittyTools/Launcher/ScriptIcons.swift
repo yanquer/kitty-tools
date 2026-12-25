@@ -14,7 +14,7 @@ import CryptoKit
 import ImageIO
 import SwiftUI
 
-@Observable final class ScriptIcons {
+@MainActor @Observable final class ScriptIcons {
   static let shared = ScriptIcons()
   private(set) var images: [String: NSImage] = [:]
   private(set) var failures: [String: String] = [:]
@@ -121,7 +121,7 @@ import SwiftUI
   }
 
   /// 某个文件 / 文件夹在访达里的图标，画成 96 像素的小图（文件可能在网络盘上，不在主线程取）
-  @concurrent static func fileIcon(_ path: String) async -> CGImage? {
+  @concurrent nonisolated static func fileIcon(_ path: String) async -> CGImage? {
     guard
       let icon = (try? URL(filePath: path).resourceValues(forKeys: [.effectiveIconKey]))?
         .effectiveIcon as? NSImage
@@ -132,7 +132,7 @@ import SwiftUI
 
   /// 本地图片：在不在、多大、是不是图片。符号链接看它指向的，只读普通文件（管道、设备一读就卡住），最多读上限 + 1 字节
   /// （看到的大小和真读的时候可能不一样）
-  @concurrent static func readLocal(_ path: String) async -> Result<Data, Failure> {
+  @concurrent nonisolated static func readLocal(_ path: String) async -> Result<Data, Failure> {
     let name = (path as NSString).lastPathComponent
     let url = URL(filePath: path).resolvingSymlinksInPath()
     guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
@@ -154,7 +154,9 @@ import SwiftUI
   }()
 
   /// 网址图标：缓存里有就用缓存；没有就下载一次（https、整次 10 秒、边收边数不超过 1 MB、是图片）存进缓存
-  @concurrent static func fetch(_ address: String, cache: URL) async -> Result<Data, Failure> {
+  @concurrent nonisolated static func fetch(_ address: String, cache: URL) async -> Result<
+    Data, Failure
+  > {
     let file = cache.appending(path: cacheName(address))
     if let data = try? Data(contentsOf: file), data.count <= remoteLimit, isImage(data) {
       return .success(data)
@@ -198,7 +200,7 @@ import SwiftUI
   }
 
   /// 解成小图：图标最大画 24 pt，96 像素够 Retina 用
-  @concurrent static func thumbnail(_ data: Data) async -> CGImage? {
+  @concurrent nonisolated static func thumbnail(_ data: Data) async -> CGImage? {
     guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true,

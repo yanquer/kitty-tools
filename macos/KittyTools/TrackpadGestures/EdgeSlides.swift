@@ -207,7 +207,7 @@ struct EdgeSlide: Equatable {
 extension FingerGesture.Edge {
   /// 偏好键：「trackpadEdgeLeft」（做什么）、「…Step」「…Haptics」「…Fine」「…Slots」（Prefs.trackpadEdge）
   nonisolated var effectKey: String {
-    Prefs.trackpadEdge + rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+    Prefs.trackpadEdge + rawValue.prefix(1).uppercased() + String(rawValue.dropFirst())
   }
   nonisolated var stepKey: String { effectKey + "Step" }
   nonisolated var hapticsKey: String { effectKey + "Haptics" }
@@ -262,7 +262,7 @@ nonisolated struct HapticCadence {
   }
 }
 
-extension HapticCadence.Pulse {
+@MainActor extension HapticCadence.Pulse {
   /// 在这个触控板上打一下（主线程）：轻的、重的是系统的触感；强劲是触控板自己的执行器（Touchpad.actuate），打不了退回系统重的那种
   func play(on device: UInt) {
     let performer = NSHapticFeedbackManager.defaultPerformer

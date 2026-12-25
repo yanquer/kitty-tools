@@ -45,19 +45,10 @@ final class SizeField: NSView, NSTextFieldDelegate {
   private static let height: CGFloat = 26
 
   init() {
-    var glass: NSView?
-    if #available(macOS 26, *) {
-      // 圆角交给玻璃，玻璃里垫底色（见 Style.HUD.glass）；两个无障碍开关交给玻璃（mac-whisker §7）
-      // 截图遮罩当 key：圆角外的黑边见 NSGlassEffectView.clipped
-      let content = NSView()  // Style.HUD.glass 会给它图层：焦点环是加在它图层上的子图层
-      content.autoresizingMask = [.width, .height]  // 玻璃按 Auto Layout 撑满它；掩码和那组约束一致
-      let effect = Style.HUD.glass(cornerRadius: Style.Radius.control, content: content)
-      effect.autoresizingMask = [.width, .height]
-      glassContent = content
-      glass = effect
-    } else {
-      glassContent = nil
-    }
+    let glassSurface = Style.HUD.glassSurface(cornerRadius: Style.Radius.control)
+    let glass = glassSurface?.material
+    glass?.autoresizingMask = [.width, .height]
+    glassContent = glassSurface?.content
     super.init(frame: .zero)
     wantsLayer = true
     // 输入框的光标、选中底色按深色取（HUD 永远深色）；26 的玻璃也跟着它是深色

@@ -145,7 +145,8 @@ nonisolated final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SC
   }
 }
 
-final class ScreenRecorder: NSObject {
+@MainActor final class ScreenRecorder: NSObject {
+
   /// 选区短边至少这么多点（13 条默认细节：太小的录出来看不清）
   static let minimumSide: CGFloat = 64
   /// 清晰度（第二轮体检 R1）：系统的录制输出没有码率 / 画质开关，码率跟着「编码 × 分辨率」走，文件嫌大只能从这两样下手
@@ -891,7 +892,16 @@ final class ScreenRecorder: NSObject {
     let delegate = RecordingEvents(feed: feed, meters: medium == .audio, listen: live?.listen)
     let stream = try await makeStream(delegate: delegate)
     streamDelegate = delegate
-    try await stream.startCapture()
+    #if compiler(>=6.2)
+      try await stream.startCapture()
+    #else
+      try await withCheckedThrowingContinuation {
+        (continuation: CheckedContinuation<Void, Error>) in
+        stream.startCapture { @Sendable error in
+          if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        }
+      }
+    #endif
     self.stream = stream
     let feed = self.feed
     let segment = delegate.segment
@@ -993,8 +1003,7 @@ final class ScreenRecorder: NSObject {
 
   /// 过滤器、配置、录制输出、空样本输出
   private func makeStream(delegate: RecordingEvents) async throws -> SCStream {
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: false)
+    let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: false)
     guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
       throw NoDisplay()
     }
@@ -1136,13 +1145,21 @@ final class ScreenRecorder: NSObject {
     Task {
       defer { isRefreshingFilter = false }
       do {
-        let content = try await SCShareableContent.excludingDesktopWindows(
-          false, onScreenWindowsOnly: false)
+        let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: false)
         guard self.stream === stream,
           let display = content.displays.first(where: { $0.displayID == displayID })
         else { return }
         let (filter, excepted) = makeFilter(display: display, content: content)
-        try await stream.updateContentFilter(filter)
+        #if compiler(>=6.2)
+          try await stream.updateContentFilter(filter)
+        #else
+          try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<Void, Error>) in
+            stream.updateContentFilter(filter) { @Sendable error in
+              if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+            }
+          }
+        #endif
         exceptedWindows = excepted
       } catch {
         Log.record.error("录屏换过滤器失败：\(error)")
@@ -2194,7 +2211,7 @@ final class ScreenRecorder: NSObject {
   /// 系统的 async API，主线程直接 await。文件太短、取不到返回 nil（AppDelegate 只出岛、卡片用播放符号占位）
   static func poster(of file: URL, pixels: CGSize) async -> CGImage? {
     let asset = AVURLAsset(url: file)
-    guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+    guard let track = try? await asset.mediaTracks(.video).first,
       let range = try? await track.load(.timeRange), range.end.seconds > 0
     else { return nil }
     let generator = AVAssetImageGenerator(asset: asset)
@@ -2899,7 +2916,7 @@ final class ScreenRecorder: NSObject {
     var cursor = CMTime.zero
     var starts: [Double] = []
     for asset in assets {
-      guard let source = try? await asset.loadTracks(withMediaType: .audio).first,
+      guard let source = try? await asset.mediaTracks(.audio).first,
         let range = try? await source.load(.timeRange),
         (try? track.insertTimeRange(range, of: source, at: cursor)) != nil
       else {
@@ -3160,5 +3177,12 @@ final class ScreenRecorder: NSObject {
         : (saved, (notes + [length]).joined(separator: " · "), .warning)
     }
     return (String(localized: "已保存已录的部分"), detail(note), .warning)
+  }
+}
+
+// 旧 SDK 的 AVAssetTrack 没有 Sendable 标注，轨道数组只交给发起请求的一方。
+extension AVURLAsset {
+  nonisolated func mediaTracks(_ type: AVMediaType) async throws -> sending [AVAssetTrack] {
+    try await loadTracks(withMediaType: type)
   }
 }

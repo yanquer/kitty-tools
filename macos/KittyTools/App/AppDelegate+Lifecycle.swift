@@ -324,32 +324,35 @@ extension AppDelegate {
         guard let self else { return }
         let directory = ScreenshotOutput.recoveryDirectory()
         for medium in media {
-          let recording = medium == .screen ? recorder != nil : audioRecorder?.isStarted == true
+          let recording =
+            medium == .screen ? self.recorder != nil : self.audioRecorder?.isStarted == true
           guard !recording else { continue }
           await ScreenRecorder.removeDiscardedRecordings(medium: medium)
           let ids = ScreenRecorder.pendingRecordingRecovery(medium: medium)
           // 快照中的任务可能刚结束，先等对应的转写暂存再处理这批 ID。
-          await liveFinishing?.value
+          await self.liveFinishing?.value
           for found in await ScreenRecorder.recoverRecordings(
-            ids, into: directory, medium: medium, dataDirectory: dataDirectory)
+            ids, into: directory, medium: medium, dataDirectory: self.dataDirectory)
           {
-            island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
+            self.island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
           }
         }
         for found in await ScreenRecorder.recoverPendingGIFs(
-          pendingGIFs.sorted { $0.path < $1.path }, into: directory, dataDirectory: dataDirectory,
+          pendingGIFs.sorted { $0.path < $1.path }, into: directory,
+          dataDirectory: self.dataDirectory,
           registerGIF: { [weak self] file, expected in
             guard let self else { return false }
-            return await registerRecoveredGIF(file, expected: expected)
+            return await self.registerRecoveredGIF(file, expected: expected)
           })
         {
-          island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
+          self.island.show("\(found.title)", detail: "\(found.detail)", tone: found.tone)
         }
         pendingGIFs.formIntersection(ScreenRecorder.pendingGIFSources())
         let protected = await TranscriptFiles.pendingGIFStaging(
-          Array(pendingGIFs), in: dataDirectory)
+          Array(pendingGIFs), in: self.dataDirectory)
         await VideoExport.removePartials(oldPartials.filter { !protected.contains($0) })
-        await TranscriptFiles.finishRecordingDeliveries(in: dataDirectory) { [weak self] url, audio, identity in
+        await TranscriptFiles.finishRecordingDeliveries(in: self.dataDirectory) {
+          [weak self] url, audio, identity in
           await self?.registerRecoveredRecording(url, audio: audio, expected: identity) ?? false
         }
       }

@@ -25,7 +25,7 @@ import Observation
   let media: URL
   /// 当前文档打开时的媒体版本，防止排队或后台保存跨越同路径替换。
   let mediaRevision: String?
-  var id: URL { media }
+  nonisolated var id: URL { media }
   var state: State = .loading
   /// 转好的（或转到一半已经出来的段）
   var transcript: Transcript?

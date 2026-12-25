@@ -38,7 +38,11 @@ import Carbon.HIToolbox
   static let pollInterval: TimeInterval = 0.1
 
   /// 观察者拿的是不持有的 self：放掉之前一定摘干净
-  isolated deinit { stop() }
+  #if compiler(>=6.2)
+    isolated deinit { stop() }
+  #else
+    deinit { MainActor.assumeIsolated { stop() } }
+  #endif
 
   func start() {
     guard monitors.isEmpty else { return }

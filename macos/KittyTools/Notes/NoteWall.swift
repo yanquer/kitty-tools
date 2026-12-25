@@ -385,7 +385,7 @@ nonisolated enum NoteWall {
 
 /// 一张卡片上画的字和它的高（NoteWall.card 建；按便签缓存，标题、正文、颜色、Markdown 开关、固定没变就是同一个）。
 /// 是个类：卡片的字那一层按它是不是同一个判断要不要重画
-final class NoteWallCard {
+@MainActor final class NoteWallCard {
   let title: NSAttributedString
   let body: NSAttributedString
   /// 标题排多宽（固定的给图钉让出一截）、画多高（一两行）、正文排完多高、正文在卡片里露出来多高（超出的截断渐隐）、

@@ -394,7 +394,9 @@ struct TranscriptView: View {
         .frame(maxWidth: 340)
       HStack(spacing: 8) {
         // 显式 key：「下载」这个 key 是下载文件夹（英文 Downloads）
-        Button(LocalizedStringResource("transcribe.download", defaultValue: "下载")) {
+        Button(
+          String(localized: LocalizedStringResource("transcribe.download", defaultValue: "下载"))
+        ) {
           center.download(locale, for: document)
         }
         .buttonStyle(.borderedProminent)

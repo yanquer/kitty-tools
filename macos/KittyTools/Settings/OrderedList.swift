@@ -21,17 +21,19 @@ enum OrderedList {
   /// 列表的选中绑定：鼠标单击一行 = 推进详情页（N12），↑↓ 只选中（给「−」和 ⌫ 用），↩ 走 primaryAction。
   /// List 在松开鼠标时才改选中（拖动排序、点行里的开关都不改），所以按当前事件是不是 leftMouseUp 区分点击和键盘。
   /// 点击不留选中：留着的话从详情页回来再点同一行，选中没变、setter 不来，就推不进去了
-  static func selection(_ selection: Binding<String?>, open: @escaping (String) -> Void)
+  static func selection(_ selection: Binding<String?>, open: @escaping @MainActor (String) -> Void)
     -> Binding<String?>
   {
     Binding {
       selection.wrappedValue
     } set: { id in
-      if let id, id != selection.wrappedValue, NSApp.currentEvent?.type == .leftMouseUp {
-        selection.wrappedValue = nil
-        open(id)
-      } else {
-        selection.wrappedValue = id
+      MainActor.assumeIsolated {
+        if let id, id != selection.wrappedValue, NSApp.currentEvent?.type == .leftMouseUp {
+          selection.wrappedValue = nil
+          open(id)
+        } else {
+          selection.wrappedValue = id
+        }
       }
     }
   }
@@ -71,7 +73,7 @@ struct ListEditBar<Add: View>: View {
         .frame(width: cell.width, height: cell.height)
       if let removeTitle {
         Divider().frame(height: 14)
-        Button(removeTitle, systemImage: "minus", action: remove)
+        Button(String(localized: removeTitle), systemImage: "minus", action: remove)
           .labelStyle(.iconOnly)
           .frame(width: cell.width, height: cell.height)
           .disabled(!canRemove)

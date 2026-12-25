@@ -4,7 +4,7 @@
 import Foundation
 import OSLog
 
-enum AppleOnlineTranslation {
+@MainActor enum AppleOnlineTranslation {
   static let shortcutName = "Kitty Tools 翻译"
   static let outputLimit = 1_048_576
   private static var isRunning = false

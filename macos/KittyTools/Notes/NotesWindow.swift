@@ -14,7 +14,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-@Observable final class NotesWindowModel {
+@MainActor @Observable final class NotesWindowModel {
   enum Scope: String, CaseIterable, Identifiable {
     case all, archive, trash
 
@@ -1203,7 +1203,7 @@ import SwiftUI
 }
 
 /// 窗口本身：建、显示、记位置；窗口的委托（key 进出、关闭、撤销栈）；⌘⌫ 和 ⇧⌘Z 的按键监听
-final class NotesWindow: NSObject, NSWindowDelegate {
+@MainActor final class NotesWindow: NSObject, NSWindowDelegate {
   /// 最小的内容尺寸（SwiftUI 自己算的最小：墙 532 × 97–188、列表 300–346 × 179–260，2026-10-18 量）
   static let minSize = NSSize(width: 720, height: 420)
   /// 窗口的标识：空闲回收认它（开着时不算闲，AppDelegate.isIdle）

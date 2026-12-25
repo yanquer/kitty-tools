@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-enum SettingsReset {
+@MainActor enum SettingsReset {
   /// 恢复默认不碰的上限：改回默认可能当场删掉历史
   static let limits: Set<String> = [
     Prefs.clipboardRetentionDays, Prefs.clipboardImageBudgetMB, Prefs.shotHistoryDays,
@@ -74,7 +74,9 @@ struct ResetDefaultsButton: View {
 
   var body: some View {
     // 显式 key：英文是复数（一组设置），「快速保存到」那一行的「恢复默认」是单数
-    Button(LocalizedStringResource("settings.restoreDefaults", defaultValue: "恢复默认")) {
+    Button(
+      String(localized: LocalizedStringResource("settings.restoreDefaults", defaultValue: "恢复默认"))
+    ) {
       // 岛只管说一声、给「撤销」：没有岛（宿主没注入）也照样恢复，不能点了没反应
       let before = SettingsReset.reset(keys, in: .standard, domain: Bundle.main.bundleIdentifier)
       guard !before.isEmpty else { return }

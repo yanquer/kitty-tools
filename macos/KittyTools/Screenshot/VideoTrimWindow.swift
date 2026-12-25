@@ -35,7 +35,7 @@ import AppKit
     Task {
       let asset = AVURLAsset(url: url)
       guard (try? await asset.load(.isPlayable)) == true,
-        let track = try? await asset.loadTracks(withMediaType: .video).first,
+        let track = try? await asset.mediaTracks(.video).first,
         let pixels = try? await track.load(.naturalSize),
         let duration = try? await asset.load(.duration), duration.seconds > 0
       else { return notice(String(localized: "这段录屏打不开")) }

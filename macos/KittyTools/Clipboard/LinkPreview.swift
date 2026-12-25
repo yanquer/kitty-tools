@@ -21,7 +21,7 @@ nonisolated struct LinkMetadata: Equatable, Sendable {
   var icons: [URL] = []
 }
 
-@Observable final class LinkPreview {
+@MainActor @Observable final class LinkPreview {
   struct Entry {
     var metadata = LinkMetadata()
     var image: NSImage?

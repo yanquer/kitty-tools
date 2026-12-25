@@ -399,7 +399,7 @@ struct TranslateServiceDetail: View {
 extension TranslateService {
   /// 服务行和详情页头的状态副标题。isProblem = 开着却缺配置（橙色）；关着的服务缺配置只用 secondary 写出来，
   /// 不然默认关着的那几个内置服务会一片橙色。读钥匙串，只在设置里用
-  var settingsStatus: (text: String, isProblem: Bool) {
+  @MainActor var settingsStatus: (text: String, isProblem: Bool) {
     let (text, missing): (String, Bool) =
       switch kind {
       case .zhipu, .bilibili: (builtinModel ?? "", false)
@@ -445,7 +445,7 @@ extension TranslateService {
   }
 }
 
-extension Binding {
+extension Binding where Value: Sendable {
   /// 把可选值绑定成非可选（读空时用默认值，写回原样）
   init(_ source: Binding<Value?>, default value: Value) {
     self.init(get: { source.wrappedValue ?? value }, set: { source.wrappedValue = $0 })

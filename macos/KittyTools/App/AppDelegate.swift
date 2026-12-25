@@ -17,7 +17,7 @@ import OSLog
 import SwiftUI
 import UniformTypeIdentifiers
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
   /// 数据打开之后才算跑起来，才做退出清理、才响应「再打开一次」：让位退出的重复实例、还停在「数据打不开」弹框上的
   /// 都不能碰数据库（弹框开着时去读 stores 会把打开流程再跑一遍）
   var isRunning = false
@@ -74,7 +74,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   let dataDirectory = AppDelegate.supportDirectory
   /// 库和读它的三个仓库：一起打开，哪一步（开库、建表、读表）抛错都算打不开，不留开到一半的连接
   /// （不是 private：BackupTests 在临时目录里拿它走真的打开流程）
-  struct Stores {
+  @MainActor struct Stores {
     let clipboard: ClipboardStore
     let launcher: LauncherUsage
     let history: HistoryStore

@@ -7,7 +7,7 @@
 import AppKit
 import SwiftUI
 
-enum SymbolImage {
+@MainActor enum SymbolImage {
   static let prefix = "kitty."
 
   static func isCustom(_ name: String) -> Bool { name.hasPrefix(prefix) }
@@ -27,14 +27,15 @@ enum SymbolImage {
 }
 
 extension Image {
-  init(symbol name: String) {
+  @MainActor init(symbol name: String) {
     if SymbolImage.isCustom(name) { self.init(name) } else { self.init(systemName: name) }
   }
 }
 
 extension NSImage {
   /// 同 NSImage(systemSymbolName:)，kitty. 开头的取资源目录里的自定义符号
-  static func symbol(_ name: String, accessibilityDescription: String? = nil) -> NSImage? {
+  @MainActor static func symbol(_ name: String, accessibilityDescription: String? = nil) -> NSImage?
+  {
     guard SymbolImage.isCustom(name) else {
       return NSImage(systemSymbolName: name, accessibilityDescription: accessibilityDescription)
     }

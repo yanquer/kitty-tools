@@ -4,7 +4,7 @@ import AppKit
 import OSLog
 
 /// 一次录制的画板与鼠标监听，窗口在开流前进入录制过滤器，停止时统一释放。
-final class RecordingCanvas {
+@MainActor final class RecordingCanvas {
   let panel: NSPanel
   let view: RecordingDrawingView
   private(set) var state = RecordingTools()

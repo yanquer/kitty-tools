@@ -13,7 +13,7 @@
 import AppKit
 import ApplicationServices
 
-enum ElementFinder {
+@MainActor enum ElementFinder {
   /// 一次查询（命中测试 + 往上读一串）一共最多等多久：超了就当这个 App 卡住（.unresponsive），这次框选不再问它。
   /// 每个对象各给 0.1 s 的话，一串几十层、每层都慢一点（忙着的 Electron、正在建索引的 Xcode）就能卡住主线程好几秒（评审）。
   /// 实测第一次问一个 App 27–37 ms，之后 0.1–9 ms；慢的 SwiftUI 窗口第一次可能超，那次框选只认它的窗口

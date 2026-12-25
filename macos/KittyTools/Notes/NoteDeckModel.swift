@@ -20,7 +20,7 @@ import Carbon.HIToolbox
 import Observation
 import SwiftUI
 
-@Observable final class NoteDeckModel: NoteSheetModel {
+@MainActor @Observable final class NoteDeckModel: NoteSheetModel {
   /// 正拖着的那张标签：从第几格拖起、拖了多远（往下为正）、现在落在第几格
   struct Drag: Equatable {
     var id: String

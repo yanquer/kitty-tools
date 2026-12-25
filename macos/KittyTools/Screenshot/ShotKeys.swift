@@ -196,7 +196,7 @@ enum ShotKey: String, CaseIterable {
   }
 
   /// 给 shotKey 录 hotKey 行不行：不行返回那一行下面的橙字（A2：固定的键、截图里重复、和全局快捷键一样）
-  static func problem(
+  @MainActor static func problem(
     with hotKey: HotKey, for shotKey: ShotKey, in defaults: UserDefaults = .standard
   ) -> String? {
     let typing = HotKey.character(

@@ -805,7 +805,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 这一层里、本该压在暗色下面的（荧光笔垫的底、马赛克）补上同样的压暗，合起来和导出一样。
   /// shadowScale：Quartz 的阴影参数不跟 CTM 走——视图 / 图层的上下文按点算（系统设了基础变换），
   /// 自建位图按像素算，所以 render 要传每点几像素，屏幕上传 1
-  static func drawAll(
+  @MainActor static func drawAll(
     _ annotations: [Annotation], in context: CGContext, image: CGImage, viewSize: CGSize,
     shadowScale: CGFloat, dirty: CGRect? = nil, spotlightBounds: CGRect? = nil,
     dimsUnderlaysOnly: Bool = false
@@ -854,7 +854,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     }
   }
 
-  private func draw(in context: CGContext, image: CGImage, viewSize: CGSize, shadowScale: CGFloat) {
+  @MainActor private func draw(
+    in context: CGContext, image: CGImage, viewSize: CGSize, shadowScale: CGFloat
+  ) {
     if let label = captionAnnotation {
       var base = self
       base.caption = nil
@@ -908,13 +910,13 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   // MARK: 切条画
 
   /// 线条外框（连阴影）和裁剪区重叠超过这么大（点²）就切条画。单测改大它，对比切条前后逐像素相同
-  static var bandingArea: CGFloat = 250_000
+  @MainActor static var bandingArea: CGFloat = 250_000
 
   /// 大的箭头、直线、荧光笔沿着骨架切成不重叠的细条、各自裁剪后画：位图上下文里 CG 画阴影时按「图形外框 ∩ 裁剪区」
   /// 开一整块透明层再模糊，细条只模糊线条附近那一圈（阴影按裁剪区外扩模糊半径取内容，条和条之间接得上，结果逐像素相同）。
   /// 小的、没有骨架的直接画。矩形、椭圆原来也切，2026-10-13 起不切：屏幕上的标注层里每条都要模糊整个外框，
   /// 条越多越慢（见 strokeHalo）；箭头、直线在那里切不切差不多（1400 × 900 的斜线一步几毫秒到十毫秒）
-  private func banded(in context: CGContext, _ body: () -> Void) {
+  @MainActor private func banded(in context: CGContext, _ body: () -> Void) {
     if isDimension {
       body()
       return
@@ -1014,7 +1016,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   }
 
   /// 一个标注本身的线条（实心的底色在 draw 里先铺好了）：切条时每条各画一遍；ink 是 draw 建好的箭头 / 弯直线轮廓
-  private func drawInk(
+  @MainActor private func drawInk(
     in context: CGContext, image: CGImage, viewSize: CGSize, shadowScale: CGFloat, ink: CGPath?
   ) {
     if isDimension {
@@ -1249,7 +1251,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 荧光笔垫底：在笔迹范围里先铺一遍冻结帧，正片叠底才有东西可叠——屏幕上的标注层是透明的（冻结帧在下面的图层里），
   /// 不垫的话叠在透明上等于普通半透明，和导出不一样；导出时这一步画的就是底图本身，看不出来。
   /// 在马赛克、聚光灯之前画，不会把它们盖掉
-  private func drawBackdrop(in context: CGContext, image: CGImage, viewSize: CGSize) {
+  @MainActor private func drawBackdrop(in context: CGContext, image: CGImage, viewSize: CGSize) {
     guard case .highlighter(let from, let to) = shape,
       case (let crop, let frame)? = Self.frozen(bounds, image: image, viewSize: viewSize)
     else { return }
@@ -1267,7 +1269,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 模糊（option 1，2026-11-12 拍板 C2）= 缩到每格「半径 / 2」、在这张小图上做高斯模糊（σ 1 格 = 半径的一半），
   /// 再平滑插值放大：看起来就是高斯模糊，格子比高斯能留住的最细笔画还粗，信息在缩小时已经丢掉。格子再细（半径 / 3）
   /// 就和直接高斯差不多了：评审实测 28 pt 的字弱档反锐化一下就认出大半张卡号（直接对原图高斯模糊也一样能这样还原）
-  private func drawMosaic(_ rect: CGRect, in context: CGContext, image: CGImage, viewSize: CGSize) {
+  @MainActor private func drawMosaic(
+    _ rect: CGRect, in context: CGContext, image: CGImage, viewSize: CGSize
+  ) {
     let blurred = style.option == 1
     guard let (blocks, frame) = mosaicBlocks(rect, image: image, viewSize: viewSize) else {
       context.setFillColor(CGColor(gray: 0, alpha: 1))
@@ -1283,7 +1287,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   /// 同一块马赛克要按新图重算，2026-11-08）：在它上面画箭头、
   /// 写字时局部重画不用每次都从冻结帧重新裁一大块、重新缩小（2000 × 1100 的一次 5–7 ms）。
   /// ponytail: 只留 8 张；拖着马赛克本身改范围时每下还是要重算，要更快就拖动中用图层预览
-  private static var mosaicCache: [(key: MosaicKey, blocks: CGImage, frame: CGRect)] = []
+  @MainActor private static var mosaicCache: [(key: MosaicKey, blocks: CGImage, frame: CGRect)] = []
 
   private struct MosaicKey: Equatable {
     let id: UUID
@@ -1294,7 +1298,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
   }
 
   /// 冻结帧里这块缩小到每格一个像素的图，和它放回去的位置（视图坐标）
-  private func mosaicBlocks(_ rect: CGRect, image: CGImage, viewSize: CGSize) -> (
+  @MainActor private func mosaicBlocks(_ rect: CGRect, image: CGImage, viewSize: CGSize) -> (
     CGImage, CGRect
   )? {
     let key = MosaicKey(
@@ -1329,7 +1333,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
   /// 小图上的高斯模糊（σ 1 像素）：边缘先往外延（clampedToExtent，只延这块自己的像素），不然四边会被透明的外面拖淡；
   /// 照原图的色彩空间出图（P3 屏截的鲜艳颜色不被截进 sRGB）
-  private static func gaussian(_ image: CGImage) -> CGImage? {
+  @MainActor private static func gaussian(_ image: CGImage) -> CGImage? {
     let input = CIImage(cgImage: image)
     let output = input.clampedToExtent().applyingGaussianBlur(sigma: 1).cropped(to: input.extent)
     if blurContext == nil { blurContext = CIContext(options: [.cacheIntermediates: false]) }
@@ -1340,10 +1344,10 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
   /// 打码模糊用的 Core Image 上下文：用到时才建、闲下来放掉（releaseCaches）。建一个热的约 4 ms、冷的 30–60 ms，
   /// 拖着改打码的范围时每下都要模糊一遍，不能每次新建；常驻着又要攥住约 45 MB（评审独立小程序实测）
-  private static var blurContext: CIContext?
+  @MainActor private static var blurContext: CIContext?
 
   /// 闲下来放掉打码的缓存和 Core Image 上下文（AppDelegate.reclaimIdleMemory：面板都收起两分钟后）
-  static func releaseCaches() {
+  @MainActor static func releaseCaches() {
     mosaicCache = []
     blurContext = nil
   }
@@ -1369,7 +1373,7 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
 
   /// 选区的最终图：冻结帧裁出 pixelRect，再用同一个 drawAll 画上标注。导出、钉图、识字都用它；
   /// 画进新的位图，不再引用整屏冻结帧（cropping 的结果会拖住整帧几十 MB）。纯函数，配单测
-  static func render(
+  @MainActor static func render(
     _ annotations: [Annotation], over image: CGImage, pixelRect: CGRect, viewSize: CGSize
   ) -> CGImage? {
     guard pixelRect.width >= 1, pixelRect.height >= 1, let crop = image.cropping(to: pixelRect),

@@ -238,8 +238,8 @@ extension Lang {
   static func pair(first rawFirst: String?, second rawSecond: String?) -> (
     first: Lang, second: Lang
   ) {
-    let first = rawFirst.flatMap(Lang.init) ?? .zhHans
-    var second = rawSecond.flatMap(Lang.init) ?? .en
+    let first = rawFirst.flatMap(Lang.init(rawValue:)) ?? .zhHans
+    var second = rawSecond.flatMap(Lang.init(rawValue:)) ?? .en
     if second.isSameLanguage(as: first) { second = first == .en ? .zhHans : .en }
     return (first, second)
   }

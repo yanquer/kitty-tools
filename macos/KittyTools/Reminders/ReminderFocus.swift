@@ -72,7 +72,7 @@ struct ReminderFocusFilter: SetFocusFilterIntent {
 
 /// 现在到点的提醒怎么出（滤镜 + 系统现在的专注模式 + 设置合起来，effective）：设置 › 提醒 读它写「现在：…」，
 /// ReminderCenter 接 onChange
-@Observable final class ReminderFocus {
+@MainActor @Observable final class ReminderFocus {
   static let shared = ReminderFocus()
   /// 合起来的：照常 / 挂图标 / 先不提醒（不会是 follow）
   private(set) var style = ReminderFocusStyle.normal

@@ -17,7 +17,7 @@ import AppKit
 import ApplicationServices
 import Carbon
 
-enum SecureInputRelease {
+@MainActor enum SecureInputRelease {
   /// 网页内核做的密码管理器：1Password 8、Bitwarden（1Password 7 是原生的，不算）
   static let managers: Set<String> = ["com.1password.1password", "com.bitwarden.desktop"]
 

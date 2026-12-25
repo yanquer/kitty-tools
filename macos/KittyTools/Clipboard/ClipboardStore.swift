@@ -8,7 +8,7 @@ import AppKit
 import OSLog
 import Observation
 
-@Observable final class ClipboardStore {
+@MainActor @Observable final class ClipboardStore {
   /// 普通历史的保留天数 / 图片占用上限；nil 或 0 表示不限（条数上限已去掉，体检 A4）
   struct Limits {
     var maxAge: TimeInterval?

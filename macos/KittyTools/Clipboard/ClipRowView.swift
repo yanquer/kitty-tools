@@ -502,7 +502,7 @@ extension Color {
 }
 
 /// 来源 App 图标与取色（按 bundle ID 缓存；App 被卸载时为 nil）
-enum AppIcons {
+@MainActor enum AppIcons {
   private static var cache: [String: NSImage?] = [:]
   private static var colors: [String: NSColor] = [:]
 

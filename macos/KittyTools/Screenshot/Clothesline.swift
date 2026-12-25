@@ -24,7 +24,7 @@ import AppKit
 import SwiftUI
 
 /// 绳子上要画的东西（Clothesline 填，视图只读）
-@Observable final class ClotheslineModel {
+@MainActor @Observable final class ClotheslineModel {
   /// 挂着的历史编号，挂上的先后（先挂上的靠外）。**它就是「挂着」那个标记**（拍板 B2）：不进库，记在这台 Mac 的偏好里
   /// 跨重启（Clothesline.memory，2026-12-11）
   private(set) var pegged: [UUID] = []

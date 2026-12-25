@@ -30,7 +30,7 @@
 import AppKit
 import SwiftUI
 
-final class NoteFloat: NSObject, NSWindowDelegate {
+@MainActor final class NoteFloat: NSObject, NSWindowDelegate {
   /// 状态变了之后要做的事（effects 算出来的）
   nonisolated struct Effects: OptionSet, Sendable {
     let rawValue: Int

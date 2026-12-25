@@ -43,7 +43,7 @@ enum Style {
 
   /// 当前事件是按住不放的按键连发（先瞬时，再动画）。isARepeat 只能问 keyDown / keyUp，
   /// 问鼠标、KitDefined 等事件会抛 NSInternalInconsistencyException，所以先看类型
-  static var isKeyRepeat: Bool {
+  @MainActor static var isKeyRepeat: Bool {
     guard let event = NSApp.currentEvent, event.type == .keyDown || event.type == .keyUp else {
       return false
     }
@@ -52,21 +52,21 @@ enum Style {
 
   /// 当前事件是不是回车键（含小键盘 Enter）。⌃O 等也会发 insertNewline… 选择器，按选择器区分不了；
   /// 当前事件不是按键时问 keyCode 会抛异常，先看类型。36 = kVK_Return，76 = kVK_ANSI_KeypadEnter
-  static var isReturnKey: Bool {
+  @MainActor static var isReturnKey: Bool {
     guard let event = NSApp.currentEvent, event.type == .keyDown else { return false }
     return event.keyCode == 36 || event.keyCode == 76
   }
 
   /// 当前事件是鼠标的第几下连击（按钮动作里区分单击 / 双击），不是鼠标点的是 0。只读鼠标事件的 clickCount：用键盘或
   /// VoiceOver 激活按钮时 currentEvent 是按键事件，直接读 clickCount 会抛 NSInternalInconsistencyException
-  static var clickCount: Int {
+  @MainActor static var clickCount: Int {
     guard let event = NSApp.currentEvent,
       event.type == .leftMouseDown || event.type == .leftMouseUp
     else { return 0 }
     return event.clickCount
   }
 
-  static var isDoubleClick: Bool { clickCount >= 2 }
+  @MainActor static var isDoubleClick: Bool { clickCount >= 2 }
 
   /// 九条命名曲线（SwiftUI `Spring(duration:bounce:)` 与 `CASpringAnimation(perceptualDuration:bounce:)` 参数一致；
   /// bounce = 1 − 阻尼比）
@@ -604,9 +604,9 @@ enum Style {
   /// 截图家族（遮罩、工具栏、样式托盘、放大镜、钉图、常驻缩略图、长截图、飞行卡片）
   enum Shot {
     /// 强调色的深色值（默认品牌粉 #FF4D7E），固定不随深浅色，给永远深色的 HUD / CALayer 用；图层在创建时取
-    static var accent: NSColor { Accent.shared.palette.fill.dark }
+    @MainActor static var accent: NSColor { Accent.shared.palette.fill.dark }
     /// 强调色填充上的符号 / 文字（白；黄色这种亮色上是 black 0.85）
-    static var onAccent: NSColor { Accent.shared.palette.onFill.dark }
+    @MainActor static var onAccent: NSColor { Accent.shared.palette.onFill.dark }
     /// 当前工具的实心底块圆角（全 App 唯一一处强调色填满的块）
     static let toolRadius: CGFloat = 12
     /// 卡片（飞行卡片、常驻缩略图）的描边 white 0.25、阴影 black 0.28（r16 / y6，View.shotCard）、悬停时压在图上的蒙层 black 0.35
@@ -654,7 +654,7 @@ enum Style {
     /// 色点描边（黑色点在深色栏上也看得见）white 0.35（增强对比度 0.60）
     static var swatchStroke: NSColor { .white.withAlphaComponent(increaseContrast ? 0.60 : 0.35) }
     /// HUD 里的键帽（HUD 菜单的键位、放大镜信息卡的「C」）：11 pt medium 圆体（mac-whisker §3「字体」的键帽）
-    static let keyFont: NSFont = {
+    @MainActor static let keyFont: NSFont = {
       let font = NSFont.systemFont(ofSize: 11, weight: .medium)
       return font.fontDescriptor.withDesign(.rounded).flatMap { NSFont(descriptor: $0, size: 11) }
         ?? font
@@ -675,14 +675,30 @@ enum Style {
     /// 截图工具栏「几乎透明」：开了「框选时保持屏幕原色」、或者栏落进选区里时，栏下面就是没压暗的亮页面）。屏上实录对比度
     /// 1.8 → 垫了之后 8.7 以上（build/research/toolbar-transparent-2026-11-09/）；玻璃的 tintColor 染深色反而更浅，不用。
     /// 开发机选的是「着色」，那样玻璃自己发灰，所以一直没看出来
-    @available(macOS 26, *)
-    static func glass(cornerRadius: CGFloat, content: NSView) -> NSGlassEffectView {
-      let glass = NSGlassEffectView.clipped(cornerRadius: cornerRadius)
-      glass.appearance = NSAppearance(named: .darkAqua)
-      content.wantsLayer = true
-      content.layer?.backgroundColor = fill.cgColor
-      glass.contentView = content
-      return glass
+    #if compiler(>=6.2)
+      @available(macOS 26, *)
+      static func glass(cornerRadius: CGFloat, content: NSView) -> NSGlassEffectView {
+        let glass = NSGlassEffectView.clipped(cornerRadius: cornerRadius)
+        glass.appearance = NSAppearance(named: .darkAqua)
+        content.wantsLayer = true
+        content.layer?.backgroundColor = fill.cgColor
+        glass.contentView = content
+        return glass
+      }
+    #endif
+
+    /// 只有 SDK 和系统都支持玻璃时才创建内容层。旧系统继续用各控件原有的材质和描边。
+    @MainActor static func glassSurface(cornerRadius: CGFloat) -> (
+      content: NSView, material: NSView
+    )? {
+      #if compiler(>=6.2)
+        if #available(macOS 26, *) {
+          let content = NSView()
+          content.autoresizingMask = [.width, .height]
+          return (content, glass(cornerRadius: cornerRadius, content: content))
+        }
+      #endif
+      return nil
     }
 
     /// 纯图层画的 HUD 小控件（尺寸胶囊、提示、信息卡）：底色 + 内描边 + 圆角，外圈 0.5 pt black 0.5 是边外 0.5 的子图层
@@ -715,11 +731,11 @@ enum Style {
 
   /// 全 App 功能强调色（设置 › 通用「强调色」，默认跟随系统：系统是「多色」时就是品牌粉 #FF4D7E，深浅色同值、
   /// 增强对比度时压深到 #D12A5F）。取自 `Accent`：换色后读过它的视图自动重画
-  static var brand: Color { Accent.shared.brand }
+  @MainActor static var brand: Color { Accent.shared.brand }
   /// 强调色的文字色（品牌粉：#D12A5F / 深 #FF8FAB）
-  static var brandInk: Color { Accent.shared.ink }
+  @MainActor static var brandInk: Color { Accent.shared.ink }
   /// 强调色填充上的符号 / 文字（白；黄色这种亮色上是 black 0.85）
-  static var onBrand: Color { Accent.shared.onBrand }
+  @MainActor static var onBrand: Color { Accent.shared.onBrand }
   /// 品牌奶油底（#FFF5F0 / 深 #2A1D22）：关于页、引导的底色，是品牌色、不随强调色变
   static let brandCream = dynamic(
     light: NSColor(red: 1, green: 0.961, blue: 0.941, alpha: 1),
@@ -891,23 +907,25 @@ struct Hairline: View {
   }
 }
 
-@available(macOS 26, *)
-extension NSGlassEffectView {
-  /// 建一块玻璃，图层按同一个圆角（连续曲线）再裁一遍。**AppKit 里建玻璃一律走这里**：macOS 27 上玻璃所在的窗口当 key 时，
-  /// 玻璃会在圆角外面（到它自己的方角）画一层很淡的黑（透明度约 4%–20%），四个角露出方形的黑边，窗口的系统阴影也按它算成
-  /// 方的（2026-10-19 先在浮层上修了，e0c05c8f；2026-11-06 用户又在长截图面板上看到：那次只修了浮层，长截图面板、
-  /// 截图工具栏、尺寸胶囊各自建玻璃，漏了）。不当 key 时没有。裁了之后圆角外全透明（独立小程序比过，
-  /// build/research/launchpad/probe/border/）
-  static func clipped(cornerRadius: CGFloat) -> NSGlassEffectView {
-    let glass = NSGlassEffectView()
-    glass.cornerRadius = cornerRadius
-    glass.wantsLayer = true
-    glass.layer?.cornerRadius = cornerRadius
-    glass.layer?.cornerCurve = .continuous
-    glass.layer?.masksToBounds = true
-    return glass
+#if compiler(>=6.2)
+  @available(macOS 26, *)
+  extension NSGlassEffectView {
+    /// 建一块玻璃，图层按同一个圆角（连续曲线）再裁一遍。**AppKit 里建玻璃一律走这里**：macOS 27 上玻璃所在的窗口当 key 时，
+    /// 玻璃会在圆角外面（到它自己的方角）画一层很淡的黑（透明度约 4%–20%），四个角露出方形的黑边，窗口的系统阴影也按它算成
+    /// 方的（2026-10-19 先在浮层上修了，e0c05c8f；2026-11-06 用户又在长截图面板上看到：那次只修了浮层，长截图面板、
+    /// 截图工具栏、尺寸胶囊各自建玻璃，漏了）。不当 key 时没有。裁了之后圆角外全透明（独立小程序比过，
+    /// build/research/launchpad/probe/border/）
+    static func clipped(cornerRadius: CGFloat) -> NSGlassEffectView {
+      let glass = NSGlassEffectView()
+      glass.cornerRadius = cornerRadius
+      glass.wantsLayer = true
+      glass.layer?.cornerRadius = cornerRadius
+      glass.layer?.cornerCurve = .continuous
+      glass.layer?.masksToBounds = true
+      return glass
+    }
   }
-}
+#endif
 
 extension InsettableShape {
   /// 沿形状内侧描一圈发丝线：0.5 pt（增强对比度 1 pt）；color 默认 `Style.hairline`（错误卡等传自己的颜色）
@@ -1157,25 +1175,33 @@ extension View {
   /// 视图外面，圆形就看不出来了；排版尺寸是对的 22 × 22，问题只在画出来的样子）。照 mac-whisker §2
   /// 「26 上仍是填充」那一条处理：这几件小控件留在填充皮肤上
   @ViewBuilder func hudSkin<S: InsettableShape>(_ shape: S, glass: Bool = true) -> some View {
-    if #available(macOS 26, *), glass {
-      // 垫 HUD 底色：液态玻璃「透明」时深色玻璃压在亮底上几乎全透（见 Style.HUD.glass）
-      foregroundStyle(Color(nsColor: Style.HUD.text))
-        .background(Color(nsColor: Style.HUD.fill), in: shape)
-        .glassEffect(.regular, in: shape)
-        .environment(\.colorScheme, .dark)
-        .contentShape(shape)
-    } else {
-      foregroundStyle(Color(nsColor: Style.HUD.text))
-        .background(Color(nsColor: Style.HUD.fill), in: shape)
-        .overlay(
-          shape.strokeBorder(
-            Color(nsColor: Style.HUD.innerStroke), lineWidth: Style.HUD.strokeWidth)
-        )
-        .overlay(
-          shape.inset(by: -0.5).strokeBorder(Color(nsColor: Style.HUD.outerStroke), lineWidth: 0.5)
-        )
-        .contentShape(shape)
-    }
+    #if compiler(>=6.2)
+      if #available(macOS 26, *), glass {
+        // 垫 HUD 底色：液态玻璃「透明」时深色玻璃压在亮底上几乎全透（见 Style.HUD.glass）
+        foregroundStyle(Color(nsColor: Style.HUD.text))
+          .background(Color(nsColor: Style.HUD.fill), in: shape)
+          .glassEffect(.regular, in: shape)
+          .environment(\.colorScheme, .dark)
+          .contentShape(shape)
+      } else {
+        legacyHUDSkin(shape)
+      }
+    #else
+      legacyHUDSkin(shape)
+    #endif
+  }
+
+  private func legacyHUDSkin<S: InsettableShape>(_ shape: S) -> some View {
+    foregroundStyle(Color(nsColor: Style.HUD.text))
+      .background(Color(nsColor: Style.HUD.fill), in: shape)
+      .overlay(
+        shape.strokeBorder(
+          Color(nsColor: Style.HUD.innerStroke), lineWidth: Style.HUD.strokeWidth)
+      )
+      .overlay(
+        shape.inset(by: -0.5).strokeBorder(Color(nsColor: Style.HUD.outerStroke), lineWidth: 0.5)
+      )
+      .contentShape(shape)
   }
 }
 

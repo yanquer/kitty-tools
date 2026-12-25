@@ -10,7 +10,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-@Observable final class SiteIcons {
+@MainActor @Observable final class SiteIcons {
   static let shared = SiteIcons()
 
   /// 查到一批就加一：行读它，图标到了跟着重画（NSCache 本身不会通知）

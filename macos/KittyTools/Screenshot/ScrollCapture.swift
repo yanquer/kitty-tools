@@ -18,7 +18,7 @@ import OSLog
 import ScreenCaptureKit
 import SwiftUI
 
-final class ScrollCapture {
+@MainActor final class ScrollCapture {
   /// annotate：交给标注遮罩（AnnotateOverlay），别的三样直接出图
   enum Action { case copy, save, saveAs, annotate }
 
@@ -184,8 +184,7 @@ final class ScrollCapture {
   private static func imageCapture(screen: NSScreen, source: CGRect, scale: CGFloat)
     async throws -> @MainActor @Sendable () async throws -> CGImage
   {
-    let content = try await SCShareableContent.excludingDesktopWindows(
-      false, onScreenWindowsOnly: false)
+    let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: false)
     guard let display = content.displays.first(where: { $0.displayID == screen.displayID }) else {
       throw CaptureError.noDisplay
     }
@@ -204,7 +203,7 @@ final class ScrollCapture {
   }
 
   /// 截图沿用当前过滤器。排除整组访达窗口时在后台刷新例外名单，避免每一帧重取窗口表。
-  private final class DisplayCapture {
+  @MainActor private final class DisplayCapture {
     let displayID: CGDirectDisplayID
     let configuration: SCStreamConfiguration
     let hidesIcons: Bool
@@ -232,8 +231,7 @@ final class ScrollCapture {
             self?.refresh = nil
           }
           do {
-            let content = try await SCShareableContent.excludingDesktopWindows(
-              false, onScreenWindowsOnly: false)
+            let content = try await ScreenCapture.shareableContent(onScreenWindowsOnly: false)
             guard let self, !Task.isCancelled,
               let display = content.displays.first(where: { $0.displayID == displayID })
             else { return }
@@ -245,7 +243,7 @@ final class ScrollCapture {
           }
         }
       }
-      return try await SCScreenshotManager.captureImage(
+      return try await ScreenCapture.captureImage(
         contentFilter: filter, configuration: configuration)
     }
   }
@@ -1308,13 +1306,9 @@ final class ScrollCaptureHUD: NSView {
     // 材质：15 是毛玻璃，26 是液态玻璃；内容放进 surface：15 就是材质本身（vibrancy 和原来一样），26 是玻璃的 contentView
     let material: NSView
     let surface: NSView
-    if #available(macOS 26, *) {
-      // 液态玻璃：圆角交给玻璃，不画描边（两个无障碍开关交给它）；HUD 永远深色
-      // 面板当 key（收按键）：圆角外的黑边见 NSGlassEffectView.clipped（2026-11-06 用户看到的就是这里）
-      // 玻璃里垫 HUD 底色：面板压在亮的窗口上时，「透明」的液态玻璃几乎全透（见 Style.HUD.glass）
-      surface = NSView()
-      surface.autoresizingMask = [.width, .height]  // 玻璃按 Auto Layout 撑满它；掩码和那组约束一致
-      material = Style.HUD.glass(cornerRadius: Style.Radius.panel, content: surface)
+    if let glass = Style.HUD.glassSurface(cornerRadius: Style.Radius.panel) {
+      surface = glass.content
+      material = glass.material
     } else {
       let effect = NSVisualEffectView()
       effect.material = .hudWindow

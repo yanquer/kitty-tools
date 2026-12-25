@@ -20,7 +20,7 @@ enum Memory {
 
   /// 空闲回收的计时：每次 schedule 重新计时；到点了闲着（isIdle）才做一次 work，还忙着就再等一轮。
   /// 放手（没人拿着它）之后不再做
-  final class IdleTimer {
+  @MainActor final class IdleTimer {
     private let delay: Duration
     private let isIdle: () -> Bool
     private let work: () -> Void

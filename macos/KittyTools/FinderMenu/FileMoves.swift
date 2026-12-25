@@ -436,7 +436,8 @@ import AppKit
   /// work 里的子进程要 stopsOnCancel）和进度条（work 拿到的 report 报进度），做完交给 finish
   static func enqueue<T>(
     _ notice: LocalizedStringResource, detail: String? = nil, island: Island?,
-    work: @escaping (_ report: @escaping Report) async -> T, finish: @escaping (T) -> Void
+    work: @escaping @MainActor (_ report: @escaping Report) async -> T,
+    finish: @escaping (T) -> Void
   ) {
     let previous = last
     let batch = Batch()

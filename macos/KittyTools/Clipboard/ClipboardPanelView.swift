@@ -448,7 +448,7 @@ private struct ClipList: View, Equatable {
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   /// 上一次算的 ListLayout.Base 和算它用的条目、设置；不被观察（只在列表重画时读、写）
-  final class BaseCache {
+  @MainActor final class BaseCache {
     private var key: (items: [ClipItem], newSnippet: Bool, imageRows: Bool)?
     private var base: ListLayout.Base?
 
@@ -468,7 +468,7 @@ private struct ClipList: View, Equatable {
   }
 
   /// 比的是面板传进来的值（model 只认是不是同一个）；分组比标题：过了午夜「今天」改叫「昨天」，条目没变也要重画
-  static func == (lhs: Self, rhs: Self) -> Bool {
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.model === rhs.model && lhs.items == rhs.items
       && lhs.sections.map(\.day) == rhs.sections.map(\.day)
       && lhs.sections.map(\.title) == rhs.sections.map(\.title)
@@ -715,7 +715,9 @@ struct ListLayout {
     let rowIndex: [UUID: Int]
 
     /// imageRows：设置「列表里直接显示图片」开着（图片行 64）
-    init(leading: CGFloat = 0, sections: [ClipboardPanelView.DaySection], imageRows: Bool = false) {
+    @MainActor init(
+      leading: CGFloat = 0, sections: [ClipboardPanelView.DaySection], imageRows: Bool = false
+    ) {
       self.leading = leading
       self.sections = sections
       var entries: [Entry] = []
@@ -764,7 +766,7 @@ struct ListLayout {
   }
 
   /// imageRows：设置「列表里直接显示图片」开着（图片行 64）
-  init(
+  @MainActor init(
     leading: CGFloat = 0, sections: [ClipboardPanelView.DaySection],
     lens: (id: UUID, height: CGFloat)?, imageRows: Bool = false
   ) {
@@ -794,7 +796,7 @@ struct ListLayout {
   }
 
   /// 这一行（展开透镜的就是透镜）的高：相邻两项的顶相减
-  func height(of id: UUID) -> CGFloat {
+  @MainActor func height(of id: UUID) -> CGFloat {
     base.rowIndex[id].map { top(of: $0 + 1) - top(of: $0) } ?? ClipRowView.height
   }
 
@@ -840,7 +842,7 @@ struct ListLayout {
   static let overscan: CGFloat = 240
 
   /// 滚动位置落在第 band 段时要画的项（ListWindow：上下各多画 overscan）；viewport：列表区最高多高（拖出来的行数）
-  func window(band: Int, viewport: CGFloat) -> Range<Int> {
+  @MainActor func window(band: Int, viewport: CGFloat) -> Range<Int> {
     ListWindow.range(
       tops, band: band, inset: ClipboardPanelView.inset, viewport: viewport,
       bandHeight: Self.bandHeight, overscan: Self.overscan)
@@ -929,7 +931,7 @@ private struct ClipListRow: View, Equatable {
     #endif
   }
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.item == rhs.item && lhs.form == rhs.form && lhs.query == rhs.query
       && lhs.shortcutIndex == rhs.shortcutIndex && lhs.showsShortcut == rhs.showsShortcut
       && lhs.isChecked == rhs.isChecked && lhs.isSelected == rhs.isSelected
@@ -1097,7 +1099,7 @@ private struct ListColumn: Layout {
 
 /// 悬停在哪一行：ListHoverTracker 报鼠标在可见区里的位置，加上滚动位置、按前缀和换算。只有悬停那层底（HoverHighlight）
 /// 读 id，鼠标在行间移动只重画那一层
-@Observable private final class ListHover {
+@MainActor @Observable private final class ListHover {
   /// 鼠标底下的行（按报位置那一刻的列表几何）；nil = 不在列表上，或在分组标题、「新建片段」上
   private(set) var id: UUID?
   /// 鼠标在可见区里的位置（y 朝下）、可见区的顶在滚动内容里的 y：滚动、列表变了时按它们重算

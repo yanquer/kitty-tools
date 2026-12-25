@@ -133,7 +133,7 @@ nonisolated struct ClotheslineMotion: Equatable {
     _ id: UUID, at x: Double, target: Double, tilt: Double, velocity: CGVector, segment: Int
   ) {
     let omega = 2 * Double.pi / Self.swingPeriod
-    let swing = Self.swingMax * min(max(abs(velocity.dx) / 200, Self.swingFloor), 1)
+    let swing = Self.swingMax * min(max(abs(Double(velocity.dx)) / 200, Self.swingFloor), 1)
     cards[id] = Card(
       x: Spring(value: x), target: target,
       angle: Spring(

@@ -16,7 +16,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 翻译历史的列表状态：搜索词、范围、选中（nil = 第一条）、撤销删除
-@Observable final class HistoryList {
+@MainActor @Observable final class HistoryList {
   let store: HistoryStore
   var query = "" { didSet { resetSelection() } }
   /// 范围：全部 / 收藏（生词本）
@@ -664,7 +664,7 @@ struct HistoryView: View {
     /// 条目 id → 它在 entries 里的下标
     private let rowIndex: [UUID: Int]
 
-    init(sections: [DayGroup]) {
+    @MainActor init(sections: [DayGroup]) {
       self.sections = sections
       var entries: [Entry] = []
       var tops: [CGFloat] = []
@@ -694,7 +694,7 @@ struct HistoryView: View {
     }
 
     /// 这一行；它是一组的第一条（上一项是标题）时连标题一起
-    func span(of id: UUID) -> ClosedRange<CGFloat>? {
+    @MainActor func span(of id: UUID) -> ClosedRange<CGFloat>? {
       guard let index = rowIndex[id] else { return nil }
       let top = tops[index]
       let header: CGFloat =
@@ -718,7 +718,7 @@ struct HistoryView: View {
 }
 
 /// 历史的导出和清空：浮窗「⋯」菜单、历史 ⌘K / 右键、设置 › 翻译共用（体检 B28 C6）
-enum HistoryMenu {
+@MainActor enum HistoryMenu {
   /// 能导出的四种：全部 / 只收藏 × CSV / Anki TSV（三处菜单同一张表）
   static let exports = [(false, false), (false, true), (true, false), (true, true)]
 

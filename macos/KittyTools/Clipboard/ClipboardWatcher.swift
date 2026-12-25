@@ -13,7 +13,7 @@
 
 import AppKit
 
-final class ClipboardWatcher {
+@MainActor final class ClipboardWatcher {
   /// 不进历史的标记：nspasteboard.org 约定的三种（密码管理器等），加上常见工具自己的（体检 B4）：
   /// 旧版 Keyboard Maestro 等的生成标记、1Password 7、TypeIt4Me、Keyboard Maestro、KeeWeb
   static let privateMarkers: Set<NSPasteboard.PasteboardType> = [

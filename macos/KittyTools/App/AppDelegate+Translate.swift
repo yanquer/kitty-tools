@@ -58,7 +58,7 @@ extension AppDelegate {
   }
 
   /// 便签正文里选中的一段（第 8 批 R13）：划词翻译直接读它、替换回它，不走 AX、不发 ⌘C
-  struct NoteSelection {
+  @MainActor struct NoteSelection {
     weak var view: NoteTextView?
     /// 读选区时这个正文框是哪条便签（`NoteTextView.identifier`）：全部便签窗口和便签墙的编辑卡换一条便签时用的是
     /// 同一个正文框，只比范围里的字会把译文写进另一条同样开头的便签

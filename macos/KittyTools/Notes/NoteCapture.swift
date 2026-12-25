@@ -25,7 +25,7 @@ import Carbon.HIToolbox
 import Observation
 import os
 
-@Observable final class NoteCaptureModel {
+@MainActor @Observable final class NoteCaptureModel {
   /// 按 ↩ 之后怎么样了
   enum Outcome: Equatable {
     /// 去掉首尾空白是空的：不存，面板留着

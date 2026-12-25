@@ -12,7 +12,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-@Observable final class AppShortcutsModel {
+@MainActor @Observable final class AppShortcutsModel {
   /// 一个顶层菜单的一组
   struct Group: Identifiable, Equatable {
     /// 菜单栏里第几个（两个同名的菜单也分得开）
@@ -386,10 +386,10 @@ struct AppShortcutsLayout: Equatable {
 
   /// 栏宽：量最长的一行（标题 + 快捷键），夹在 minColumnWidth…maxColumnWidth（拍板 B2）。量字用 AppKit 的字体尺寸，
   /// 不量 SwiftUI；🌐 🎤 按 15 估、画出来和量的差一两 pt，多留 10
-  static func baseWidth(for items: [MenuShortcut]) -> CGFloat {
+  @MainActor static func baseWidth(for items: [MenuShortcut]) -> CGFloat {
     let regular = NSFont.systemFont(ofSize: 13)
     let medium = NSFont.systemFont(ofSize: 13, weight: .medium)
-    func width(_ text: String, _ font: NSFont) -> CGFloat {
+    @MainActor func width(_ text: String, _ font: NSFont) -> CGFloat {
       MenuKeys.symbols[text] != nil
         ? 15 : (text as NSString).size(withAttributes: [.font: font]).width
     }

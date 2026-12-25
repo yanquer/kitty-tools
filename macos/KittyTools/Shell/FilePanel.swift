@@ -9,7 +9,7 @@
 
 import AppKit
 
-enum FilePanel {
+@MainActor enum FilePanel {
   /// 开一个存储 / 打开面板（NSOpenPanel 是 NSSavePanel 的子类），关掉后调 completion（前台已经还回去了）
   static func begin(
     _ panel: NSSavePanel, completion: @escaping (NSApplication.ModalResponse) -> Void

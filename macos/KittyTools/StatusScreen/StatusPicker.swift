@@ -176,13 +176,13 @@ enum StatusPicker {
     shows += 1
   }
 
-  func move(_ move: StatusPicker.Move) {
+  @MainActor func move(_ move: StatusPicker.Move) {
     motion = Style.isKeyRepeat ? .instant : .snap
     selection = StatusPicker.moved(selection, move, count: presets.count)
   }
 
   /// 面板里的按键（Esc 不到这里：按键视图直接交给面板的 cancelOperation）
-  func handle(_ key: StatusPicker.Key) {
+  @MainActor func handle(_ key: StatusPicker.Key) {
     switch key {
     case .move(let move): self.move(move)
     case .pick(let index): enter(index)

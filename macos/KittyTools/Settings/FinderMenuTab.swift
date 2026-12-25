@@ -605,7 +605,7 @@ struct FinderMenuTab: View {
         // 外面再套一层 VStack 时（扩展没在跑那一段）不让它截成一行
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-      Button(copied == value ? "已拷贝" : button) {
+      Button(String(localized: copied == value ? "已拷贝" : button)) {
         Paster.write(string: value)
         copied = value
       }

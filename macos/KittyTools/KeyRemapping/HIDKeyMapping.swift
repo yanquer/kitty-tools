@@ -16,7 +16,7 @@ nonisolated struct RemapRule: Codable, Equatable, Identifiable {
 }
 
 enum HIDKeyMapping {
-  static let property = "UserKeyMapping" as CFString
+  static var property: CFString { "UserKeyMapping" as CFString }
   private static let sourceKey = "HIDKeyboardModifierMappingSrc"
   private static let targetKey = "HIDKeyboardModifierMappingDst"
 

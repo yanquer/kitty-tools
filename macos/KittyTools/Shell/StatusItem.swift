@@ -31,7 +31,7 @@ import AppKit
 import Carbon.HIToolbox
 import SwiftUI
 
-final class StatusItem: NSObject, NSMenuDelegate {
+@MainActor final class StatusItem: NSObject, NSMenuDelegate {
   private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
   private let menu = NSMenu()
   /// 打开菜单前往里填菜单项（AppDelegate 给）
@@ -103,7 +103,9 @@ final class StatusItem: NSObject, NSMenuDelegate {
     var title: String { self == .template ? String(localized: "单色") : String(localized: "彩色") }
 
     /// 菜单栏上的图（设置页分段里的小预览也用它）
-    var image: NSImage { self == .template ? StatusItem.templateIcon : StatusItem.colorIcon }
+    @MainActor var image: NSImage {
+      self == .template ? StatusItem.templateIcon : StatusItem.colorIcon
+    }
   }
 
   static let templateIcon: NSImage = {
@@ -731,7 +733,7 @@ enum MenuExtra: String, CaseIterable {
   }
 }
 
-extension NSMenu {
+@MainActor extension NSMenu {
   /// 加一项：左边家族色符号；key 为空就不显示快捷键
   @discardableResult
   func addAction(
@@ -790,7 +792,7 @@ extension NSMenu {
 }
 
 /// 菜单项的 target：点了就跑存在 representedObject 里的闭包（不子类化 NSMenuItem：它的 init 不是主线程隔离的）
-private final class MenuTarget: NSObject {
+@MainActor private final class MenuTarget: NSObject {
   static let shared = MenuTarget()
 
   @objc func run(_ sender: NSMenuItem) { (sender.representedObject as? () -> Void)?() }

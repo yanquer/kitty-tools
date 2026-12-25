@@ -5,7 +5,7 @@ import OSLog
 import Observation
 
 /// 不录制音视频；窗口、鼠标监听和临时 Esc 仅在演示期间存在。
-@Observable final class PresentationCanvas: NSObject {
+@MainActor @Observable final class PresentationCanvas: NSObject {
   private(set) var isActive = false
   private(set) var isWhiteboard = false
   @ObservationIgnored weak var hotKeys: HotKeyCenter?

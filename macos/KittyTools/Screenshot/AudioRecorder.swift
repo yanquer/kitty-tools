@@ -31,7 +31,7 @@ import AVFoundation
 import AppKit
 import OSLog
 
-final class AudioRecorder: NSObject {
+@MainActor final class AudioRecorder: NSObject {
   /// 录什么（设置 › 录制「录音」的来源，录音第 6 批）：麦克风锁屏照录；系统声音 / 两者走录屏管线——菜单栏有屏幕录制
   /// 指示、录着时锁屏会停，暂停是分段（issue #48）
   nonisolated enum Source: String, Sendable {

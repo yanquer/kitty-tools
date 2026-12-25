@@ -106,7 +106,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   }
 
   /// 没添加的插件的页（侧栏、搜索里都没有它；现读偏好）
-  static func absentPlugins() -> Set<SettingsPage> {
+  @MainActor static func absentPlugins() -> Set<SettingsPage> {
     Set(Feature.plugins.filter { !$0.isOn }.map(\.page))
   }
 
@@ -152,7 +152,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     }
   }
 
-  var symbol: String {
+  @MainActor var symbol: String {
     switch self {
     case .general: "kitty.general"
     case .plugins: "puzzlepiece.extension.fill"
@@ -309,7 +309,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
   /// 搜索认的全部词：页名、关键词，各取当前语言和中文原文两份（拍板 D7；中文界面里两份一样）。
   /// 快捷键页另加开着的全局动作的名字
-  var searchWords: [String] {
+  @MainActor var searchWords: [String] {
     let lists = [String(localized: keywords), keywords.chinese]
     var words =
       titles
@@ -321,7 +321,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     return words
   }
 
-  func matches(_ query: String) -> Bool {
+  @MainActor func matches(_ query: String) -> Bool {
     let query = query.trimmingCharacters(in: .whitespaces)
     guard !query.isEmpty else { return true }
     return searchWords.contains { $0.localizedCaseInsensitiveContains(query) }
@@ -331,7 +331,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   /// 「只显示快捷键」，按侧栏顺序会先停在别处），页名一字不差的又在前（「快捷键」停在快捷键页，不停在排在前面的
   /// 「App 快捷键」）；否则当前页还在结果里就不动，不在就去第一个，一页都没有也不动。
   /// hidden：侧栏里没有的页（没添加的插件，SettingsRoot 现读）
-  static func page(
+  @MainActor static func page(
     for query: String, current: SettingsPage, hidden: Set<SettingsPage> = []
   ) -> SettingsPage {
     let query = query.trimmingCharacters(in: .whitespaces)
@@ -351,7 +351,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
   /// 搜索对上的页（侧栏列它们）：侧栏里没有的页（没添加的插件）不列，但对上了它的词就算「全部插件」对上——那一页里
   /// 有它那一行（插件页改版 A4，原来落到通用页）；添加了的插件搜它的词停在它自己那页
-  static func matching(_ query: String, hidden: Set<SettingsPage>) -> [SettingsPage] {
+  @MainActor static func matching(_ query: String, hidden: Set<SettingsPage>) -> [SettingsPage] {
     // 这台用不了的插件（15 上的启动台、台式机上的睡眠关蓝牙）「全部插件」里没有它那一行，不算
     let wantsPlugins = hidden.contains { $0.feature?.isAvailable == true && $0.matches(query) }
     return visible.filter {
@@ -361,7 +361,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
   /// 侧栏搜索时列的页：页的词对上的，加上搜到的那些行所在的页（全部的、不止「设置项」里列出的 12 条）——选了一行，
   /// 侧栏选中落在它的页上、搜索词不被清掉。打字时停到哪一页照旧只看页的词（page(for:)）
-  static func listed(_ query: String, hidden: Set<SettingsPage>) -> [SettingsPage] {
+  @MainActor static func listed(_ query: String, hidden: Set<SettingsPage>) -> [SettingsPage] {
     let pages = matching(query, hidden: hidden)
     let rowPages = Set(SettingsItem.matching(query, hidden: hidden, limit: .max).map(\.page))
     return visible.filter { pages.contains($0) || rowPages.contains($0) }
@@ -375,7 +375,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 
   /// 搜索落到「全部插件」时描出哪一行：对上了的第一个这台用得了、没添加的插件（按侧栏的先后）；搜的是「全部插件」
   /// 自己的词（插件、添加……）时不描——保持唤醒的关键词里也有「插件」
-  static func hiddenPlugin(matching query: String, hidden: Set<SettingsPage>) -> Feature? {
+  @MainActor static func hiddenPlugin(matching query: String, hidden: Set<SettingsPage>) -> Feature?
+  {
     let query = query.trimmingCharacters(in: .whitespaces)
     guard !query.isEmpty, !SettingsPage.plugins.matches(query) else { return nil }
     return allCases.first {
@@ -385,7 +386,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 }
 
 /// 设置窗的导航状态：当前页（记住）、页里推进的详情页、欢迎引导开没开、窗口是不是 key
-@Observable final class SettingsNavigation {
+@MainActor @Observable final class SettingsNavigation {
   var page: SettingsPage {
     didSet {
       // 换页时推进的详情页、开着的「高级…」表单一起收（同步清：open(item) 先换页再设它们，放进 onChange 会晚一拍清掉）
@@ -474,7 +475,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   private(set) var highlightRound = 0
 
   /// 打开那一行所在的页、推进它在的子页或打开「高级…」表单，滚过去描一圈；这会儿藏着的行落到露出它的那个开关上
-  func open(_ item: SettingsItem) {
+  @MainActor func open(_ item: SettingsItem) {
     let item = item.landing()
     if page != item.page { page = item.page }
     switch item.place {
@@ -497,7 +498,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     }
   }
 
-  init(defaults: UserDefaults? = .standard) {
+  @MainActor init(defaults: UserDefaults? = .standard) {
     self.defaults = defaults
     // 记住的是这台系统上没有的页（导入了 26 上的设置）就回通用页；已经移除的插件的页回「全部插件」（同 SettingsWindow.show）
     let saved = defaults?.string(forKey: Prefs.settingsPage).flatMap(SettingsPage.init)
@@ -509,7 +510,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   }
 }
 
-final class SettingsWindow: NSObject, NSWindowDelegate {
+@MainActor final class SettingsWindow: NSObject, NSWindowDelegate {
   /// 最小的内容尺寸（各页 SwiftUI 自己算的最小只有 294–490 × 150–160，2026-10-18 量）
   static let minSize = NSSize(width: 700, height: 460)
 
@@ -1063,11 +1064,15 @@ struct SettingsBackButton: ToolbarContent {
     // 根页（没有上一级）上看不见、点不到、读屏不念（2026-12-16 用户「通用页面没有返回上一级怎么也展示了返回的按钮」：原来是
     // 置灰的）；位置照旧占着，免得推进 / 退回时标题栏 28 ↔ 52 连着内容一起跳。26 起工具栏项自带玻璃底，一起藏掉
     let hidden = action == nil
-    if #available(macOS 26, *) {
-      item(hidden: hidden).sharedBackgroundVisibility(hidden ? .hidden : .automatic)
-    } else {
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        item(hidden: hidden).sharedBackgroundVisibility(hidden ? .hidden : .automatic)
+      } else {
+        item(hidden: hidden)
+      }
+    #else
       item(hidden: hidden)
-    }
+    #endif
   }
 
   private func item(hidden: Bool) -> some ToolbarContent {

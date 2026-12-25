@@ -61,7 +61,7 @@ nonisolated final class CaptureEvents: NSObject, AVCaptureFileOutputRecordingDel
   }
 }
 
-final class MicrophoneCapture {
+@MainActor final class MicrophoneCapture {
   nonisolated enum Event: Sendable {
     /// 开始写文件：计时零点
     case started

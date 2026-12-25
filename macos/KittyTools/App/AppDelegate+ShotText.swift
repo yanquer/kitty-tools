@@ -395,7 +395,7 @@ extension AppDelegate {
 
   /// since：岛上「已等 N 秒」从哪一刻数（拷贝图中文字先扫码 / 实况文本、再走 Vision，两段接着数，不跳回去）
   private func recognizing<T>(
-    since started: ContinuousClock.Instant = .now, _ work: () async -> T
+    since started: ContinuousClock.Instant = .now, _ work: @MainActor () async -> T
   ) async -> T {
     // 进程内识过字，模型就留在内存里：这一路不一定开关面板（⌥O 识字、钉图上识字），自己记得回头放掉
     defer { idleReclaim.schedule() }
@@ -427,7 +427,9 @@ extension AppDelegate {
   /// work 过了 rebuildHintDelay 还没好、磁盘又快满时，岛上换成「正在准备识字模型…」并说明原因、按秒报已等多久（从 started
   /// 数，最多数到 OCR.prepareTimeout：实况文本没有超时，服务不回时别让岛一直续着挂），带「打开储存空间」。结果出来调用方的
   /// 结果岛原地换掉它（截图翻译那一路自己收 preparingTitle）；中途取消（盖回截图的就地翻译按 Esc）当场收掉
-  private func explainingRebuild<T>(since started: ContinuousClock.Instant, _ work: () async -> T)
+  private func explainingRebuild<T>(
+    since started: ContinuousClock.Instant, _ work: @MainActor () async -> T
+  )
     async -> T
   {
     let hint = Task { [island] in
@@ -529,7 +531,7 @@ extension AppDelegate {
   private func recognizeForCopy(
     _ image: CGImage, joined: Bool, liveText: Bool, prepareBatchVision: (() async -> Void)? = nil
   ) async -> CopyResult {
-    func fastRead() async -> CopyResult? {
+    @MainActor func fastRead() async -> CopyResult? {
       guard !Task.isCancelled else { return .cancelled }
       let codes = await OCR.barcodes(in: image)
       return await Self.fastTextForCopy(
@@ -539,7 +541,7 @@ extension AppDelegate {
       }
     }
 
-    func readLines() async -> [OCR.Line]? {
+    @MainActor func readLines() async -> [OCR.Line]? {
       guard !Task.isCancelled else { return nil }
       return await OCR.recognizeLines(in: image)
     }
@@ -554,13 +556,13 @@ extension AppDelegate {
       // 实况文本的系统服务那份模型同样会被清掉（冷的 54 s），也给说明；转到 Vision 时「已等」接着数
       let started = ContinuousClock.now
       let fast = await island.showIfSlow(Self.recognizingTitle) {
-        await explainingRebuild(since: started, fastRead)
+        await explainingRebuild(since: started) { await fastRead() }
       }
       if let result = Task.isCancelled ? .cancelled : fast {
         idleReclaim.schedule()  // 查码也会留下模型；下面的 Vision 分支由 recognizing 安排回收
         return result
       }
-      lines = await recognizing(since: started, readLines)
+      lines = await recognizing(since: started) { await readLines() }
     }
     guard !Task.isCancelled else { return .cancelled }
     guard let lines else { return .unreadable }
@@ -737,8 +739,8 @@ extension AppDelegate {
       recognitionPanel?.show(image) { [weak self, weak editor] in
         Task { @MainActor [weak self, weak editor] in
           guard let self else { return }
-          await untilCaptureEnds()
-          guard let editor, annotateOverlay === editor, Feature.screenshot.isOn else { return }
+          await self.untilCaptureEnds()
+          guard let editor, self.annotateOverlay === editor, Feature.screenshot.isOn else { return }
           editor.show()
         }
       }

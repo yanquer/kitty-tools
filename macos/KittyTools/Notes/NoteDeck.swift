@@ -16,7 +16,7 @@
 import AppKit
 import SwiftUI
 
-final class NoteDeck: NSObject {
+@MainActor final class NoteDeck: NSObject {
   /// 状态变了之后要做的事（effects 算出来的；装卸点别处的监听只看「现在开没开着便签」，不在这里面）
   nonisolated struct Effects: OptionSet, Sendable {
     let rawValue: Int

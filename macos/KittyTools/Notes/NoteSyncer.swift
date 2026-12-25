@@ -64,7 +64,7 @@ import AppKit
 import OSLog
 import Observation
 
-@Observable final class NoteSyncer {
+@MainActor @Observable final class NoteSyncer {
   /// 现在怎样
   enum Status: Equatable {
     case off

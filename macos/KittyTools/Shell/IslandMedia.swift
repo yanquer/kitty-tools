@@ -561,7 +561,7 @@ extension Island {
   }
 }
 
-extension Island.Level {
+@MainActor extension Island.Level {
   /// 开 / 关那一类（专注模式、低电量模式）右边的字：「开」/「关」
   static func toggleState(on: Bool) -> String {
     on

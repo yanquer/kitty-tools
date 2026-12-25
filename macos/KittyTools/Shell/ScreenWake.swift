@@ -3,7 +3,7 @@
 // 长截图、提醒到点这些活照旧（停不停各有各的规矩）。启动时建好（AppDelegate），不然头一回用到时正锁着就认成醒着
 import AppKit
 
-@Observable final class ScreenWake {
+@MainActor @Observable final class ScreenWake {
   static let shared = ScreenWake()
   /// isAwake 变了（AppKit 那边自己管图层动画的用：提醒光圈、全屏提醒的表情、录制红点）
   static let changed = Notification.Name("KittyScreenWakeChanged")

@@ -30,7 +30,9 @@ struct ScrollTrim: Equatable {
   }
 
   /// 小预览与实际像素使用相同的上下边界；遮罩只参与显示。
-  static func draw(kept: Range<Int>, shown: Range<Int>, in rect: CGRect, context: CGContext) {
+  @MainActor static func draw(
+    kept: Range<Int>, shown: Range<Int>, in rect: CGRect, context: CGContext
+  ) {
     guard !rect.isEmpty, !shown.isEmpty else { return }
     context.saveGState()
     defer { context.restoreGState() }

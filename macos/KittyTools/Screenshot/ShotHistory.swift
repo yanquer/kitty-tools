@@ -1472,7 +1472,7 @@ import UniformTypeIdentifiers
 
 /// 有标注、还没合成过的那条拖出去时的文件承诺（ShotHistory.dragWriter）：对方放下时给个位置，这里现合成
 /// （dragFile，做好的记着），再拷到那个位置——同一块 APFS 卷上是克隆。拷贝在主线程外做
-private final class ShotPromise: NSObject, NSFilePromiseProviderDelegate {
+@MainActor private final class ShotPromise: NSObject, NSFilePromiseProviderDelegate {
   let item: ShotHistory.Item
   weak var history: ShotHistory?
 

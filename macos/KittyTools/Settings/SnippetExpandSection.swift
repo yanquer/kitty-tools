@@ -61,7 +61,7 @@ struct SnippetExpandSection: View {
         isNew: navigation.map { WhatsNew.marks(section: Self.title, of: .snippets, in: $0.fresh) }
           ?? false
       ) {
-        Toggle(Self.title, isOn: $expands.revealsRows)
+        Toggle(String(localized: Self.title), isOn: $expands.revealsRows)
           .toggleStyle(.accentSwitch)
       }
       .demoHover(SnippetExpandDemoScene.expand)

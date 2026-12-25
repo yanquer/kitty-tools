@@ -25,7 +25,7 @@ nonisolated enum OwnKeys {
   static var lastSent: Double { last.withLock { $0 } }
 }
 
-enum Paster {
+@MainActor enum Paster {
   static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType")
   /// 自家最近一次写入后的 changeCount
   private(set) static var ownChangeCount = -1

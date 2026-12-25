@@ -45,7 +45,7 @@ struct DockWindow: Identifiable, Equatable {
   }
 
   /// 当前前台 App 的新窗口观察者，停用时同步移除主运行循环源。
-  final class LayoutObservation {
+  @MainActor final class LayoutObservation {
     private var observer: AXObserver?
     private let application: AXUIElement
     private let pid: pid_t
@@ -81,7 +81,11 @@ struct DockWindow: Identifiable, Equatable {
       CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
     }
 
-    isolated deinit { stop() }
+    #if compiler(>=6.2)
+      isolated deinit { stop() }
+    #else
+      deinit { MainActor.assumeIsolated { stop() } }
+    #endif
 
     /// 移除观察通知和运行循环源，后续回调不会再触发窗口动作。
     func stop() {

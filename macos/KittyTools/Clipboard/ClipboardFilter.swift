@@ -9,7 +9,7 @@
 
 import Foundation
 
-enum ClipboardFilter {
+@MainActor enum ClipboardFilter {
   /// 来源 App 的 bundle ID 在排除列表里（精确匹配：填「Code」不会连 Xcode 一起排除）
   static func isExcluded(bundleID: String?, excluded: Set<String>) -> Bool {
     bundleID.map(excluded.contains) ?? false

@@ -861,7 +861,7 @@ private struct LauncherRow: View {
   }
 }
 
-extension LauncherItem {
+@MainActor extension LauncherItem {
   /// 系统设置的一个面板（体检 D9）：kind 是 .url，右侧写「设置」、图标是系统设置的
   fileprivate var isSettingsPane: Bool { kind == .url && AppCatalog.isSettingsPane(target) }
 
@@ -1033,7 +1033,7 @@ extension LauncherItem {
 }
 
 /// App / 文件图标（按路径缓存，面板每次重绘不重复读）
-enum LauncherIcons {
+@MainActor enum LauncherIcons {
   /// 不是 private：内存探针（MemoryProbeTests）要清空它，量清掉后回落多少
   static let cache = NSCache<NSString, NSImage>()
 

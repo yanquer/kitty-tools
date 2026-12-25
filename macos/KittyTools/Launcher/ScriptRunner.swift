@@ -7,7 +7,7 @@
 
 import Foundation
 
-enum ScriptRunner {
+@MainActor enum ScriptRunner {
   struct Outcome: Equatable, Sendable {
     enum End: Equatable, Sendable {
       /// 跑完了，退出码
@@ -134,7 +134,7 @@ enum ScriptRunner {
   nonisolated static let reviewLimit = 256 * 1024
 
   /// 脚本全文（给用户看一眼的那一页、导入前的表单）：最多读 reviewLimit + 1 字节；在主线程外读（文件夹可能在网络盘上）
-  @concurrent static func read(_ path: String) async -> ScriptReading {
+  @concurrent nonisolated static func read(_ path: String) async -> ScriptReading {
     guard let handle = FileHandle(forReadingAtPath: path) else { return ScriptReading(nil) }
     defer { try? handle.close() }
     do {
@@ -155,12 +155,12 @@ enum ScriptRunner {
   }
 
   /// 同上，在主线程外问（跑之前再看一眼：文件夹可能在网络盘上）
-  @concurrent static func isDownloadedNow(_ path: String) async -> Bool {
+  @concurrent nonisolated static func isDownloadedNow(_ path: String) async -> Bool {
     isDownloaded(URL(filePath: path))
   }
 
   /// 确认过：去掉隔离标记，链接本身和它指向的都去（文件夹只读、去不掉的，由调用方这次运行里记着）
-  @concurrent static func clearDownloaded(_ path: String) async -> Bool {
+  @concurrent nonisolated static func clearDownloaded(_ path: String) async -> Bool {
     let link = URL(filePath: path)
     for var url in Set([link, link.resolvingSymlinksInPath()]) {
       var values = URLResourceValues()

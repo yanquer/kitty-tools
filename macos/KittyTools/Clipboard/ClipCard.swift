@@ -28,7 +28,7 @@ struct ClipCard: View, Equatable {
   static let band: CGFloat = 54
   static let footer: CGFloat = 26
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.item == rhs.item && lhs.form == rhs.form && lhs.query == rhs.query
       && lhs.isSelected == rhs.isSelected && lhs.isChecked == rhs.isChecked
       && lhs.shortcut == rhs.shortcut && lhs.shownAt == rhs.shownAt && lhs.model === rhs.model

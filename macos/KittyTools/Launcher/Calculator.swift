@@ -11,7 +11,7 @@
 
 import Foundation
 
-enum Calculator {
+@MainActor enum Calculator {
   /// 一条结果：卡片上的大字（千分位分组、带单位）、↩ 粘贴 / Tab 写回的（不分组）、⌘K 里多出来的复制项
   struct Result: Equatable {
     var display: String

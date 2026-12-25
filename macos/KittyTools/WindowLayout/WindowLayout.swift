@@ -58,7 +58,11 @@ import OSLog
     }
   }
 
-  isolated deinit { stop() }
+  #if compiler(>=6.2)
+    isolated deinit { stop() }
+  #else
+    deinit { MainActor.assumeIsolated { stop() } }
+  #endif
 
   /// 功能启用后监听拖拽和侧键，不建立计时轮询或截屏缓存。
   func start() {

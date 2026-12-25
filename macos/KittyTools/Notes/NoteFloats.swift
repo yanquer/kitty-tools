@@ -14,7 +14,7 @@
 import AppKit
 import Observation
 
-@Observable final class NoteFloats {
+@MainActor @Observable final class NoteFloats {
   /// 最多同时浮几张
   static let limit = 5
 

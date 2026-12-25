@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-enum SettingsItem: String, CaseIterable, Identifiable {
+@MainActor enum SettingsItem: String, CaseIterable, Identifiable {
   // 通用
   case generalFeatures = "general.features"
   case generalPlugins = "general.plugins"
@@ -325,7 +325,7 @@ enum SettingsItem: String, CaseIterable, Identifiable {
   case aboutInstallOnQuit = "about.installOnQuit"
   case aboutEarlyAccess = "about.earlyAccess"
 
-  var id: String { rawValue }
+  nonisolated var id: String { rawValue }
 
   /// 一项登记了什么
   struct Info {
@@ -364,7 +364,7 @@ enum SettingsItem: String, CaseIterable, Identifiable {
   }
 
   // swift-format-ignore: 一项一行，排成表好对着页面看
-  var info: Info {
+  @MainActor var info: Info {
     switch self {
     case .generalFeatures:
       Self.row(
@@ -1925,7 +1925,7 @@ enum SettingsItem: String, CaseIterable, Identifiable {
   }
 
   /// 第 4 档按顺序认的那几个字：带汉字、去掉空白后至少 3 个字才认
-  private static func inOrderCharacters(_ query: String, han: Bool) -> [Character]? {
+  nonisolated private static func inOrderCharacters(_ query: String, han: Bool) -> [Character]? {
     guard han else { return nil }
     let wanted = Array(LauncherMatch.fold(query).filter { !$0.isWhitespace })
     return wanted.count >= 3 ? wanted : nil

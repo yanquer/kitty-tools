@@ -8,10 +8,19 @@ import SwiftUI
   private var panel: OverlayPanel?
   let model = WindowLayoutPickerModel()
 
-  isolated deinit {
-    panel?.hide()
-    panel?.close()
-  }
+  #if compiler(>=6.2)
+    isolated deinit {
+      panel?.hide()
+      panel?.close()
+    }
+  #else
+    deinit {
+      MainActor.assumeIsolated {
+        panel?.hide()
+        panel?.close()
+      }
+    }
+  #endif
 
   /// 按需建立面板，显示前重置搜索与选择。
   func show(targetName: String, portrait: Bool, run: @escaping (WindowLayoutAction) -> Void) {
@@ -42,7 +51,7 @@ import SwiftUI
 }
 
 /// 纯文本搜索与键盘选择状态，截图可独立构造而不碰真实窗口。
-@Observable final class WindowLayoutPickerModel {
+@MainActor @Observable final class WindowLayoutPickerModel {
   var query = ""
   var targetName = ""
   var portrait = false

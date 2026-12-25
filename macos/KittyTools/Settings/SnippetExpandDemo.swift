@@ -25,7 +25,7 @@ struct SnippetExpandDemoFrame: Equatable {
   var flash = false
 
   /// 减弱动态效果时、没停在行上时的那一张：已经换成片段
-  static let still = Self(typed: SnippetExpandDemo.keyword.count, expanded: true)
+  @MainActor static let still = Self(typed: SnippetExpandDemo.keyword.count, expanded: true)
 }
 
 struct SnippetExpandDemo: View {

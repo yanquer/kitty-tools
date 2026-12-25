@@ -103,7 +103,7 @@ enum SystemCommand: String, CaseIterable {
   }
 }
 
-enum SystemCommands {
+@MainActor enum SystemCommands {
   /// 带对象的命令：关键词 = Alfred 的（kill 是 Raycast 的 Kill Process，体检 D12；port 是同一份进程的端口视图，
   /// 对标 Raycast Port Manager，2026-10-08）
   /// nonisolated：「命令」表的提示行副标题（LauncherCommands.promptSubtitle）要读 noun

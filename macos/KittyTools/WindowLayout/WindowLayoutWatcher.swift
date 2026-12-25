@@ -26,7 +26,11 @@ import SwiftUI
   /// 执行层弱引用避免监听闭包形成持有环。
   init(layout: WindowLayout) { self.layout = layout }
 
-  isolated deinit { stop() }
+  #if compiler(>=6.2)
+    isolated deinit { stop() }
+  #else
+    deinit { MainActor.assumeIsolated { stop() } }
+  #endif
 
   /// 同时观察外部 App 和本进程，所有回调都返回原事件。
   func start() {

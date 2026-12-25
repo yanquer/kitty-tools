@@ -368,7 +368,7 @@ struct ClipShelfStrip: View, Equatable {
   /// 置顶那几张后面多空出来的（中间一道竖线）
   static let divider: CGFloat = 16
 
-  static func == (lhs: Self, rhs: Self) -> Bool {
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
     lhs.model === rhs.model && lhs.items == rhs.items && lhs.topped == rhs.topped
       && lhs.showsShortcut == rhs.showsShortcut && lhs.shownAt == rhs.shownAt
   }

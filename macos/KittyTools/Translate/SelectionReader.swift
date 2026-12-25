@@ -7,7 +7,7 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 
-enum SelectionReader {
+@MainActor enum SelectionReader {
   /// AX 读选区的结果
   enum Outcome: Equatable {
     /// 读到了选中的字

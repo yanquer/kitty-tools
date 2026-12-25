@@ -89,7 +89,7 @@ private struct RecognitionLocations {
 }
 
 /// 识字面板的短期状态，不持久化识别内容或选中文字。
-@Observable final class RecognitionModel {
+@MainActor @Observable final class RecognitionModel {
   var image: CGImage?
   var text = ""
   var selectedText = ""
@@ -197,7 +197,7 @@ private struct RecognitionLocations {
 }
 
 /// 复用 OverlayPanel 与 TransientPanel，出现时不激活应用，关闭后释放结果。
-final class RecognitionPanel {
+@MainActor final class RecognitionPanel {
   let model = RecognitionModel()
   private var task: Task<Void, Never>?
   private var generation = 0
@@ -428,7 +428,7 @@ struct RecognitionTextView: NSViewRepresentable {
   func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
   /// 监听文字存储和选区，不替换系统编辑、组字及撤销行为。
-  final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
+  @MainActor final class Coordinator: NSObject, NSTextViewDelegate, NSTextStorageDelegate {
     private let model: RecognitionModel
     private var installingText = false
 

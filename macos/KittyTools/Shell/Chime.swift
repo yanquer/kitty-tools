@@ -8,7 +8,7 @@
 
 import AppKit
 
-enum Chime {
+@MainActor enum Chime {
   /// 整点、日程开始、睡眠模式打开时各响哪一声（系统自带的提示音名）
   enum Sound: String {
     case hourly = "Tink"
@@ -30,7 +30,7 @@ enum Chime {
 }
 
 /// 整点报时（设置 › 刘海岛「日程」那一节，默认关）：刘海岛插件添加着、开关开着才有一个任务等着
-final class HourlyChime {
+@MainActor final class HourlyChime {
   private var task: Task<Void, Never>?
   private let defaults: UserDefaults
 

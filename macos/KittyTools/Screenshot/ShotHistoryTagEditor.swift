@@ -3,7 +3,7 @@
 import SwiftUI
 
 /// 固定这次编辑的记录编号和可审阅的标签覆盖情况。
-struct ShotTagEdit: Identifiable {
+@MainActor struct ShotTagEdit: Identifiable {
   struct Coverage: Identifiable {
     let name: String
     var count: Int

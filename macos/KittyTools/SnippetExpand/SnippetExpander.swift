@@ -76,7 +76,7 @@ import Synchronization
   // ponytail: 没有给截图自检、单测换掉通知和条目监听的口子：只在 AppDelegate 里建一份（截图自检、内存探针给设置页传 nil）
 
   /// 拦截线程投回主线程时找到这一份（init 里 self 还不能被闭包拿着）
-  private final class Relay {
+  @MainActor private final class Relay {
     weak var expander: SnippetExpander?
   }
 

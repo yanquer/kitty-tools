@@ -26,7 +26,7 @@ import VisionKit
   var acceptsPoint: (CGPoint) -> Bool = { _ in true }
   /// 可注入受控识别，测试不改剪贴板或触发真实窗口。
   var scan: @MainActor (CGImage) async throws -> ImageAnalysis = { image in
-    try await ImageAnalyzer().analyze(image, orientation: .up, configuration: .init(.text))
+    try await LiveText.scan(image, using: ImageAnalyzer())
   }
   private let selectionID = UUID().uuidString
   private var generation = 0

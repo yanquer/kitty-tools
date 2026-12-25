@@ -22,7 +22,7 @@
 import AppKit
 import Carbon.HIToolbox
 
-final class AppShortcuts {
+@MainActor final class AppShortcuts {
   /// 按住多久（毫秒）的几档（拍板 B1）
   static let delayChoices = [600, 1000, 2000]
   /// 单独按住多久开始读菜单：过了「⌘ + 键」的正常间隔
@@ -133,8 +133,8 @@ final class AppShortcuts {
         // 等一下再读，立刻读可能还是旧的
         Task { @MainActor [weak self] in
           try? await Task.sleep(for: .milliseconds(500))
-          guard let self, isRunning else { return }
-          installFlagsMonitor()
+          guard let self, self.isRunning else { return }
+          self.installFlagsMonitor()
         }
       },
     ]

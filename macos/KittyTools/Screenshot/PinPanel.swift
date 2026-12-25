@@ -20,7 +20,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VisionKit
 
-@Observable final class PinBoard {
+@MainActor @Observable final class PinBoard {
   private(set) var panels: [PinPanel] = []
   /// 触控板捏合（Kitty 不在前台时系统的捏合到不了钉图，PinPinch 文件头）：指针停在哪张钉图上就跟哪张
   @ObservationIgnored let pinch = PinPinch()
@@ -797,14 +797,18 @@ private final class PinView: NSView {
     originalSize = size
     self.board = board
     let buttons = buttonStack
-    if #available(macOS 26, *) {
-      let container = NSGlassEffectContainerView()  // spacing 0：不融合
-      container.contentView = buttons
-      buttons.autoresizingMask = [.width, .height]
-      controls = container
-    } else {
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        let container = NSGlassEffectContainerView()  // spacing 0：不融合
+        container.contentView = buttons
+        buttons.autoresizingMask = [.width, .height]
+        controls = container
+      } else {
+        controls = buttons
+      }
+    #else
       controls = buttons
-    }
+    #endif
     super.init(frame: CGRect(origin: .zero, size: size))
     wantsLayer = true
     picture.name = "pin-picture"

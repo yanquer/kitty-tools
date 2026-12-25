@@ -148,7 +148,7 @@ extension Island {
     /// 自己的颜色（日程：它所在日历的颜色）；nil = 跟语气走
     var color: NSColor?
 
-    var tint: Color { color.map { Color(nsColor: $0) } ?? IslandLeading.tint(tone) }
+    @MainActor var tint: Color { color.map { Color(nsColor: $0) } ?? IslandLeading.tint(tone) }
 
     /// 展开成卡片时的样子（前导同提示：语气色圆底的符号）
     var content: Content {

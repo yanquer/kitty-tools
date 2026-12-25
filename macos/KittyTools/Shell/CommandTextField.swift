@@ -103,7 +103,7 @@ struct CommandTextField: NSViewRepresentable {
 
   func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-  final class Coordinator: NSObject, NSTextFieldDelegate {
+  @MainActor final class Coordinator: NSObject, NSTextFieldDelegate {
     var parent: CommandTextField
     /// 上次处理过的 focusRequest（建出来时带着的那个数，没给就是 0）
     var focusRequest = 0

@@ -52,7 +52,7 @@ extension Permissions.Kind {
   /// 没给时那个按钮上的字（同通用 › 权限；访达扩展是去系统设置里自己打开）
   var grantTitle: LocalizedStringResource { self == .finderExtension ? "去打开…" : "去授权" }
 
-  var symbol: String {
+  @MainActor var symbol: String {
     switch self {
     case .accessibility: "hand.raised.fill"
     case .screenRecording: HotKeyAction.screenRecord.symbol

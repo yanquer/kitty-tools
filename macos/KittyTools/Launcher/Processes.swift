@@ -12,7 +12,7 @@
 
 import AppKit
 
-enum Processes {
+@MainActor enum Processes {
   nonisolated struct Entry: Hashable, Sendable {
     let pid: Int32
     /// 常驻内存（字节）

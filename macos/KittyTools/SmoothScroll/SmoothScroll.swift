@@ -236,6 +236,6 @@ import Synchronization
 extension FingerGesture.Edge {
   /// 屏幕这条边上拨滚轮做什么的偏好键（issue #71）：「smoothScrollEdgeLeft」…，值是 EdgeEffect 的原始值（只认关 / 亮度 / 音量）
   nonisolated var wheelEffectKey: String {
-    Prefs.smoothScrollEdge + rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+    Prefs.smoothScrollEdge + rawValue.prefix(1).uppercased() + String(rawValue.dropFirst())
   }
 }

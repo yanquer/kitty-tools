@@ -8,7 +8,7 @@ import IOKit.hidsystem
 import OSLog
 import Observation
 
-@Observable final class KeyRemapping {
+@MainActor @Observable final class KeyRemapping {
   struct Profile: Codable {
     let keyboard: RemapKeyboard
     var rules: [RemapRule]

@@ -15,7 +15,7 @@
 import Foundation
 import Observation
 
-@Observable final class BrowserHistory {
+@MainActor @Observable final class BrowserHistory {
   static let shared = BrowserHistory()
 
   /// 要读的一份：某家浏览器的浏览历史，或 Firefox 的书签

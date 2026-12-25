@@ -7,7 +7,7 @@ import SwiftUI
 
 /// 文件夹面板那块纸的状态（同便签墙的 WallSheet）：哪个文件夹、从哪长出来（文件夹方块的框；nil = 在中间略小一圈）、
 /// 开着时面板在哪（关的时候它已经不在 model 里了）、正在缩回没有、缩回哪。每打开一次一个新编号：缩完时认它
-struct FolderSheet {
+@MainActor struct FolderSheet {
   let id: UUID
   let from: CGRect?
   let panel: CGRect

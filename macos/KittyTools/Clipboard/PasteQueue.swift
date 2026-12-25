@@ -83,7 +83,7 @@ struct PasteQueue {
 
   /// 岛上那一条：「粘贴队列 2 / 5」+ 下一次 ⌘V 会粘的那条的摘要（hint 给了就写它：开始时说怎么用）。
   /// 截图自检直接拿它摆岛
-  func notice(hint: LocalizedStringResource? = nil) -> Island.Content {
+  @MainActor func notice(hint: LocalizedStringResource? = nil) -> Island.Content {
     Island.Content(
       title: "粘贴队列 \(position)", detail: hint ?? "\(Island.excerpt(current.title))",
       tone: .info, symbol: Self.symbol, leading: .tone)

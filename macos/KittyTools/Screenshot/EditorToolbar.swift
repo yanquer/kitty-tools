@@ -118,12 +118,9 @@ class HUDBar: PopView {
   ) {
     self.radius = radius
     self.height = height
-    if #available(macOS 26, *) {
-      // HUD 永远深色（玻璃里垫底色，见 Style.HUD.glass）；两个无障碍开关交给玻璃
-      // 截图遮罩当 key：圆角外的黑边见 NSGlassEffectView.clipped
-      effect = NSView()  // Style.HUD.glass 会给它图层：当前工具的底块是加在它图层上的子图层
-      effect.autoresizingMask = [.width, .height]  // 玻璃按 Auto Layout 撑满它，掩码和那组约束一致
-      material = Style.HUD.glass(cornerRadius: radius, content: effect)
+    if let glass = Style.HUD.glassSurface(cornerRadius: radius) {
+      effect = glass.content
+      material = glass.material
     } else {
       let effect = NSVisualEffectView()
       effect.material = .hudWindow
@@ -356,20 +353,25 @@ final class EditorToolbar: PopView {
     if let cancel = button(for: .cancel) { outputs.stack.setCustomSpacing(4, after: cancel) }
     outputs.stack.edgeInsets.right = 6
     outputs.fit()
-    if #available(macOS 26, *) {
-      // 两段相邻的玻璃放进同一个容器：共用取样、一次渲染；spacing 0 = 不融合成一块
-      let group = NSView()
-      group.autoresizingMask = [.width, .height]  // 同 HUDBar 的 effect：容器按 Auto Layout 撑满它
-      group.addSubview(tools)
-      group.addSubview(outputs)
-      let container = NSGlassEffectContainerView()
-      container.contentView = group
-      container.autoresizingMask = [.width, .height]
-      addSubview(container)
-    } else {
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        // 两段相邻的玻璃放进同一个容器：共用取样、一次渲染；spacing 0 = 不融合成一块
+        let group = NSView()
+        group.autoresizingMask = [.width, .height]  // 同 HUDBar 的 effect：容器按 Auto Layout 撑满它
+        group.addSubview(tools)
+        group.addSubview(outputs)
+        let container = NSGlassEffectContainerView()
+        container.contentView = group
+        container.autoresizingMask = [.width, .height]
+        addSubview(container)
+      } else {
+        addSubview(tools)
+        addSubview(outputs)
+      }
+    #else
       addSubview(tools)
       addSubview(outputs)
-    }
+    #endif
     outputs.frame.origin.x = tools.frame.maxX + 6
     frame.size = CGSize(width: outputs.frame.maxX, height: 40)
     standardWidth = frame.width

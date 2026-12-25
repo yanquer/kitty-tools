@@ -25,7 +25,7 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-final class ShotShelf {
+@MainActor final class ShotShelf {
   typealias EditableImage = (original: CGImage, annotations: [Annotation])
   /// 再拷贝一次 / 快速保存（都用编码好的 PNG）/ 钉到原来的位置 / 拷贝录屏文件（AppDelegate 给）。
   /// copy 回答放进剪贴板的是图像还是文件（nil = 没接上）
@@ -163,9 +163,9 @@ final class ShotShelf {
       }
       VideoJob.trim(range).start(url, island: self?.island, expectedRevision: revision) { [weak self] output in
         guard let self, let identity = output.identity else { return }
-        remember(output.file, output.poster, .video, identity)
+        self.remember(output.file, output.poster, .video, identity)
         guard let corner = FlyCard.landingRect(for: rect, size: rect.size) else { return }
-        add(
+        self.add(
           video: output.file, seconds: output.seconds ?? 0, poster: output.poster, source: source,
           at: corner, expected: identity)
       }
@@ -242,7 +242,7 @@ final class ShotShelf {
 }
 
 /// 一张常驻缩略图：窗口、界面状态、自动滑走的计时
-@Observable final class ShelfCard {
+@MainActor @Observable final class ShelfCard {
   /// 卡片装的是什么
   enum Kind: Equatable {
     /// 截图：PNG / 原图在下面的 png、image 里
@@ -952,7 +952,7 @@ final class ShotShelf {
 /// 常驻缩略图窗口的位置（2026-12-09 手感 F2）：横扫松手后带着手速弹回、甩走接着手速出屏、叠放让位被一张张撞上去，
 /// 都是逐帧按阻尼弹簧算（窗口帧动画只认缓动曲线、带不了初速度，同 OverlayPanel.squeezeIn）。只挪窗口原点、不改大小，
 /// 一帧一次 setFrameOrigin；同一块屏最多 3 扇小窗口、不到半秒，停了就拆 display link
-final class ShelfMover: NSObject {
+@MainActor final class ShelfMover: NSObject {
   /// 弹回：周期 0.35 s、阻尼比 0.75（= bounce 0.25，Whisker 的上限）；让位：0.35 s / 0.8（被撞上去略冲过一点）
   private static let back = Spring(response: 0.35, dampingRatio: 0.75)
   private static let stack = Spring(response: 0.35, dampingRatio: 0.8)
@@ -1318,12 +1318,16 @@ struct ShelfCardView: View {
   /// macOS 26：胶囊和圆钮都是玻璃，放进同一个容器共用取样（相邻的玻璃互相取样不到，分开放颜色会不一致）；
   /// spacing 0 = 隔 6 pt 的两个胶囊不融合成一块
   @ViewBuilder private func actionButtons(compact: Bool, corners: Bool) -> some View {
-    if #available(macOS 26, *) {
-      GlassEffectContainer(spacing: 0) { buttons(compact: compact, corners: corners) }
-        .environment(\.colorScheme, .dark)
-    } else {
+    #if compiler(>=6.2)
+      if #available(macOS 26, *) {
+        GlassEffectContainer(spacing: 0) { buttons(compact: compact, corners: corners) }
+          .environment(\.colorScheme, .dark)
+      } else {
+        buttons(compact: compact, corners: corners)
+      }
+    #else
       buttons(compact: compact, corners: corners)
-    }
+    #endif
   }
 
   private func buttons(compact: Bool, corners: Bool) -> some View {

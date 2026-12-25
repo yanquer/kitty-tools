@@ -12,7 +12,7 @@ import OSLog
 import Synchronization
 import UniformTypeIdentifiers
 
-enum ScreenshotOutput {
+@MainActor enum ScreenshotOutput {
   /// 出图动作开始时保存的剪贴板代数，以及已经交给系统的文件承诺。
   typealias PreparedCopy = (ticket: CopyToken, offer: FileOffer?)
 

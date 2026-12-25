@@ -327,7 +327,7 @@ private struct ClothesPin: View {
 /// 四道圈纹）和往上的弹簧臂、往右下投的一点影；颜色跟强调色（默认品牌粉，同角标）。拍板页上的小样画法。
 /// 画成一张 3 倍的位图缓存着：八张卡共用一张，随卡片转只是变换（不用 SwiftUI 的形状 + 渐变，那会每张卡栅格化一份，
 /// Whisker §8）；强调色换了重画
-private enum PegArt {
+@MainActor private enum PegArt {
   /// 图的范围（点；原点是绳子穿过夹子的那一点，y 向下）：夹腿 y −18…12、宽 7.2，弹簧圈宽 9.4，四周留出投影
   static let bounds = CGRect(x: -7, y: -20, width: 14, height: 36)
   /// 按颜色缓存（强调色一种、固定的深灰一种，换过强调色的旧的留着也不大）

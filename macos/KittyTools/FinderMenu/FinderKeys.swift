@@ -74,7 +74,7 @@ import Synchronization
   }
 
   /// 拦截线程投回主线程时找到这一份（init 里 self 还不能被闭包拿着）
-  private final class Relay {
+  @MainActor private final class Relay {
     weak var keys: FinderKeys?
   }
 

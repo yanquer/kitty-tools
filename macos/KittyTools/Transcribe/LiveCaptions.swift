@@ -11,7 +11,7 @@ import AVFoundation
 import OSLog
 import SwiftUI
 
-final class LiveCaptions {
+@MainActor final class LiveCaptions {
   /// 这次录制要不要边录边转
   static func wanted(_ defaults: UserDefaults = .standard) -> Bool {
     Feature.transcribe.isOn && Transcriber.isAvailable
@@ -289,9 +289,13 @@ final class LiveCaptions {
     host.frame = NSRect(origin: .zero, size: Self.panelSize)
     host.autoresizingMask = [.width, .height]
     surface.addSubview(host)
-    let glass = Style.HUD.glass(cornerRadius: Style.Radius.panel, content: surface)
-    glass.frame = NSRect(origin: .zero, size: Self.panelSize)
-    panel.contentView = glass
+    #if compiler(>=6.2)
+      let glass = Style.HUD.glass(cornerRadius: Style.Radius.panel, content: surface)
+      glass.frame = NSRect(origin: .zero, size: Self.panelSize)
+      panel.contentView = glass
+    #else
+      panel.contentView = surface
+    #endif
     if let visible = (screen ?? NSScreen.main)?.visibleFrame {
       // 底部居中，在录制 HUD（离底 24、高 40）上面
       panel.setFrameOrigin(

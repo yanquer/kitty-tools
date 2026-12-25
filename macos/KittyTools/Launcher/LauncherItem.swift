@@ -144,7 +144,9 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
   /// 老的 6 个 id 保留（使用记录按 id 累计），新加的用 HotKeyAction.rawValue / MenuExtra.rawValue。
   /// 按状态缓存：每敲一个字都要列一遍，拼音转写不便宜
   /// caching：false = 不读也不写缓存（只缓存一份，偶尔要一次别的状态时别把常用的那份顶掉）
-  static func actions(_ state: ActionState = .init(), caching: Bool = true) -> [LauncherItem] {
+  @MainActor static func actions(_ state: ActionState = .init(), caching: Bool = true)
+    -> [LauncherItem]
+  {
     if caching, let cached = actionCache, cached.state == state { return cached.items }
     var items: [LauncherItem] = []
     let extras = MenuExtra.allCases.filter { $0.isAvailable(state) }
@@ -185,7 +187,7 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
       subtitle: subtitle, trimsEllipsis: true)
   }
 
-  private static var actionCache: (state: ActionState, items: [LauncherItem])?
+  @MainActor private static var actionCache: (state: ActionState, items: [LauncherItem])?
 
   /// 状态屏的状态在启动器里的 id 前缀（后面接 StatusPreset.id；收藏按它认）
   /// nonisolated：排序（LauncherMatch.priority，不绑主线程）要读
@@ -197,7 +199,7 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
 
   /// 状态屏的一个状态：标题是状态的标题，副标题同别的内置动作，右侧类型写「状态屏」；输状态的标题、「状态屏」、
   /// 拼音都搜得到。↩ 直接进入、不确认，所以同分时排在别的结果后面、也不记使用（LauncherMatch.priority、LauncherModel）
-  private static func statusPreset(_ preset: StatusPreset) -> LauncherItem {
+  @MainActor private static func statusPreset(_ preset: StatusPreset) -> LauncherItem {
     var item = action(statusPresetPrefix + preset.id, preset.titleResource, "Status Screen")
     let family = searchTerms(
       HotKeyAction.statusScreen.title, HotKeyAction.statusScreen.titleResource)
@@ -310,7 +312,7 @@ struct LauncherItem: Identifiable, Hashable, Sendable {
     return (names, initials)
   }
 
-  var symbol: String {
+  @MainActor var symbol: String {
     // 状态屏的状态：行里画的是表情（LauncherPanelView），没选表情时才用到这个垫的符号
     if presetEmoji != nil { return StatusPreset.plainSymbol }
     // 对得上全局热键的内置动作（和 cb 那一行）用 HotKeyAction 的符号：和菜单栏、快捷键页是同一个图标

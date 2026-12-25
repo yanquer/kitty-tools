@@ -17,7 +17,7 @@
 import AppKit
 import Observation
 
-@Observable final class StatusScreen {
+@MainActor @Observable final class StatusScreen {
   enum ExitReason: Equatable { case held, autoEnd, unlocked, quit }
 
   // MARK: 给画面读的
@@ -896,7 +896,7 @@ import Observation
 
 /// 锁屏 / 解锁 / 屏幕参数变化的通知接收者（selector 形式，同 HotKeyCenter 的 MenuTracking：@objc 方法按默认的 MainActor 隔离）。
 /// 锁屏那两条是分布式通知：本 App 从不激活，AppKit 会把不要求立即送达的分布式通知攒着，所以注册成 deliverImmediately
-private final class Watcher: NSObject {
+@MainActor private final class Watcher: NSObject {
   weak var screen: StatusScreen?
 
   init(screen: StatusScreen) { self.screen = screen }

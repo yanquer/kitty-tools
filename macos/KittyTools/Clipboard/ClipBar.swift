@@ -5,7 +5,7 @@
 
 import SwiftUI
 
-enum ClipBar {
+@MainActor enum ClipBar {
   /// ⌘K 里搜不到时说什么（第一级 / 「转换 ›」/「移到收藏夹 ›」）
   static func actionsEmptyText(_ model: ClipboardPanelModel) -> LocalizedStringResource {
     switch model.actionSubmenu {

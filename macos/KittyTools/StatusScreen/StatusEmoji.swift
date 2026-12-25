@@ -16,7 +16,7 @@
 import AppKit
 import SwiftUI
 
-enum StatusEmoji {
+@MainActor enum StatusEmoji {
   /// 可选的 28 个（设置里的图标格子按这个顺序；后 12 个是 2026-11-04 加的：吃饭、运动、通勤……这些场景）。
   /// id 只能往后加、不能改（存在状态和提醒里）
   nonisolated static let ids = [
@@ -235,7 +235,7 @@ enum StatusEmoji {
   /// 要下载的那些（downloadID：图标格子里包里没带的、「pack:编号」）的小缩略图（包里带的
   /// Resources/emoji-thumbs/emoji-thumb-<编号>.heic，96 × 96；还没下好动画时垫它，选择弹窗的格子也用它）。按编号缓存，
   /// 包里带着动画的、系统表情是 nil
-  static func thumbnail(_ symbol: String) -> CGImage? {
+  @MainActor static func thumbnail(_ symbol: String) -> CGImage? {
     downloadID(symbol).flatMap(EmojiPack.thumbnail)
   }
 
@@ -262,7 +262,7 @@ enum StatusEmoji {
     }
   }
 
-  private static let stills = NSCache<NSString, CGImage>()
+  @MainActor private static let stills = NSCache<NSString, CGImage>()
 
   nonisolated private static func firstFrame(_ id: String) -> CGImage? {
     url(id).flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }.flatMap { bitmap($0, 0) }

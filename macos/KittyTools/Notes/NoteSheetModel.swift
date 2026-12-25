@@ -19,7 +19,7 @@ import AppKit
 import Carbon.HIToolbox
 import Observation
 
-@Observable class NoteSheetModel {
+@MainActor @Observable class NoteSheetModel {
   /// 开着的操作菜单
   struct Menu: Equatable {
     /// 在「颜色」那一级

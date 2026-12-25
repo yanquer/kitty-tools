@@ -5,7 +5,7 @@ import Carbon.HIToolbox
 import OSLog
 
 /// 只在截图调整阶段工作；拖动、标注、切换模式和结束会话都会作废在途结果。
-final class SelectionCodes {
+@MainActor final class SelectionCodes {
   let overlay = CodeOverlay(frame: .zero)
   private weak var host: NSView?
   private var wanted: Input?

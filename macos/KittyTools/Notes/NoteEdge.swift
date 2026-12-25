@@ -18,7 +18,7 @@ import AppKit
 import Observation
 import SwiftUI
 
-final class NoteEdge {
+@MainActor final class NoteEdge {
   /// 叫停时打开着的便签怎么办
   enum Suspension {
     /// 留着：截图 / 录屏框选和倒数——它是内容，留在冻结帧和录屏里
