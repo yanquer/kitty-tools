@@ -493,6 +493,43 @@ struct ScrollStitcherTests {
     #expect(trim.kept(in: -190..<280) == -30..<280)
   }
 
+  @MainActor @Test func transientLossAndRecovery() async throws {
+    let screen = try #require(NSScreen.screens.first)
+    let first = Self.frame(at: 0)
+    let probe = ScrollFrameProbe(first: Self.image(first))
+    let region = CGRect(origin: screen.visibleFrame.origin, size: CGSize(width: 300, height: 200))
+    let capture = try await ScrollCapture(region: region, screen: screen, captureImage: probe.grab)
+    let session = Task { await capture.collect(presentsPanel: false) }
+    defer {
+      capture.perform(.cancel)
+      probe.deliver(.failure(CancellationError()))
+    }
+    func deliver(_ offset: Int) async throws {
+      let before = capture.counts
+      try await probe.wait { probe.isWaiting }
+      probe.deliver(.success(Self.image(Self.frame(at: offset))))
+      try await probe.wait { capture.counts != before }
+    }
+    try await deliver(80)
+    for _ in 1...3 {
+      try await deliver(600)
+      #expect(!capture.isLost && capture.capturedHeight == 280)
+    }
+    try await deliver(80)
+    for _ in 1...3 {
+      try await deliver(600)
+      #expect(!capture.isLost)
+    }
+    try await deliver(600)
+    #expect(capture.isLost && capture.capturedHeight == 280)
+    try await deliver(110)
+    #expect(!capture.isLost && capture.capturedHeight == 310)
+    capture.perform(.output(.copy))
+    let result = try #require(await session.value)
+    Self.expect(
+      result.image, top: 0, bottom: 310, topFrame: first, bottomFrame: Self.frame(at: 110))
+  }
+
   /// 用受控截图驱动真实采集循环，覆盖旧预取未返回时立刻继续和暂停期间出图。
   @MainActor @Test(arguments: [false, true]) func capturePausesAndDiscardsLateWork(
     lateError: Bool
@@ -534,6 +571,7 @@ struct ScrollStitcherTests {
     probe.deliver(.success(Self.image(Self.frame(at: 600))))
     try await probe.wait { probe.isWaiting }
     #expect(capture.sampling == .reconnecting && capture.capturedHeight == 280)
+    #expect(capture.isLost)
     let last = Self.frame(at: 110, caret: true)
     probe.deliver(.success(Self.image(last)))
     try await probe.wait { capture.sampling == .capturing && probe.isWaiting }

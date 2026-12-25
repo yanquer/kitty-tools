@@ -291,7 +291,8 @@ nonisolated enum ScrollOverlap {
   /// 一列行号的差异会淹没在整页重复的文字里。排除原地不动的侧栏，在全宽找位移解释不了的笔画。
   /// 跳过重叠区首尾一行（平滑会混入表头），至少两处相隔较远的冲突才否决，容许局部光标闪烁。
   static func conflicts(
-    _ a: [UInt8], _ b: [UInt8], width: Int, compared: Int, band: Range<Int>, dy: Int
+    _ a: [UInt8], _ b: [UInt8], width: Int, compared: Int, band: Range<Int>, dy: Int,
+    checkBlend: Bool = false
   ) -> Bool {
     let start = max(band.lowerBound, band.lowerBound - dy) + 1
     let end = min(band.upperBound, band.upperBound - dy) - 1
@@ -314,6 +315,9 @@ nonisolated enum ScrollOverlap {
       moving[x] = false
       return false
     }
+    // 分数像素重绘：同一帧、同一方向、同一混合比例必须能解释各处笔画。
+    // 两帧都可能是清晰的那张。用区间交集保留可行比例，最多混入相邻行的一半。
+    var blends = (Blend(), Blend(), Blend(), Blend())
     var first: Int?
     for y in start..<end {
       if let first, y - first < gap { continue }
@@ -325,14 +329,26 @@ nonisolated enum ScrollOverlap {
         guard dist(pa, pb) > 24 else { continue }
         if pa == rgb(b, x, ay, width), pb == rgb(a, x, y, width) { continue }
         // 两帧都有可能停在半像素上。允许混入相邻行的颜色。
-        if matchesMidpoint(pb, pa, rgb(a, x, ay - 1, width))
-          || matchesMidpoint(pb, pa, rgb(a, x, ay + 1, width))
-          || matchesMidpoint(pa, pb, rgb(b, x, y - 1, width))
-          || matchesMidpoint(pa, pb, rgb(b, x, y + 1, width))
+        if !checkBlend,
+          matchesMidpoint(pb, pa, rgb(a, x, ay - 1, width))
+            || matchesMidpoint(pb, pa, rgb(a, x, ay + 1, width))
+            || matchesMidpoint(pa, pb, rgb(b, x, y - 1, width))
+            || matchesMidpoint(pa, pb, rgb(b, x, y + 1, width))
         {
           continue
         }
         guard moves(x) else { continue }
+        if checkBlend {
+          var next = blends
+          next.0.check(pa, pb, rgb(a, x, ay + 1, width))
+          next.1.check(pa, pb, rgb(a, x, ay - 1, width))
+          next.2.check(pb, pa, rgb(b, x, y + 1, width))
+          next.3.check(pb, pa, rgb(b, x, y - 1, width))
+          if next.0.possible || next.1.possible || next.2.possible || next.3.possible {
+            blends = next
+            continue
+          }
+        }
         different += 1
         if different >= 2 {
           if first != nil { return true }
@@ -342,6 +358,33 @@ nonisolated enum ScrollOverlap {
       }
     }
     return false
+  }
+
+  private struct Blend {
+    var low = 0.0
+    var high = 0.5
+    var possible: Bool { low <= high }
+
+    mutating func check(
+      _ base: (Int, Int, Int), _ target: (Int, Int, Int), _ other: (Int, Int, Int)
+    ) {
+      guard possible else { return }
+      constrain(base.0, target.0, other.0)
+      constrain(base.1, target.1, other.1)
+      constrain(base.2, target.2, other.2)
+    }
+
+    // 每通道沿用 8 级抗锯齿容差。颜色相同的邻行不能解释新笔画。
+    mutating func constrain(_ base: Int, _ target: Int, _ other: Int) {
+      let delta = other - base
+      if delta == 0 {
+        if abs(target - base) > 8 { high = -1 }
+        return
+      }
+      let change = (target - base) * delta.signum()
+      low = max(low, Double(change - 8) / Double(abs(delta)))
+      high = min(high, Double(change + 8) / Double(abs(delta)))
+    }
   }
 
   private static func matchesMidpoint(
