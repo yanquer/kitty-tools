@@ -33,7 +33,7 @@ final class RecordingCanvas {
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
       let image = context.makeImage()
     else {
-      Log.record.error("画板初始化失败 context=\(label, privacy: .public)：无法分配透明占位图")
+      LocalLog.record.error("画板初始化失败 context=\(label, privacy: .public)：无法分配透明占位图")
       return nil
     }
     view = RecordingDrawingView(image: image)
@@ -88,7 +88,7 @@ final class RecordingCanvas {
     } else {
       panel.orderFrontRegardless()
     }
-    Log.record.notice(
+    LocalLog.record.notice(
       "画板就绪 context=\(self.label, privacy: .public) session=\(self.sessionID, privacy: .public) window=\(self.panel.windowNumber)"
     )
     syncMonitors()
@@ -108,7 +108,7 @@ final class RecordingCanvas {
     syncMonitors()
     if isPresented { updatePointer(at: NSEvent.mouseLocation, animated: true) }
     if wasDrawing != state.isDrawing {
-      Log.record.notice(
+      LocalLog.record.notice(
         "画板交互变化 context=\(self.label, privacy: .public) session=\(self.sessionID, privacy: .public) drawing=\(self.state.isDrawing)"
       )
     }
@@ -146,7 +146,7 @@ final class RecordingCanvas {
     focus.path = nil
     clearLaser()
     if isPresented {
-      Log.record.notice(
+      LocalLog.record.notice(
         "画板结束 context=\(self.label, privacy: .public) session=\(self.sessionID, privacy: .public)")
     }
     isPresented = false
@@ -169,7 +169,7 @@ final class RecordingCanvas {
     }
     monitors = [global, local].compactMap { $0 }
     if monitors.count != 2 {
-      Log.record.error(
+      LocalLog.record.error(
         "画板鼠标监听未全部建立 context=\(self.label, privacy: .public) session=\(self.sessionID, privacy: .public) installed=\(self.monitors.count)"
       )
     }
@@ -249,7 +249,7 @@ final class RecordingCanvas {
     switch event.type {
     case .leftMouseDown:
       guard state.begin(at: point) else {
-        Log.record.notice(
+        LocalLog.record.notice(
           "画板拒绝新笔迹 context=\(self.label, privacy: .public) session=\(self.sessionID, privacy: .public) count=\(self.state.annotations.count) limit=\(RecordingTools.maximumAnnotations)"
         )
         onNotice("画板已达 256 条标注，请撤销或清空后继续")

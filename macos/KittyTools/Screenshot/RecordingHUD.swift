@@ -45,8 +45,8 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
   }
 
   /// start：待录时的 ●；cancel：倒数时的取消、待录时的关闭；systemAudio / microphone：待录时的来源开关（HUD 自己写偏好，
-  /// 不经 onClick，这两项只给 button(for:) 取按钮用）
-  enum Item { case startNow, cancel, discard, stop, pause, start, systemAudio, microphone, tools }
+  /// 不经 onClick，这两项只给 button(for:) 取按钮用）；camera：录屏录制中的摄像头开关
+  enum Item { case startNow, cancel, discard, stop, pause, start, systemAudio, microphone, tools, camera }
 
   /// 放弃要点两下（纯状态，配单测）：第一下「上膛」，window 之内再点才算放弃；过了时间恢复，下一下重新上膛
   struct Discard {
@@ -355,7 +355,8 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
         [clock, meter, separator, pauseButton, pauseSeparator, closeButton, stopButton]
       case (.recording, .screen):
         [clock] + (gif ? [makeGIFTag()] : systemAudio || microphone ? [sound] : [])
-          + [toolsButton, separator, pauseButton, pauseSeparator, closeButton, stopButton]
+          + [toolsButton, separator] + (camera != nil ? [cameraButton] : [])
+          + [pauseButton, pauseSeparator, closeButton, stopButton]
       }
     views.forEach(stack.addArrangedSubview)
     // 右端是强调色圆钮（● / ■）：和 ✕ 隔开一点（同录制条）。倒数没有圆钮，栏收在 ✕ 后面（右边留的 6 同圆钮那头），
@@ -570,6 +571,7 @@ final class RecordingHUD: HUDBar, NSWindowDelegate {
     case .start: medium == .audio ? startButton : nil
     case .systemAudio: medium == .audio ? systemButton : nil
     case .microphone: medium == .audio ? microphoneButton : nil
+    case .camera: camera != nil ? cameraButton : nil
     case .tools: medium == .screen ? toolsButton : nil
     }
   }

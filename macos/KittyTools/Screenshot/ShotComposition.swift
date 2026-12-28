@@ -523,7 +523,7 @@ nonisolated enum ShotComposition {
     let began = ContinuousClock.now
     let quality = pdf ? options.pdfQuality.rawValue : "-"
     var stage = "write"
-    Log.storage.notice(
+    LocalLog.storage.notice(
       "截图合成开始 operation=\(operation, privacy: .public) count=\(sources.count) pdf=\(pdf) quality=\(quality, privacy: .public) paper=\(options.paper.rawValue, privacy: .public) orientation=\(options.orientation.rawValue, privacy: .public) marginMM=\(options.pdfMargin)"
     )
     defer {
@@ -544,7 +544,7 @@ nonisolated enum ShotComposition {
           try writePDF(sources, options: standardOptions, to: standard, operation: operation)
           let standardBytes = try verifiedPDFBytes(standard, pages: sources.count)
           let keepStandard = standardBytes < result.bytes
-          Log.storage.notice(
+          LocalLog.storage.notice(
             "PDF 体积对照 operation=\(operation, privacy: .public) compactBytes=\(result.bytes) standardBytes=\(standardBytes) keptStandard=\(keepStandard)"
           )
           if keepStandard {
@@ -555,7 +555,7 @@ nonisolated enum ShotComposition {
       } else {
         let image = try await render(sources, options: options)
         let columns = options.layout == .grid ? options.gridColumnCount(for: sources.count) : 0
-        Log.storage.notice(
+        LocalLog.storage.notice(
           "PNG 输出尺寸 operation=\(operation, privacy: .public) layout=\(options.layout.rawValue, privacy: .public) gridColumns=\(columns) widthMode=\(options.widthMode.rawValue, privacy: .public) requestedWidth=\(options.requestedWidth ?? 0) actualWidth=\(image.width) actualHeight=\(image.height)"
         )
         try writePNG(image, to: temporary)
@@ -569,13 +569,13 @@ nonisolated enum ShotComposition {
       } else {
         try FileManager.default.moveItem(at: selected, to: target)
       }
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "截图合成成功 operation=\(operation, privacy: .public) count=\(sources.count) pdf=\(pdf) quality=\(quality, privacy: .public) keptStandard=\(result.keptStandardPDF) bytes=\(result.bytes) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       return result
     } catch {
       let reason = error as NSError
-      Log.storage.error(
+      LocalLog.storage.error(
         "截图合成未完成 operation=\(operation, privacy: .public) stage=\(stage, privacy: .public) count=\(sources.count) pdf=\(pdf) quality=\(quality, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       throw error
@@ -613,7 +613,7 @@ nonisolated enum ShotComposition {
       path: ".kitty-compose-png-\(operation)", directoryHint: .isDirectory)
     var stage = "staging"
     var writing: Int?
-    Log.storage.notice("逐张导出开始 operation=\(operation, privacy: .public) count=\(sources.count)")
+    LocalLog.storage.notice("逐张导出开始 operation=\(operation, privacy: .public) count=\(sources.count)")
     do {
       try Task.checkCancellation()
       let creationError = staging.withUnsafeFileSystemRepresentation { path -> Int32 in
@@ -637,7 +637,7 @@ nonisolated enum ShotComposition {
       writing = nil
       stage = "publish"
       let published = try publishIndividualDirectory(staging, in: parent)
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "逐张导出完成 operation=\(operation, privacy: .public) count=\(sources.count) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       return published
@@ -645,7 +645,7 @@ nonisolated enum ShotComposition {
       let underlying = error as NSError
       let source = writing.map { sources[$0].id.uuidString } ?? "-"
       let reason = individualFailureReason(error, source: writing.map { sources[$0] })
-      Log.storage.error(
+      LocalLog.storage.error(
         "逐张导出未完成 operation=\(operation, privacy: .public) stage=\(stage, privacy: .public) position=\(writing.map { $0 + 1 } ?? 0) source=\(source, privacy: .public) domain=\(underlying.domain, privacy: .public) code=\(underlying.code) reason=\(reason, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       if error is CancellationError { throw error }
@@ -808,7 +808,7 @@ nonisolated enum ShotComposition {
         }
       } catch {
         let reason = error as NSError
-        Log.storage.error(
+        LocalLog.storage.error(
           "PDF 页面写入失败 operation=\(operation, privacy: .public) page=\(index + 1) source=\(source.id.uuidString, privacy: .public) quality=\(options.pdfQuality.rawValue, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code) reason=\(individualFailureReason(error, source: source), privacy: .public)"
         )
         throw error
@@ -821,7 +821,7 @@ nonisolated enum ShotComposition {
     guard FileManager.default.fileExists(atPath: url.path) else { return }
     do { try FileManager.default.removeItem(at: url) } catch {
       let underlying = error as NSError
-      Log.storage.error(
+      LocalLog.storage.error(
         "截图合成临时文件清理失败 temporary=\(url.lastPathComponent, privacy: .public) domain=\(underlying.domain, privacy: .public) code=\(underlying.code) reason=\(individualFailureReason(error, source: nil), privacy: .public)"
       )
     }

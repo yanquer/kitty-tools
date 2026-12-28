@@ -68,7 +68,10 @@ struct TranscriptTests {
       locale: "en_US", segments: [.init(start: 0, end: 1, text: "completed correction")],
       duration: 1, created: .now, summary: nil))
     let (gate, release) = AsyncStream<Void>.makeStream()
-    let previous = Task { for await _ in gate {} }
+    let previous = Task {
+      for await _ in gate {}
+      return false
+    }
     document.saving = previous
     let saving = Task { await center.save(document) }
     while document.saving == previous { await Task.yield() }
@@ -80,7 +83,7 @@ struct TranscriptTests {
       #expect(new.transcript == nil)
     }
     release.finish()
-    await saving.value
+    _ = await saving.value
     let saved = await TranscriptFiles.existing(for: media, dataDirectory: directory)
     #expect(saved?.1.segments.map(\.text) == (replace ? nil : ["completed correction"]))
     if !replace { #expect(center.documents[document.media] == nil) }

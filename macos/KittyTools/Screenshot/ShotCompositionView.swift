@@ -109,7 +109,7 @@ struct ShotCompositionInsertion: Equatable {
         guard !Task.isCancelled, let self, generation == ticket else { return }
         preparing = false
         self.error = error.localizedDescription
-        Log.storage.error(
+        LocalLog.storage.error(
           "准备截图合成失败 count=\(items.count) cause=\(String(reflecting: error), privacy: .public)")
       }
     }
@@ -146,7 +146,7 @@ struct ShotCompositionInsertion: Equatable {
       id == nil || (urls.count == 1 && sources.contains(where: { $0.id == id }))
     else {
       error = id == nil ? "最多只能放 20 张图片，请先移除部分图片" : "请选择一张图片替换当前项"
-      Log.storage.notice("导入图片拒绝 stage=selection count=\(urls.count) replacing=\(id != nil)")
+      LocalLog.storage.notice("导入图片拒绝 stage=selection count=\(urls.count) replacing=\(id != nil)")
       return false
     }
     preparing = true
@@ -158,7 +158,7 @@ struct ShotCompositionInsertion: Equatable {
     let operation = operationID.uuidString
     let began = ContinuousClock.now
     if let id {
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "拼图替换开始 operation=\(operation, privacy: .public) source=\(id.uuidString, privacy: .public)"
       )
     }
@@ -169,7 +169,7 @@ struct ShotCompositionInsertion: Equatable {
           urls, remainingBytes: budget, operationID: operationID)
         guard !Task.isCancelled, let self, generation == ticket else {
           ImageImport.discard(batch.directory)
-          Log.storage.notice(
+          LocalLog.storage.notice(
             "拼图导入未提交 operation=\(operation, privacy: .public) stage=session-changed")
           return
         }
@@ -179,7 +179,7 @@ struct ShotCompositionInsertion: Equatable {
         loadingTask = nil
         refreshPreview()
         if let id {
-          Log.storage.notice(
+          LocalLog.storage.notice(
             "拼图替换完成 operation=\(operation, privacy: .public) source=\(id.uuidString, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
           )
         }
@@ -190,7 +190,7 @@ struct ShotCompositionInsertion: Equatable {
         self.error = error.localizedDescription
         if let id {
           let reason = error as NSError
-          Log.storage.error(
+          LocalLog.storage.error(
             "拼图替换未完成 operation=\(operation, privacy: .public) source=\(id.uuidString, privacy: .public) stage=\(stage, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
           )
         }
@@ -264,7 +264,7 @@ struct ShotCompositionInsertion: Equatable {
         guard !Task.isCancelled, let self else { return }
         rendering = false
         self.error = error.localizedDescription
-        Log.storage.error(
+        LocalLog.storage.error(
           "截图合成预览失败 pdf=\(pdf) page=\(page) source=\(selected.id.uuidString, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
       }
@@ -331,7 +331,7 @@ struct ShotCompositionInsertion: Equatable {
     let source = sources.remove(at: from)
     sources.insert(source, at: to)
     refreshPreview()
-    Log.storage.notice(
+    LocalLog.storage.notice(
       "拼图排序采用 source=\(id.uuidString, privacy: .public) from=\(from + 1) to=\(to + 1)")
   }
 
@@ -385,7 +385,7 @@ struct ShotCompositionInsertion: Equatable {
       requestThumbnail(source.id)
     }
     refreshPreview()
-    Log.storage.notice("拼图编辑历史 redo=\(redo) count=\(self.sources.count)")
+    LocalLog.storage.notice("拼图编辑历史 redo=\(redo) count=\(self.sources.count)")
   }
 
   /// 局部快捷键交给当前面板；自定义宽度输入时仍由原来的字段撤销栈处理。
@@ -414,7 +414,7 @@ struct ShotCompositionInsertion: Equatable {
     cropDraft = nil
     error = nil
     let ticket = generation
-    Log.storage.notice(
+    LocalLog.storage.notice(
       "拼图裁剪开始 source=\(id.uuidString, privacy: .public) turns=\(source.edit.turns)")
     cropTask = Task { [weak self] in
       do {
@@ -425,7 +425,7 @@ struct ShotCompositionInsertion: Equatable {
         guard !Task.isCancelled, let self, generation == ticket, cropTarget == id else { return }
         cancelCrop()
         self.error = error.localizedDescription
-        Log.storage.error(
+        LocalLog.storage.error(
           "拼图裁剪准备失败 source=\(id.uuidString, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
       }
@@ -441,7 +441,7 @@ struct ShotCompositionInsertion: Equatable {
     else {
       cancelCrop()
       error = "图片已变化，请重新打开裁剪"
-      Log.storage.notice("拼图裁剪拒绝 stage=source-version")
+      LocalLog.storage.notice("拼图裁剪拒绝 stage=source-version")
       return
     }
     do {
@@ -456,12 +456,12 @@ struct ShotCompositionInsertion: Equatable {
       if pdf { previewSourceID = sources[index].id }
       cancelCrop()
       refreshPreview()
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "拼图裁剪采用 source=\(draft.source.id.uuidString, privacy: .public) crop=\(String(describing: edit.crop), privacy: .public) turns=\(edit.turns)"
       )
     } catch {
       self.error = error.localizedDescription
-      Log.storage.error(
+      LocalLog.storage.error(
         "拼图裁剪采用失败 source=\(draft.source.id.uuidString, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
       )
     }
@@ -470,7 +470,7 @@ struct ShotCompositionInsertion: Equatable {
   /// 取消只撤下草稿，原图片、顺序和已导出提示保持原样。
   func cancelCrop() {
     if let cropTarget {
-      Log.storage.notice("拼图裁剪收起 source=\(cropTarget.uuidString, privacy: .public)")
+      LocalLog.storage.notice("拼图裁剪收起 source=\(cropTarget.uuidString, privacy: .public)")
     }
     cropTask?.cancel()
     cropTask = nil
@@ -488,7 +488,7 @@ struct ShotCompositionInsertion: Equatable {
     requestThumbnail(id)
     if pdf { previewSourceID = id }
     refreshPreview()
-    Log.storage.notice(
+    LocalLog.storage.notice(
       "拼图单张旋转 source=\(id.uuidString, privacy: .public) turns=\(self.sources[index].edit.turns)")
   }
 
@@ -505,7 +505,7 @@ struct ShotCompositionInsertion: Equatable {
     pendingThumbnails.removeValue(forKey: id)
     if pdf { previewSourceID = id }
     refreshPreview()
-    Log.storage.notice("拼图单张恢复 source=\(id.uuidString, privacy: .public)")
+    LocalLog.storage.notice("拼图单张恢复 source=\(id.uuidString, privacy: .public)")
   }
 
   /// 缩略图只保留各图片最新版本，整段会话使用一个后台工作循环。
@@ -544,7 +544,7 @@ struct ShotCompositionInsertion: Equatable {
         sources[index].thumbnailError = nil
       } catch {
         guard !Task.isCancelled, generation == ticket else { return }
-        Log.storage.error(
+        LocalLog.storage.error(
           "拼图缩略图调整失败 source=\(id.uuidString, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
         if let index = sources.firstIndex(where: {
@@ -575,27 +575,27 @@ struct ShotCompositionInsertion: Equatable {
     let began = ContinuousClock.now
     error = nil
     preparingAnnotation = true
-    Log.storage.notice("拼图成品标注准备开始 operation=\(operation, privacy: .public) count=\(sources.count)")
+    LocalLog.storage.notice("拼图成品标注准备开始 operation=\(operation, privacy: .public) count=\(sources.count)")
     annotationTask = Task { [weak self] in
       do {
         let image = try await ShotComposition.render(sources, options: options)
         guard !Task.isCancelled, let self, generation == ticket else {
-          Log.storage.notice("拼图成品标注准备已取消 operation=\(operation, privacy: .public)")
+          LocalLog.storage.notice("拼图成品标注准备已取消 operation=\(operation, privacy: .public)")
           return
         }
         annotationTask = nil
         preparingAnnotation = false
         if openAnnotation(image) {
-          Log.storage.notice(
+          LocalLog.storage.notice(
             "拼图成品标注已打开 operation=\(operation, privacy: .public) width=\(image.width) height=\(image.height) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
           )
         } else {
           error = "当前无法打开拼图标注，请稍后再试。"
-          Log.storage.notice("拼图成品标注未打开 operation=\(operation, privacy: .public) stage=handoff")
+          LocalLog.storage.notice("拼图成品标注未打开 operation=\(operation, privacy: .public) stage=handoff")
         }
       } catch {
         guard !Task.isCancelled, let self, generation == ticket else {
-          Log.storage.notice("拼图成品标注准备已取消 operation=\(operation, privacy: .public)")
+          LocalLog.storage.notice("拼图成品标注准备已取消 operation=\(operation, privacy: .public)")
           return
         }
         annotationTask = nil
@@ -606,7 +606,7 @@ struct ShotCompositionInsertion: Equatable {
           guard !source.label.isEmpty else { return value }
           return value.replacingOccurrences(of: source.label, with: "当前图片")
         }
-        Log.storage.error(
+        LocalLog.storage.error(
           "拼图成品标注准备失败 operation=\(operation, privacy: .public) stage=render domain=\(underlying.domain, privacy: .public) code=\(underlying.code) reason=\(String(reason.prefix(240)), privacy: .public)"
         )
       }

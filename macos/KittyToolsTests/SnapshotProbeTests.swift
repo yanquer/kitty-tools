@@ -326,7 +326,7 @@ struct SnapshotProbeTests {
     }
   }
 
-  nonisolated private static let directory =
+  nonisolated static let directory =
     ProcessInfo.processInfo.environment["KITTY_SNAPSHOT_DIR"]
   /// 只出这些前缀的图；nil = 全出
   nonisolated private static let only =
@@ -8572,8 +8572,7 @@ struct SnapshotProbeTests {
     let out = try #require(Self.directory)
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let model = WindowSwitcherModel()
-    model.screenRecording = true
-    var windows: [SwitchWindow] = []
+    var windows: [WindowSwitcherModel.Entry] = []
     let states: [DockWindow.State] = [.shown, .shown, .minimized, .hidden, .elsewhere]
     let names = ["浏览器", "文本编辑", "项目工作区"]
     for index in 1...18 {
@@ -8582,43 +8581,50 @@ struct SnapshotProbeTests {
       let window = DockWindow(
         id: CGWindowID(index), title: title, state: state,
         size: CGSize(width: 1200, height: 800))
-      windows.append(SwitchWindow(window: window, pid: pid_t(index % 3), appName: names[index % 3]))
+      windows.append(WindowSwitcherModel.Entry(window: window, pid: pid_t(index % 3), appName: names[index % 3]))
     }
-    model.windows = windows
+    model.entries = windows
     model.icons[0] = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
     model.icons[1] = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
     model.icons[2] = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
-    model.selectedID = 2
-    model.manageable = [1, 2, 3, 4]
+    model.selected = 1
+    func layout(_ width: CGFloat, _ height: CGFloat) {
+      model.plan = DockPreviewLayout.plan(
+        model.entries.map(\.window.size), edge: .bottom, along: width, across: height,
+        compact: !model.showsThumbnails)
+    }
+    layout(940, 570)
     model.closable = [1, 2, 3, 4]
     for dark in [false, true] {
       try snapshot(
         WindowSwitcherView(model: model), size: NSSize(width: 940, height: 570),
         dark: dark, to: "\(out)/window-switcher-grid\(dark ? "-dark" : "").png")
     }
-    model.selectedID = 18
+    model.selected = 17
+    layout(680, 440)
     try snapshot(
       WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
       dark: false, to: "\(out)/window-switcher-selected-last.png")
-    model.searching = true
+    model.entries = windows.filter { $0.appName == "文本编辑" }
+    model.selected = 0
+    layout(570, 440)
     model.query = "文本编辑"
     try snapshot(
       WindowSwitcherView(model: model), size: NSSize(width: 570, height: 440),
       dark: false, to: "\(out)/window-switcher-search-small.png")
+    model.entries = []
     model.query = "不存在的窗口"
+    layout(680, 400)
     try snapshot(
       WindowSwitcherView(model: model), size: NSSize(width: 680, height: 400),
       dark: false, to: "\(out)/window-switcher-empty.png")
-    model.query = ""
-    model.screenRecording = false
-    model.issue = "2 个 App 的窗口读取失败，列表可能不完整"
+    model.query = nil
+    model.entries = windows
+    model.showsThumbnails = false
+    layout(680, 440)
     try snapshot(
       WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
       dark: true, to: "\(out)/window-switcher-partial.png")
-    model.loading = true
-    try snapshot(
-      WindowSwitcherView(model: model), size: NSSize(width: 680, height: 440),
-      dark: false, to: "\(out)/window-switcher-loading.png")
     try snapshot(
       WindowSwitcherTab(), size: NSSize(width: 620, height: 480),
       dark: false, to: "\(out)/window-switcher-settings.png")

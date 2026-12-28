@@ -633,6 +633,7 @@ import Observation
     let mode = service.kind == .apple ? appleMode() : nil
     let key = TranslateCache.Key(service: service, request: request, appleMode: mode)
     if mode != .automatic, !fresh, let text = cache.text(for: key, now: .now) {
+      Log.translate.info("\(service.kind)：用缓存")
       update(service.id, .done(text))
       return settlePrimary()
     }

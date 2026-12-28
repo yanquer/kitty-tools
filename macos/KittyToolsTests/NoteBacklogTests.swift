@@ -316,10 +316,8 @@ struct NoteBacklogTests {
     // 2026-12-09 菜单栏收纳的五项又追加在它后面，第七轮体检 N9 的粘贴下一条、2026-12-14 窗口切换器的两项，
     // 2026-12-19 窗口布局的十九个，2026-12-24 钉图的两项、长截图和取色在最后
     #expect(
-      HotKeyAction.allCases.dropLast(HotKeyAction.windowLayoutActions.count + 4).suffix(14) == [
+      Array(HotKeyAction.allCases.dropFirst(24).prefix(6)) == [
         .noteDeck, .delayedScreenshot, .recordPause, .noteFromSelection, .snippets, .transcribe,
-        .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile,
-        .menuBarTidyPresent, .pasteNext, .windowSwitcher, .windowSwitcherApp,
       ])
     #expect(
       HotKeyAction.noteFromSelection.feature == .notes

@@ -68,6 +68,7 @@ nonisolated struct WebDAV: Sendable {
       case .full: String(localized: "服务器上的空间满了")
       case .status(let code): String(localized: "服务器出错（HTTP \(String(code))）")
       case .invalid: String(localized: "服务器回的东西看不懂，可能不是 WebDAV 地址")
+      case .incomplete: String(localized: "文件太多，服务器没有全部列出来，先不同步")
       case .local(let reason): String(localized: "本机同步配置写入失败：\(reason)")
       }
     }

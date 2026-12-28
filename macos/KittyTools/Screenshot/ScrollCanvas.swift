@@ -376,7 +376,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     isTransforming = true
     onState()
     let operation = UUID().uuidString
-    Log.capture.notice(
+    LocalLog.capture.notice(
       "标注图片变换开始 operation=\(operation, privacy: .public) action=\(action.rawValue, privacy: .public)"
     )
     transformTask = Task { [weak self] in
@@ -411,12 +411,12 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
         isTransforming = false
         syncAnnotations()
         onImageChange()
-        Log.capture.notice("标注图片变换完成 operation=\(operation, privacy: .public)")
+        LocalLog.capture.notice("标注图片变换完成 operation=\(operation, privacy: .public)")
       } catch {
         guard !Task.isCancelled, let self else { return }
         isTransforming = false
         onState()
-        Log.capture.error(
+        LocalLog.capture.error(
           "标注图片变换失败 operation=\(operation, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
         onProblem(error.localizedDescription)
@@ -426,7 +426,7 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
 
   /// 会话关闭时停止采用后台结果，释放未完成的工作引用。
   func cancelTransform() {
-    if isTransforming { Log.capture.notice("标注图片变换取消 stage=close") }
+    if isTransforming { LocalLog.capture.notice("标注图片变换取消 stage=close") }
     transformTask?.cancel()
     transformTask = nil
   }
@@ -1086,9 +1086,8 @@ final class ScrollCanvas: NSView, NSTextViewDelegate {
     if let hit {
       // ⌥：先复制一份（序号换下一个号）放在最上面，拖的是副本，光标带 +
       let before = annotations
-      let target =
-        modifiers.contains(.option)
-        ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
+      let copies = modifiers.contains(.option) && doubleClick == nil
+      let target = copies ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
       if target.id != hit.id { annotations.append(target) }
       selectedAnnotation = target.id
       (target.id == hit.id ? NSCursor.closedHand : .dragCopy).set()

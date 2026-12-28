@@ -228,6 +228,9 @@ final class SelectionView: NSView, NSTextViewDelegate {
     case moveToolbar(start: CGPoint, origin: CGPoint)
     /// 按住译文卡片的边距、标题拖：挪开卡片；origin 是按下时卡片的左下角
     case moveCard(start: CGPoint, origin: CGPoint)
+    /// 连击的第二下按着：松手时没拖开才算双击（做 click），拖开了就是 then 那种拖。触控板的拖移样式选了「轻点两下、第二下
+    /// 按住拖」时，每次拖都是这样按下的——按下就当双击，框、选区、标注、栏都拖不动（2026-12-25，对标排查 screenshot-A2）
+    indirect case doublePress(start: CGPoint, click: () -> Void, then: Drag)
     case groupMove(
       start: CGPoint, before: [Annotation], originals: [Annotation], ids: Set<UUID>,
       copySource: Set<UUID>?)
@@ -280,6 +283,8 @@ final class SelectionView: NSView, NSTextViewDelegate {
   var sizeFieldMoved: CGPoint? { didSet { if sizeFieldMoved != oldValue { refresh() } } }
   /// 按 H 藏起了工具栏、样式托盘和尺寸胶囊（issue #65）：这一次截图里一直藏着（重新框也是），再按一次回来
   var barsHidden = false { didSet { refresh() } }
+  /// 上次记进日志的工具栏位置（placeBars：每次露出来、挪了各记一行；收起时清掉）
+  var loggedToolbar: CGRect?
   let infoFormatHint = CATextLayer()
   /// 录屏的录制条（截图工具栏的位置）
   var recordBar: RecordBar?

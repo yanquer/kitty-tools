@@ -406,7 +406,7 @@ import Observation
     }
     forgetServer()
     use(folder: folder, library: library)
-    Log.sync.info("开同步：文件夹\(inspection.marker == nil ? "（新的）" : "")")
+    Log.sync.info("开同步：文件夹")
     return nil
   }
 
@@ -479,7 +479,7 @@ import Observation
     do {
       try savePassword(account.password)
     } catch {
-      Log.storage.error("WebDAV 钥匙串连接写入失败：\(error.localizedDescription, privacy: .public)")
+      LocalLog.storage.error("WebDAV 钥匙串连接写入失败：\(error.localizedDescription, privacy: .public)")
       try? FileManager.default.removeItem(at: mirror)
       return error.localizedDescription
     }
@@ -553,7 +553,7 @@ import Observation
       do {
         try savePassword(nil)
       } catch {
-        Log.storage.error("WebDAV 钥匙串删除失败：\(error.localizedDescription, privacy: .public)")
+        LocalLog.storage.error("WebDAV 钥匙串删除失败：\(error.localizedDescription, privacy: .public)")
       }
     }
     removeStaleMirrors()
@@ -586,7 +586,7 @@ import Observation
     do {
       try savePassword(new)
     } catch {
-      Log.storage.error("WebDAV 钥匙串更新密码失败：\(error.localizedDescription, privacy: .public)")
+      LocalLog.storage.error("WebDAV 钥匙串更新密码失败：\(error.localizedDescription, privacy: .public)")
       throw error
     }
     password = new
@@ -725,7 +725,7 @@ import Observation
         cloudSwitchTask = nil
         isSwitchingToICloud = false
         iCloudSwitchProblem = error.localizedDescription
-        Log.storage.error("icloud-sync switch failed reason=\(error.localizedDescription, privacy: .public)")
+        LocalLog.storage.error("icloud-sync switch failed reason=\(error.localizedDescription, privacy: .public)")
       }
     }
   }
@@ -805,7 +805,7 @@ import Observation
     guard iCloudTrial != nil else { return false }
     restoreICloudTrial()
     iCloudSwitchProblem = message
-    Log.storage.error("icloud-sync trial failed reason=\(message, privacy: .public)")
+    LocalLog.storage.error("icloud-sync trial failed reason=\(message, privacy: .public)")
     return true
   }
 
@@ -834,7 +834,7 @@ import Observation
       try await NoteSyncDisk.publishICloudDevice(
         folder: folder, library: library, device: device, id: stage)
     } catch {
-      Log.storage.error(
+      LocalLog.storage.error(
         "icloud-sync publish failed id=\(stage.uuidString, privacy: .public) reason=\(error.localizedDescription, privacy: .public)"
       )
       defaults.removeObject(forKey: Self.iCloudCutoverKey)
@@ -883,7 +883,7 @@ import Observation
         folder: folder, library: library, device: device, id: stage)
       return nil
     } catch {
-      Log.storage.error(
+      LocalLog.storage.error(
         "icloud-sync pending publish failed id=\(rawID, privacy: .public) reason=\(error.localizedDescription, privacy: .public)"
       )
       return .failed(error.localizedDescription)
@@ -931,7 +931,7 @@ import Observation
         try savePassword(nil)
       } catch {
         // 旧连接已经停用，清理独立重试，不暂停新库。
-        Log.storage.error("iCloud 切换后旧 WebDAV 凭据待清理：\(error.localizedDescription, privacy: .public)")
+        LocalLog.storage.error("iCloud 切换后旧 WebDAV 凭据待清理：\(error.localizedDescription, privacy: .public)")
         return nil
       }
     }
@@ -1002,7 +1002,7 @@ import Observation
       let reason = error.localizedDescription
       if failICloudTrial(reason) { return false }
       if cloudFailure != reason {
-        Log.storage.error(
+        LocalLog.storage.error(
           "icloud-sync prepare failed type=\(String(reflecting: type(of: error)), privacy: .public) reason=\(reason, privacy: .public)"
         )
         cloudFailure = reason
@@ -1034,6 +1034,7 @@ import Observation
 
   /// 停（便签这个功能关了、不同步了）：在走的那一轮走完就不再有下一轮
   func stop() {
+    if timer != nil { Log.sync.info("停下同步") }
     cancelICloudSwitch()
     timer?.invalidate()
     timer = nil
@@ -1482,6 +1483,9 @@ import Observation
     confirmed = [:]
     braked = nil
     if let trouble { return halt(trouble) }
+    Log.sync.info(
+      "一轮好了：写 \(written.wrote.count) 个文件 · 拿下 \(written.downloaded.count) 张图 · 删 \(written.deletedImages.count) 张共用图"
+    )
     if iCloudEnabled, defaults.string(forKey: Prefs.syncICloudUnconfirmedLibrary) == library {
       defaults.removeObject(forKey: Prefs.syncICloudUnconfirmedLibrary)
     }
@@ -1737,6 +1741,7 @@ import Observation
 
   /// 停在这一轮（下一轮照常来，问题没了就好了）。U1：要你处理的马上在刘海岛说，别的这一段停满 quietSpan 再说（文件头）
   private func halt(_ problem: Problem) {
+    Log.sync.warning("停下：\(problem.logLabel)")
     if failICloudTrial(String(localized: Self.notice(problem))) { return }
     status = .stopped(problem)
     // 停止同步之后才停下来的那一轮（走到一半被关了）不说

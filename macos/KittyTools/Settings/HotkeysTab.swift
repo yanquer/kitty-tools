@@ -183,8 +183,10 @@ struct HotkeysTab: View {
           }
         }
       } else {
-        ForEach(section.actions, id: \.self) {
-          HotKeyRow(target: .global($0), center: center, withheld: withheld)
+        ForEach(section.actions, id: \.self) { action in
+          let row = HotKeyRow(target: .global(action), center: center, withheld: withheld)
+          // 用户会按自己的说法搜的动作（「取消所有钉图」）：直接落到这一行
+          if action == .pinsClose { row.settingsAnchor(.hotkeysPinsClose) } else { row }
         }
       }
     } header: {

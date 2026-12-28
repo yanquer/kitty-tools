@@ -240,7 +240,7 @@ final class ScrollCapture {
             filter = ScrollCapture.filter(display: display, content: content, hidesIcons: hidesIcons)
           } catch {
             if !Task.isCancelled {
-              Log.scroll.error("长截图刷新访达窗口失败，将继续使用上一份窗口名单：\(error)")
+              LocalLog.scroll.error("长截图刷新访达窗口失败，将继续使用上一份窗口名单：\(error)")
             }
           }
         }
@@ -411,7 +411,7 @@ final class ScrollCapture {
         sampling = .stopped
         stopAutoScroll()
         let reason = error as NSError
-        Log.capture.error(
+        LocalLog.capture.error(
           "长截图采集失败 session=\(self.sessionID.uuidString, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code)"
         )
         notice = Status(text: "截屏失败，已停止：\(error.localizedDescription)", tone: .warning)
@@ -451,9 +451,9 @@ final class ScrollCapture {
     if reconnecting, outcome != .lost {
       sampling = .capturing
       isLost = false
-      Log.capture.notice("长截图已接回参照 session=\(self.sessionID.uuidString, privacy: .public)")
+      LocalLog.capture.notice("长截图已接回参照 session=\(self.sessionID.uuidString, privacy: .public)")
     } else if reconnecting, !isLost {
-      Log.capture.notice("长截图等待重叠区域 session=\(self.sessionID.uuidString, privacy: .public)")
+      LocalLog.capture.notice("长截图等待重叠区域 session=\(self.sessionID.uuidString, privacy: .public)")
     }
     postedAtPreviousCapture = postedAtCapture
     postedAtCapture = posted
@@ -660,7 +660,7 @@ final class ScrollCapture {
       nap?.cancel()
       stopAutoScroll()
       refreshPreview(force: true)
-      Log.capture.notice(
+      LocalLog.capture.notice(
         "长截图暂停采集 session=\(self.sessionID.uuidString, privacy: .public) height=\(self.capturedHeight) generation=\(self.samplingGeneration)"
       )
     case .paused:
@@ -668,7 +668,7 @@ final class ScrollCapture {
       inspectedEdge = nil
       sampling = .reconnecting
       wakePausedLoop()
-      Log.capture.notice("长截图开始寻找接缝 session=\(self.sessionID.uuidString, privacy: .public)")
+      LocalLog.capture.notice("长截图开始寻找接缝 session=\(self.sessionID.uuidString, privacy: .public)")
     case .stopped: return
     }
     registerKeyboardShortcuts()
@@ -695,7 +695,7 @@ final class ScrollCapture {
     preview.showTrim(outputRows, focusing: inspectedEdge)
     panel.hudView.showsPixelPreview = true
     if panel.isVisible { preview.orderFrontRegardless() }
-    Log.capture.debug("长截图打开实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
+    LocalLog.capture.debug("长截图打开实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
   }
 
   /// 关闭只释放预览，继续采集和出图各自沿用原入口。
@@ -708,14 +708,14 @@ final class ScrollCapture {
       pixelPreviewFailed = false
       updateStatus()
     }
-    Log.capture.debug("长截图关闭实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
+    LocalLog.capture.debug("长截图关闭实际像素 session=\(self.sessionID.uuidString, privacy: .public)")
   }
 
   /// 切片创建失败时在 HUD 提示并保留画布，出图和继续仍可使用。
   private func pixelPreviewRenderFailed() {
     guard pixelPreview != nil, !pixelPreviewFailed else { return }
     pixelPreviewFailed = true
-    Log.capture.error(
+    LocalLog.capture.error(
       "长截图实际像素切片创建失败 session=\(self.sessionID.uuidString, privacy: .public) stage=slice")
     updateStatus()
   }
@@ -974,7 +974,7 @@ final class ScrollCapture {
     if let action {
       let rows = outputRows
       guard let image = stitcher.pixelSlice(rows: rows, columns: 0..<stitcher.width) else {
-        Log.capture.error(
+        LocalLog.capture.error(
           "长截图输出失败 session=\(self.sessionID.uuidString, privacy: .public) stage=image first=\(rows.lowerBound) end=\(rows.upperBound)"
         )
         outputFailed = true
@@ -982,7 +982,7 @@ final class ScrollCapture {
         return
       }
       if rows != stitcher.rows {
-        Log.capture.notice(
+        LocalLog.capture.notice(
           "长截图裁剪输出 session=\(self.sessionID.uuidString, privacy: .public) first=\(rows.lowerBound) end=\(rows.upperBound) height=\(image.height)"
         )
       }

@@ -140,7 +140,7 @@ struct WindowSwitcherPage: View {
       // 换样式就重新看：只改过标题那一行时，换成图标样式不剩一个空标题
       .id(look)
     }
-    .gated(by: .dockPreview)
+    .gated(by: .windowSwitcher)
     .onAppear { excluded = fixedExcluded ?? Self.storedExcluded }
     // 恢复默认、撤销、导入、同步落下了新的名单：页面跟上（同 快捷键 ›「在这些 App 里停用」）
     .task {

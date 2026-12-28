@@ -22,7 +22,6 @@ struct DockPreviewTab: View {
   @AppStorage(Prefs.dockPreviewCmdTab) private var cmdTab = true
   @AppStorage(Prefs.dockPreviewHover) private var hover = true
   @AppStorage(Prefs.dockPreviewReplaceCmdTab) private var replaceCmdTab = false
-  @Environment(HotKeyCenter.self) private var center: HotKeyCenter?
   /// 「切换窗口」那一节的「新」（0.12.0，WhatsNew）
   @Environment(SettingsNavigation.self) private var navigation: SettingsNavigation?
   @AppStorage(Prefs.dockPreviewClickHide) private var clickHide = false
@@ -31,10 +30,6 @@ struct DockPreviewTab: View {
     .rawValue
   /// 取不到的私有接口（截图自检传固定的；正常是 nil = 现问）
   var missing: [String]?
-
-  @AppStorage(Prefs.dockPreviewSwitcherSize) private var switcherSize = SwitcherOptions.Size.auto
-  @AppStorage(Prefs.dockPreviewSwitcherLook) private var switcherLook = SwitcherOptions.Look
-    .thumbnails
 
   var body: some View {
     // 截图自检单独画这一页时没有导航状态：给一个自己的栈
@@ -52,11 +47,6 @@ struct DockPreviewTab: View {
       form.onSettingsBecameKey { accessChecks += 1 }
     }
     .navigationTitle(SettingsPage.dockPreview.title)
-    .navigationDestination(for: String.self) { route in
-      Group {
-        if SettingsSubpage(route: route) == .dockPreviewSwitcher { WindowSwitcherPage() }
-      }
-    }
   }
 
   private var form: some View {
@@ -82,7 +72,7 @@ struct DockPreviewTab: View {
         .gated(by: .dockPreview)
         .disabled(!hover)
         .settingsAnchor(.dockPreviewDelay)
-        if !replaceCmdTab {
+        if !replaceCmdTab || !Feature.windowSwitcher.isOn {
           Toggle(isOn: $cmdTab) {
             Text("按 ⌘Tab 时也显示")
             Text("切换 App 时，在切换器上方显示选中那个 App 的窗口")
@@ -132,39 +122,6 @@ struct DockPreviewTab: View {
       } header: {
         Text("程序坞预览")
       }
-      // 窗口切换器（2026-12-14）：快捷键就是开关，清掉就不用
-      Section {
-        if let center {
-          HotKeyRow(target: .global(.windowSwitcher), center: center)
-          HotKeyRow(target: .global(.windowSwitcherApp), center: center)
-        }
-        Toggle(isOn: $replaceCmdTab) {
-          Text("换掉系统的 ⌘Tab")
-          if WindowServer.canReplaceCommandTab {
-            Text("⌘Tab 也打开这个切换器；退出 Kitty Tools 时还给系统")
-          } else {
-            Text("这台 Mac 上用不了")
-          }
-        }
-        .disabled(!WindowServer.canReplaceCommandTab)
-        .settingsAnchor(.dockPreviewReplaceCmdTab)
-        SettingsPushRow(
-          subpage: .dockPreviewSwitcher,
-          isNew: navigation.map { SettingsItem.subpageIsNew(.dockPreviewSwitcher, fresh: $0.fresh) }
-            ?? false,
-          value: WindowSwitcherPage.status(look: switcherLook, size: switcherSize)
-        ) {
-          navigation?.path = [SettingsSubpage.dockPreviewSwitcher.route]
-        }
-      } header: {
-        // 锚在标题上（挂在整组上，描圈会套在「换掉系统的 ⌘Tab」那一行外面）
-        NewTitle("切换窗口", page: .dockPreview, fresh: navigation?.fresh ?? [])
-          .settingsAnchor(.dockPreviewSwitcher)
-      } footer: {
-        SectionFootnote(
-          "按住修饰键连按 Tab 挑一扇窗口，松开就切过去。W 关掉、M 最小化、Q 退出 App、H 隐藏 App、F 全屏、1–9 直接切到第几张、/ 搜索，Esc 不切。")
-      }
-      .gated(by: .dockPreview)
       permissions(at: .bottom)
       PluginAboutSection(plugin: .dockPreview)
     }

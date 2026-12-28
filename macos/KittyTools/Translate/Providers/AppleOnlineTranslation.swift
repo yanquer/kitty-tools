@@ -40,7 +40,7 @@ enum AppleOnlineTranslation {
     try Task.checkCancellation()
     guard result.status == 0, !result.overflowed else {
       let cause = diagnostic(result.error, source: "")
-      Log.translate.error(
+      LocalLog.translate.error(
         "system_translate phase=list status=\(result.status) signal=\(result.signaled) overflow=\(result.overflowed) cause=\(cause, privacy: .public)"
       )
       throw TranslateError.config("读取快捷指令列表失败（退出码 \(result.status)），打开「快捷指令」App 后重试")
@@ -77,7 +77,7 @@ enum AppleOnlineTranslation {
       at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
     defer {
       do { try FileManager.default.removeItem(at: directory) } catch {
-        Log.translate.error(
+        LocalLog.translate.error(
           "system_translate id=\(id, privacy: .public) phase=cleanup error=\((error as NSError).code)"
         )
       }
@@ -94,7 +94,7 @@ enum AppleOnlineTranslation {
     try Task.checkCancellation()
     guard result.status == 0, !result.signaled, !result.overflowed else {
       let cause = diagnostic(result.error, source: request.text)
-      Log.translate.error(
+      LocalLog.translate.error(
         "system_translate id=\(id, privacy: .public) phase=shortcut status=\(result.status) signal=\(result.signaled) overflow=\(result.overflowed) cause=\(cause, privacy: .public)"
       )
       throw failure(result, source: request.text)
@@ -155,7 +155,7 @@ enum AppleOnlineTranslation {
     let output = directory.appending(path: "\(shortcutName).shortcut")
     try workflowData().write(to: input, options: .atomic)
     defer { try? FileManager.default.removeItem(at: input) }
-    Log.translate.notice("system_translate phase=sign_start")
+    LocalLog.translate.notice("system_translate phase=sign_start")
     let result = try await Subprocess.run(
       "/usr/bin/shortcuts",
       ["sign", "--mode", "anyone", "--input", input.path, "--output", output.path],
@@ -163,12 +163,12 @@ enum AppleOnlineTranslation {
     try Task.checkCancellation()
     guard result.status == 0, FileManager.default.fileExists(atPath: output.path) else {
       let cause = diagnostic(result.error, source: "")
-      Log.translate.error(
+      LocalLog.translate.error(
         "system_translate phase=sign_failed status=\(result.status) cause=\(cause, privacy: .public)"
       )
       throw TranslateError.config("无法准备在线翻译快捷指令（退出码 \(result.status)）：\(cause)")
     }
-    Log.translate.notice("system_translate phase=sign_complete")
+    LocalLog.translate.notice("system_translate phase=sign_complete")
     return output
   }
 

@@ -657,8 +657,7 @@ struct ShortcutsSheet: View {
           Entry(text: "右键「缩放锚点」可为整窗滚动缩放选择「固定最近边」"),
           Entry("⌘S", text: "快速保存"),
           Entry("⇧⌘S", text: "另存为…"),
-          Entry("⌘+", "⌘−", text: "放大 / 缩小，鼠标滚轮或触控板捏合也可缩放"),
-          Entry("⌘0", text: "原始大小"),
+          Entry("⌘0", text: "原始大小（滚轮、捏合、拖边拖角缩放）"),
           Entry("⌘W", "Esc", text: "关闭（双击同样）"),
         ]),
       // 便签（PLAN §10「便签」）：快速记一条的键在 NoteCaptureModel.handleKeyEquivalent 和 SourceTextView（提交模式）。
@@ -800,8 +799,8 @@ struct ShortcutsSheet: View {
         ]),
       // 窗口切换器（程序坞预览这一族，2026-12-14）：面板里的按键在 WindowSwitcher.handle
       Group(
-        title: "切换窗口", symbol: HotKeyAction.windowSwitcher.symbol,
-        color: Style.Family.dockPreview, globals: [.windowSwitcher, .windowSwitcherApp],
+        title: "窗口切换", symbol: HotKeyAction.windowSwitch.symbol,
+        color: Style.Family.dockPreview, globals: [.windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious],
         entries: [
           Entry(text: "按住修饰键连按 Tab 往后挑，加按 ⇧ 往前；松开就切到选中的那扇（按一下马上松开 = 切回上一扇；设置里能改成松开后保持开着）"),
           Entry("←→", "↑↓", text: "挪选中；鼠标停在一张上也选中它，点一下切过去"),
@@ -812,6 +811,9 @@ struct ShortcutsSheet: View {
           Entry("H", text: "隐藏选中窗口的 App，再按一下显示回来"),
           Entry("F", text: "切过去并进入或退出全屏"),
           Entry("1–9", text: "直接切到第几张"),
+          Entry("⌘F", text: "进入搜索，随后可以松开修饰键输入应用名或窗口标题"),
+          Entry("⌘W", text: "关闭选中的窗口，未保存内容由所属 App 确认"),
+          Entry("⌘M", text: "最小化或还原选中的窗口"),
           Entry("/", text: "打字搜索窗口和 App（中文可以打拼音），↩ 切过去，Esc 清掉搜索"),
           Entry("`", "↓", text: "App 图标样式里同一个 App 合成一格时：在它的窗口里挑"),
           Entry(text: "滚轮上下翻排；悬停卡片时角上能关闭、最小化、进出全屏"),
@@ -870,20 +872,6 @@ struct ShortcutsSheet: View {
           Entry(text: "面板里：按图标右上角的字母直达；右键一个是它的右键菜单"),
         ]),
       Group(
-        title: "窗口切换", symbol: "rectangle.on.rectangle", color: Style.Family.dockPreview,
-        globals: [
-          .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,
-        ],
-        entries: [
-          Entry("松开修饰键", text: "切换到选中的窗口"),
-          Entry("←→", "↑↓", "Tab", "⇧Tab", text: "移动选中项"),
-          Entry("↩", text: "切换到选中的窗口"),
-          Entry("⌘F", text: "进入搜索，随后可以松开修饰键输入应用名或窗口标题"),
-          Entry("⌘W", text: "关闭选中的窗口，未保存内容由所属 App 确认"),
-          Entry("⌘M", text: "最小化或还原选中的窗口"),
-          Entry("Esc", text: "取消切换"),
-        ]),
-      Group(
         title: "窗口管理", symbol: "rectangle.split.2x2", color: Style.Family.dockPreview,
         globals: [.windowLayoutPicker] + WindowLayoutAction.allCases.map(HotKeyAction.windowLayout),
         entries: [
@@ -891,14 +879,6 @@ struct ShortcutsSheet: View {
           Entry("↩", text: "执行选中的窗口布局"),
           Entry("Esc", text: "关闭布局选择器"),
           Entry(text: "拖到屏幕边缘预览区域，松手吸附；在窗口管理设置中调整边缘动作和间距"),
-        ]),
-      // 窗口布局（插件，2026-12-19，WindowLayout/）：十九个全局键都在快捷键页「窗口布局」那一节，没有面板里的键
-      Group(
-        title: "窗口布局", symbol: SettingsPage.windowLayout.symbol,
-        color: Style.Family.windowLayout, globals: HotKeyAction.windowLayoutActions,
-        entries: [
-          Entry(text: "摆的是前台 App 当前的窗口，避开菜单栏和程序坞；「还原窗口」回到第一次摆之前的样子"),
-          Entry(text: "启动器里打「左半」「最大化」「居中」也能摆"),
         ]),
       // 刘海岛（mac-whisker S2，2026-10-26）：一直列；2026-11-13 起点刘海那一行和全局键归刘海岛插件，没添加时只剩提示那一行
       Group(

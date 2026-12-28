@@ -38,6 +38,7 @@ struct WindowLayoutTab: View {
     Form {
       Section {
         ShortcutsButton()
+          .settingsAnchor(.windowLayoutHotKeys)
       } header: {
         Text("窗口管理")
       } footer: {

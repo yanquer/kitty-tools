@@ -117,6 +117,8 @@ nonisolated final class RecordingEvents: NSObject, SCRecordingOutputDelegate, SC
   }
 
   func recordingOutput(_ recordingOutput: SCRecordingOutput, didFailWithError error: any Error) {
+    // 原话（可能带文件名）只给界面，日志里只记域和代码
+    Log.record.error("录屏写入失败：\(Log.reason(error))")
     feed.yield(.failed(segment, error.localizedDescription))
   }
 
@@ -768,7 +770,7 @@ final class ScreenRecorder: NSObject {
     for await event in events {
       guard event.belongs(to: streamDelegate?.segment) else {
         if case .stopped(let segment, let domain, let code, _) = event {
-          Log.record.notice("忽略旧录制段停止：segment=\(segment) domain=\(domain) code=\(code)")
+          LocalLog.record.notice("忽略旧录制段停止：segment=\(segment) domain=\(domain) code=\(code)")
         }
         continue
       }
@@ -813,7 +815,7 @@ final class ScreenRecorder: NSObject {
           else {
             island?.show(
               "没能继续录制", detail: "重新连接录制文件所在的卷后再继续", tone: .warning)
-            Log.record.notice("录制保持暂停：原工作卷暂不可访问")
+            LocalLog.record.notice("录制保持暂停：原工作卷暂不可访问")
             continue
           }
           for (old, current) in zip(parts, resumed.parts) where old != current {
@@ -890,7 +892,6 @@ final class ScreenRecorder: NSObject {
           }
         }
       case .failed(_, let text):
-        Log.record.error("录屏写入失败：\(text)")
         if reason == nil, !finished, phase != .pausing, phase != .paused { halt(stream) }
         return Self.reason(writeFailed: text, stopping: reason)
       case .finished:
@@ -1270,6 +1271,7 @@ final class ScreenRecorder: NSObject {
     case .discard: stop(.discarded)
     case .stop: stop()
     case .pause: togglePause()
+    case .camera: toggleCamera()
     case .tools: toggleDrawingTools()
     // 待录的开始钮和来源开关只有录音的 HUD 有
     case .start, .systemAudio, .microphone: break
@@ -1847,7 +1849,7 @@ final class ScreenRecorder: NSObject {
 
   // MARK: 收尾
 
-  private func tearDown() {
+  func tearDown() {
     live?.span(false)
     feed.finish()
     hideChrome()
@@ -2280,7 +2282,7 @@ final class ScreenRecorder: NSObject {
         try await TranscriptFiles.relocateRecordingRecovery(
           from: previous, to: source.url, volume: source.volume, in: dataDirectory)
       } catch {
-        Log.record.error("GIF 原片恢复材料迁移失败：\(error.localizedDescription, privacy: .public)")
+        LocalLog.record.error("GIF 原片恢复材料迁移失败：\(error.localizedDescription, privacy: .public)")
         return false
       }
     }
@@ -2669,7 +2671,7 @@ final class ScreenRecorder: NSObject {
     } catch CocoaError.fileNoSuchFile {
       return true
     } catch {
-      Log.record.error("放弃的录制待清理：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("放弃的录制待清理：\(error.localizedDescription, privacy: .public)")
       return false
     }
   }
@@ -2772,7 +2774,7 @@ final class ScreenRecorder: NSObject {
               try await TranscriptFiles.relocateRecordingRecovery(
                 from: file, to: source.url, volume: source.volume, in: dataDirectory)
             } catch {
-              Log.record.error("重挂载后文字稿路径迁移失败：\(error.localizedDescription, privacy: .public)")
+              LocalLog.record.error("重挂载后文字稿路径迁移失败：\(error.localizedDescription, privacy: .public)")
               return []
             }
           }
@@ -2876,7 +2878,7 @@ final class ScreenRecorder: NSObject {
         do {
           try await TranscriptFiles.mergeRecoveryDrafts(playable, starts: starts, to: joined, in: dataDirectory)
         } catch {
-          Log.record.error("录制恢复字幕合并失败：\(error.localizedDescription, privacy: .public)")
+          LocalLog.record.error("录制恢复字幕合并失败：\(error.localizedDescription, privacy: .public)")
           await RecordingJoin.remove([joined])
           return saved
         }
@@ -2966,7 +2968,7 @@ final class ScreenRecorder: NSObject {
       guard await recoveryAvailability(of: file, volume: volume) == .present else { return .retry }
       return playable ? .playable : .damaged
     } catch {
-      Log.record.error("录制恢复暂时无法读取媒体：\(error)")
+      Log.record.error("录制恢复暂时无法读取媒体：\(Log.reason(error))")
       return .retry
     }
   }
@@ -3083,14 +3085,14 @@ final class ScreenRecorder: NSObject {
       {
         await TranscriptFiles.discardRecordingDelivery(for: source, in: dataDirectory)
       }
-      Log.record.error("恢复录制移动失败：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("恢复录制移动失败：\(error.localizedDescription, privacy: .public)")
       return (false, nil)
     }
     if let dataDirectory {
       delivery.moved = true
       do { try await TranscriptFiles.saveRecordingDelivery(delivery, in: dataDirectory) }
       catch {
-        Log.record.error("录制恢复交接确认暂存失败：\(error.localizedDescription, privacy: .public)")
+        LocalLog.record.error("录制恢复交接确认暂存失败：\(error.localizedDescription, privacy: .public)")
       }
     }
     return (true, finishedIdentity)

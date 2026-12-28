@@ -611,8 +611,9 @@ struct HistoryStoreTests {
         .snippets, .transcribe,
       ])
     #expect(
-      Array(HotKeyAction.allCases.suffix(6)) == [
+      Array(HotKeyAction.allCases.suffix(10)) == [
         .menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
+        .pinsToggle, .pinsClose, .scrollScreenshot, .pickColor,
       ])
     #expect(HotKeyAction.snippets.defaultHotKey == nil)
     #expect(HotKeyAction.noteFromSelection.defaultHotKey == nil)

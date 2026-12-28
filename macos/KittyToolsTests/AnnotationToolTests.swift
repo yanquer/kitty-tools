@@ -1247,7 +1247,7 @@ struct AnnotationToolTests {
     let blackOut = Annotation(
       shape: .mosaic(CGRect(x: 5, y: 5, width: 10, height: 10)), style: .init(option: 2))
     let box = Annotation(shape: .rectangle(CGRect(x: 20, y: 20, width: 10, height: 10)))
-    let baked = ShotHistory.bakingMosaics(original, annotations: [blackOut, box], scale: 2)
+    let baked = try #require(ShotHistory.bakingMosaics(original, annotations: [blackOut, box], scale: 2))
     #expect(baked.annotations == [box])
     let pixels = try Pixels(baked.image)
     #expect(pixels(10, 10) == [0, 0, 0, 255] && pixels(29, 29) == [0, 0, 0, 255])
@@ -1264,10 +1264,10 @@ struct AnnotationToolTests {
           | CGBitmapInfo.byteOrder32Little.rawValue))
     for y in 0..<height {
       for x in 0..<width {
-        context.setFillColor(
-          red: CGFloat((x * 37 + y * 11) % 200 + 40) / 255,
-          green: CGFloat((x * 13 + y * 53) % 200 + 40) / 255,
-          blue: CGFloat((x * 7 + y * 29) % 200 + 40) / 255, alpha: 1)
+        let red = CGFloat((x * 37 + y * 11) % 200 + 40) / 255
+        let green = CGFloat((x * 13 + y * 53) % 200 + 40) / 255
+        let blue = CGFloat((x * 7 + y * 29) % 200 + 40) / 255
+        context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
         context.fill(CGRect(x: x, y: y, width: 1, height: 1))
       }
     }

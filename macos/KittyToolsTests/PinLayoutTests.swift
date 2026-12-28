@@ -26,7 +26,7 @@ import Testing
 @MainActor func pinScrollEvent(
   _ delta: Int32, precise: Bool = false, command: Bool = false,
   phase: CGScrollPhase? = nil, momentum: CGMomentumScrollPhase? = nil,
-  at screenPoint: CGPoint? = nil, timestamp: TimeInterval? = nil
+  at screenPoint: CGPoint? = nil, timestamp: TimeInterval? = nil, simulatedWheel: Bool = false
 ) throws -> NSEvent {
   let event = try #require(
     CGEvent(
@@ -34,6 +34,10 @@ import Testing
       wheel1: delta, wheel2: 0, wheel3: 0))
   event.flags = command ? .maskCommand : []
   if precise { event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1) }
+  // 无发送设备的带阶段事件是鼠标工具模拟的滚轮。用非零、不可解析的设备号走触控板默认分支。
+  if phase != nil || momentum != nil, let field = ScrollTap.senderField {
+    event.setIntegerValueField(field, value: simulatedWheel ? 0 : -1)
+  }
   if let phase {
     event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue))
   }
@@ -83,6 +87,9 @@ struct PinLayoutTests {
     #expect(pin.opacityPercent == 60 && pin.frame == frame)
     view.scrollWheel(with: try pinScrollEvent(1))
     #expect(pin.frame.width > frame.width && pin.opacityPercent == 60 && !pin.isKeyWindow)
+    let beforeWheel = pin.frame
+    view.scrollWheel(with: try pinScrollEvent(20, precise: true, phase: .began, simulatedWheel: true))
+    #expect(pin.frame.width > beforeWheel.width)
   }
 
   /// 在屏外经原生菜单和响应方法核对四条边的缩放位置。

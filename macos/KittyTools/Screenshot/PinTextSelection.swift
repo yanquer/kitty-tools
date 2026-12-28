@@ -76,7 +76,7 @@ import VisionKit
   /// 关闭立即撤下选区并作废结果；正在执行的系统识别返回后释放，不累积后台任务。
   func stop() {
     if isEnabled {
-      Log.capture.notice(
+      LocalLog.capture.notice(
         "钉图选字停止 selection=\(self.selectionID, privacy: .public) generation=\(self.generation) state=\(String(describing: self.state), privacy: .public)"
       )
     }
@@ -95,13 +95,13 @@ import VisionKit
     while let request = pending {
       pending = nil
       let began = ContinuousClock.now
-      Log.capture.notice(
+      LocalLog.capture.notice(
         "钉图选字开始 selection=\(self.selectionID, privacy: .public) generation=\(request.ticket) width=\(request.image.width) height=\(request.image.height)"
       )
       do {
         let result = try await scan(request.image)
         guard request.ticket == generation, isEnabled else {
-          Log.capture.debug(
+          LocalLog.capture.debug(
             "钉图选字跳过过期结果 selection=\(self.selectionID, privacy: .public) generation=\(request.ticket)"
           )
           continue
@@ -109,11 +109,11 @@ import VisionKit
         overlay.analysis = result
         overlay.selectableItemsHighlighted = isManual
         setState(result.hasResults(for: .text) ? .ready : .empty)
-        Log.capture.notice(
+        LocalLog.capture.notice(
           "钉图选字完成 selection=\(self.selectionID, privacy: .public) generation=\(request.ticket) hasText=\(self.state == .ready) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
         )
       } catch {
-        Log.capture.error(
+        LocalLog.capture.error(
           "钉图选字失败 selection=\(self.selectionID, privacy: .public) generation=\(request.ticket) cause=\(String(reflecting: error), privacy: .public)"
         )
         if request.ticket == generation, isEnabled { setState(.failed) }

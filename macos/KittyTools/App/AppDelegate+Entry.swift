@@ -45,15 +45,16 @@ extension AppDelegate {
   }
 
   /// 窗口切换器（2026-12-14）：同启动器，开之前收掉同一组的浮层（剪贴板、启动器、选状态、快速记一条），只开一个
-  func openWindowSwitcher(_ scope: WindowSwitcher.Scope, hotKey: HotKey?, pressedAt: TimeInterval?)
+  func openWindowSwitcher(_ scope: WindowSwitcher.Scope, hotKey: HotKey?, pressedAt: TimeInterval?, backwards: Bool = false)
   {
     if !windowSwitcher.isOpen {
       builtClipboardPanel?.hide()
       builtLauncherPanel?.hide()
       statusPicker.panel?.hide()
       noteCapture?.panel.hide()
+      builtTranslatePanel?.hideUnlessPinned()
     }
-    windowSwitcher.trigger(scope, hotKey: hotKey, pressedAt: pressedAt)
+    windowSwitcher.trigger(scope, hotKey: hotKey, pressedAt: pressedAt, backwards: backwards)
   }
 
   func toggleLauncher() {
@@ -80,7 +81,7 @@ extension AppDelegate {
 
   /// 快捷键「打开主界面」、启动器里那一项：开着、是 key 时再按一次 = 收起
   func toggleHome() {
-    builtWindowSwitcher?.hide()
+    builtWindowSwitcher?.dismiss()
     builtWindowLayout?.hide()
     if homePanel.isVisible && homePanel.isKeyWindow { return homePanel.dismiss() }
     showHome()
@@ -304,7 +305,7 @@ extension AppDelegate {
       .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious,
     ]
     .contains(action)
-    if !switching { builtWindowSwitcher?.hide() }
+    if !switching { builtWindowSwitcher?.dismiss() }
     if action != .windowLayoutPicker { builtWindowLayout?.hide() }
     if action != .presentation { builtPresentation?.stop() }
     switch action {
@@ -319,14 +320,11 @@ extension AppDelegate {
     case .imageCompose:
       compositionWindow().showFiles()
     case .windowSwitch, .windowSwitchPrevious, .appWindowSwitch, .appWindowSwitchPrevious:
-      if builtWindowSwitcher?.isOpen != true {
-        builtClipboardPanel?.hide()
-        builtLauncherPanel?.hide()
-        statusPicker.panel?.hide()
-        noteCapture?.panel.hide()
-        builtTranslatePanel?.hideUnlessPinned()
-      }
-      windowSwitcher.show(action, byKey: byKey)
+      openWindowSwitcher(
+        action == .windowSwitch || action == .windowSwitchPrevious ? .all : .frontApp,
+        hotKey: byKey ? pressed ?? action.hotKey : nil,
+        pressedAt: byKey ? hotKeys.lastPress?.pressed : nil,
+        backwards: action == .windowSwitchPrevious || action == .appWindowSwitchPrevious)
     case .clipboard: toggleClipboard()
     case .snippets: toggleSnippets()
     case .launcher: toggleLauncher()
@@ -356,11 +354,6 @@ extension AppDelegate {
     case .noteFromSelection: noteFromSelection()
     case .launchpad: launchpad.toggle()
     // 快捷键按出来的：松开修饰键就切过去；手势、鼠标键打开的一直开着（nil）
-    case .windowSwitcher, .windowSwitcherApp:
-      openWindowSwitcher(
-        action == .windowSwitcher ? .all : .frontApp,
-        hotKey: byKey ? pressed ?? action.hotKey : nil,
-        pressedAt: byKey ? hotKeys.lastPress?.pressed : nil)
     // 按键叫出的（全局快捷键；启动器、主界面里按 ↩——这一刻的事件是按键）：临时当 key，Esc / ←→ / ↩ 能用（U9）。
     // 用鼠标从菜单栏菜单、主界面点的，和点刘海叫出的一样不抢键盘
     case .island:
@@ -376,12 +369,6 @@ extension AppDelegate {
     case .menuBarTidyProfile: menuBarTidy.cycleProfile()
     case .menuBarTidyPresent: menuBarTidy.togglePresenting()
     case .pasteNext: pasteNextInQueue()
-    case .layoutLeftHalf, .layoutRightHalf, .layoutTopHalf, .layoutBottomHalf, .layoutTopLeft,
-      .layoutTopRight, .layoutBottomLeft, .layoutBottomRight, .layoutFirstThird, .layoutCenterThird,
-      .layoutLastThird, .layoutFirstTwoThirds, .layoutLastTwoThirds, .layoutMaximize,
-      .layoutAlmostMaximize, .layoutCenter, .layoutRestore, .layoutPreviousDisplay,
-      .layoutNextDisplay:
-      windowLayout.perform(action)
     }
   }
 
@@ -690,7 +677,7 @@ extension AppDelegate {
 
   /// 三块浮层、选状态的面板、快速记一条、主界面都收起，固定着的也收（打开设置、打开全部便签、进入状态屏）
   func hidePanels() {
-    builtWindowSwitcher?.hide()
+    builtWindowSwitcher?.dismiss()
     builtWindowLayout?.hide()
     builtPresentation?.stop()
     launchpad.close(animated: false)

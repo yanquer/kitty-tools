@@ -19,8 +19,8 @@ enum SettingsPage: String, CaseIterable, Identifiable {
   // 便签、提醒、状态屏一组，启动台、程序坞预览一组（启动台原来在便签后面）
   // 2026-11-13 起便签之后都是插件（Feature.plugins），刘海岛（2026-11-12 PR #17 加的页）也成了插件、挪到最后。
   // 2026-11-17 插件页改版（A1）：插件组第一行固定是「全部插件」（plugins，不是哪个功能的页）
-  // 片段（2026-12-05 从剪贴板里分出来的功能）紧跟在剪贴板后面
-  case general, clipboard, snippets, launcher, translate, screenshot, record, plugins, notes,
+  // 片段（2026-12-05 从剪贴板里分出来的功能）2026-12-21 起是插件：排在「插件」后面、便签前面（插件的页按 Feature 的先后）
+  case general, clipboard, launcher, translate, screenshot, record, plugins, snippets, notes,
     reminders, statusScreen, launchpad, dockPreview, windowSwitcher, windowLayout, finderMenu, keepAwake, bluetoothSnooze,
     smoothScroll, appShortcuts, keyRemapping, trackpadGestures, transcribe, menuBarTidy,
     island, presentation, appUninstaller,
@@ -146,7 +146,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
         "trackpadGestures.title", defaultValue: "触控板手势", comment: "插件名：三到五指轻点、双击、长按")
     case .transcribe: "转文字"
     case .menuBarTidy: "菜单栏收纳"
-    case .windowLayout: "窗口布局"
     case .translate: "翻译"
     case .hotkeys: "快捷键"
     case .about: "关于"
@@ -184,7 +183,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .transcribe: TranscribeCenter.symbol
     case .menuBarTidy: MenuBarTidy.symbol
     // 四格窗格（快捷键页那一节、速查表那一组也是它）
-    case .windowLayout: "rectangle.split.2x2.fill"
     case .translate: "kitty.translate"
     case .hotkeys: "kitty.hotkeys"
     case .about: "kitty.about"  // 品牌页：猫头
@@ -217,7 +215,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     case .smoothScroll, .trackpadGestures: Style.Family.smoothScroll
     case .appShortcuts, .keyRemapping: Style.Family.keyboard
     case .menuBarTidy: Style.Family.menuBarTidy
-    case .windowLayout: Style.Family.windowLayout
     case .translate: Style.Family.translate
     case .hotkeys: Style.Family.keyboard
     case .about: Color(nsColor: AccentPalette.brandPink)  // 关于是品牌页，不随强调色变
@@ -230,7 +227,7 @@ enum SettingsPage: String, CaseIterable, Identifiable {
     switch self {
     case .island: return "点刘海叫出什么，刘海两边挂什么"
     case .statusScreen: return "拦住键盘鼠标的全屏告示"
-    case .dockPreview: return "停在程序坞图标上看窗口缩略图，⌥Tab 切换窗口"
+    case .dockPreview: return "停在程序坞图标上看窗口缩略图"
     case .appShortcuts: return "按住一个键，看当前 App 的全部快捷键"
     case .keyRemapping: return "在选定键盘上把一个键改成另一个键"
     case .windowSwitcher: return "按最近使用顺序切换窗口"
@@ -294,8 +291,6 @@ enum SettingsPage: String, CaseIterable, Identifiable {
       "键位映射,改键,键盘,源键,目标键,Globe,Fn,F24"
     case .transcribe:
       "转文字,转写,语音识别,语音转文字,字幕,SRT,VTT,录音,录屏,视频,语言,语言模型,下载,文字稿,transcribe,subtitles"
-    case .windowLayout:
-      "窗口,分屏,半屏,左半屏,右半屏,四分之一,三分之一,三分之二,最大化,几乎最大化,居中,还原,换屏,上一块屏幕,下一块屏幕,显示器,快捷键,辅助功能,window,snap,tile,maximize"
     case .menuBarTidy:
       "菜单栏,状态栏,图标,收纳,收起,隐藏,隐藏图标,整理,小箭头,刘海,挡住,溢出,始终隐藏,自动收回,新图标,麦克风,摄像头,menu bar,menubar,hide"
     case .trackpadGestures:
@@ -988,7 +983,7 @@ private struct SettingsDetail: View, Equatable {
       if ![
         .about, .general, .screenshot, .plugins, .translate, .launcher, .notes, .island,
         .launchpad,
-        .statusScreen, .reminders, .finderMenu, .dockPreview,
+        .statusScreen, .reminders, .finderMenu, .dockPreview, .windowSwitcher,
       ].contains(page) {
         PageHeader(page: page)
       }

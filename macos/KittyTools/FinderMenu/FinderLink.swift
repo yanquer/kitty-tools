@@ -350,13 +350,13 @@ nonisolated struct FinderLink: Equatable {
     var ownCode: SecCode?
     let selfStatus = SecCodeCopySelf([], &ownCode)
     guard selfStatus == errSecSuccess, let ownCode else {
-      Log.finder.error("读取当前 App 签名失败：SecCodeCopySelf，状态 \(selfStatus)")
+      LocalLog.finder.error("读取当前 App 签名失败：SecCodeCopySelf，状态 \(selfStatus)")
       return false
     }
     var ownStaticCode: SecStaticCode?
     let staticStatus = SecCodeCopyStaticCode(ownCode, [], &ownStaticCode)
     guard staticStatus == errSecSuccess, let ownStaticCode else {
-      Log.finder.error("读取当前 App 签名失败：SecCodeCopyStaticCode，状态 \(staticStatus)")
+      LocalLog.finder.error("读取当前 App 签名失败：SecCodeCopyStaticCode，状态 \(staticStatus)")
       return false
     }
     var information: CFDictionary?
@@ -366,7 +366,7 @@ nonisolated struct FinderLink: Equatable {
       let team = (information as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
       !team.isEmpty
     else {
-      Log.finder.error("读取当前 App 签名团队失败：状态 \(informationStatus)，拒绝访达扩展请求")
+      LocalLog.finder.error("读取当前 App 签名团队失败：状态 \(informationStatus)，拒绝访达扩展请求")
       return false
     }
     var code: SecCode?

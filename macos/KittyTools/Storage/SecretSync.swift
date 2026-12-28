@@ -76,7 +76,7 @@ import Observation
       access = nil
       guard let key = try readCloudKey(configuration.keyID.uuidString) else {
         if status != .waiting {
-          Log.storage.info(
+          LocalLog.storage.info(
             "secret-sync waiting for iCloud Keychain library=\(library, privacy: .public)")
         }
         status = .waiting
@@ -85,7 +85,7 @@ import Observation
       access = try SecretSyncCipher.access(configuration: configuration, key: key, library: library)
       status = .ready
       lastFailure = nil
-      Log.storage.info("secret-sync automatic unlock success library=\(library, privacy: .public)")
+      LocalLog.storage.info("secret-sync automatic unlock success library=\(library, privacy: .public)")
     } catch {
       guard operation == generation else { return }
       access = nil
@@ -193,7 +193,7 @@ import Observation
       status = .ready
       lastFailure = nil
       if !updates.isEmpty {
-        Log.storage.info(
+        LocalLog.storage.info(
           "secret-sync apply success library=\(library, privacy: .public) fields=\(updates.count)")
       }
       return .saved
@@ -202,7 +202,7 @@ import Observation
       for account in written.reversed() {
         do { try write(originals[account]!, account) } catch {
           restored = false
-          Log.storage.error(
+          LocalLog.storage.error(
             "secret-sync rollback failed type=\(String(reflecting: type(of: error)), privacy: .public) reason=\(error.localizedDescription, privacy: .public)"
           )
         }
@@ -227,7 +227,7 @@ import Observation
       for account in recovery.originals.keys.sorted() {
         try write(recovery.originals[account]!, account)
       }
-      Log.storage.info(
+      LocalLog.storage.info(
         "secret-sync recovered interrupted keychain write library=\(access.library, privacy: .public)"
       )
     }
@@ -255,7 +255,7 @@ import Observation
     let failure = stage + message
     guard failure != lastFailure else { return }
     lastFailure = failure
-    Log.storage.error(
+    LocalLog.storage.error(
       "secret-sync failed stage=\(stage, privacy: .public) library=\(library, privacy: .public) type=\(String(reflecting: type(of: error)), privacy: .public) reason=\(message, privacy: .public)"
     )
   }

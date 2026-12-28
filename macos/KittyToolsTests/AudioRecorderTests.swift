@@ -417,8 +417,7 @@ struct AudioRecorderTests {
 
     let suite = TestDefaults.name("kitty-test-audio-mp4")
     let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    ScreenRecorder.rememberRecordingIdentity(for: broken, defaults: defaults, medium: .audio)
+    defer { TestDefaults.remove(suite) }
     defaults.set(broken.path, forKey: Prefs.audioRecordingInProgress)
     let found = try #require(
       await ScreenRecorder.recover(into: folder, defaults: defaults, medium: .audio))

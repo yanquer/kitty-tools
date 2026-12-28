@@ -167,6 +167,19 @@ extension SelectionView {
     let moved = toolbar.frame.origin != origin
     if moved { toolbar.setFrameOrigin(origin) }
     toolbar.grow(true, from: edge, anchorX: anchorX)
+    // 每次露出来、挪了记一行：「截图不出工具栏」这类问题要看它摆到了哪、多大、在不在屏里
+    let shown = CGRect(origin: origin, size: toolbar.frame.size)
+    if loggedToolbar != shown {
+      loggedToolbar = shown
+      let place =
+        toolbarOrigin != nil
+        ? "dragged"
+        : shown.maxY <= selection.minY
+          ? "below" : shown.minY >= selection.maxY ? "above" : "inside"
+      Log.screenshot.info(
+        "工具栏 → \(place) (\(Int(shown.minX)), \(Int(shown.minY))) \(Int(shown.width))×\(Int(shown.height))\(bounds.contains(shown) ? "" : " · 出了屏幕")\(toolbar.isHidden ? " · 隐藏着" : "")"
+      )
+    }
     let owner: Annotation.Tool?
     if editor != nil {
       owner = .text

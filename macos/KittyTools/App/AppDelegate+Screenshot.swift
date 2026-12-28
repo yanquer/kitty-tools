@@ -114,13 +114,13 @@ extension AppDelegate {
         NSRectFromString)
       guard
         let outcome = await frozenSelection(
-          feature, cursor: cursor, hidesDesktopIcons: options.hidesDesktopIcons,
+          feature, cursor: cursor, hidesDesktopIcons: options.hidesDesktopIcons, region: repeatingLastRegion ? lastRegion : nil,
           {
             await RegionSelector.capture(
               $0, lastRegion: lastRegion, preselect: repeatingLastRegion,
               autoTranslate: autoTranslate, autoScroll: autoScroll,
               recordingBlocker: { [weak self] in self?.recordingBlocker(.screen) },
-              translate: translate,
+              translate: translate, camera: recordCamera,
               prepareClipboard: { capture in
                 self.prepareImageClipboard(
                   for: capture.action, image: capture.image, scale: capture.scale)
@@ -226,6 +226,7 @@ extension AppDelegate {
       guard let png = await encodePNG(image, scale: scale) else { return clothesline.abandon(id) }
       let remembered = record(png, id)
       if await copyPNG(png, offer: offer, ticket: ticket) != nil {
+        autoUpload(png, image)
         land(.copied, png, remembered)
       } else { clothesline.abandon(id) }
     case .save:
@@ -526,7 +527,7 @@ extension AppDelegate {
       Task {
         switch action {
         case .copy:
-          guard let copied = await copyImage(image, scale: scale, prepared: clipboard) else { return }
+          guard let (copied, png) = await copyEncoded(image, scale: scale, prepared: clipboard) else { return }
           if await savingHistory?.value == false {
             island.show(
               "已复制，截图历史未更新", detail: copied.detail.map { "\($0)" }, tone: .warning,
@@ -537,12 +538,15 @@ extension AppDelegate {
             name.map { "已复制\($0)" as LocalizedStringResource } ?? "\(FlyCard.Badge.copied.title)",
             detail: copied.detail.map { "\($0)" as LocalizedStringResource },
             leading: Island.thumbnail(of: image))
+          // 刚拼好的长截图在这里出图，也算「截完」；从截图历史改标注的不传（那是旧图）
+          if !fromHistory { autoUpload(png, image) }
         case .save, .saveAs:
           let asking = action == .saveAs
           guard
             let saved = await saveImage(
               image, scale: scale, asking: asking, fallbackTicket: clipboard?.ticket)
           else { return }
+          if !fromHistory { autoUpload(saved.png, image) }
           if await savingHistory?.value == false {
             island.show(
               "文件已保存，截图历史未更新", detail: "\(saved.url.lastPathComponent)", tone: .warning,
@@ -558,8 +562,8 @@ extension AppDelegate {
         }
       }
     }
-    editor.onProblem = { [weak self] in
-      self?.island.show("标注操作未完成", detail: "\($0)", tone: .error)
+    editor.onProblem = { [weak self] (message: String) in
+      self?.island.show("标注操作未完成", detail: "\(message)", tone: .error)
     }
     editor.onClose = { [weak self] in self?.annotateOverlay = nil }
     annotateOverlay = editor
@@ -603,7 +607,8 @@ extension AppDelegate {
       return
     }
     isCapturing = true
-    builtWindowSwitcher?.hide()
+    freezePending = true
+    builtWindowSwitcher?.dismiss()
     builtWindowLayout?.hide()
     builtPresentation?.stop()
     // 延时截图还在倒数（N2）：手动开始了截图 / 录屏框选，那一次不要了
@@ -674,7 +679,7 @@ extension AppDelegate {
   /// region：一开始就选中的上次区域（「只冻结鼠标所在的屏幕」开着时冻结它所在的那块屏）
   func frozenSelection<T>(
     _ feature: LocalizedStringResource, cursor: Result<ScreenshotCursor?, any Error>? = nil,
-    hidesDesktopIcons: Bool? = nil,
+    hidesDesktopIcons: Bool? = nil, region: CGRect? = nil,
     _ select: ([ScreenCapture.Shot]) async -> T?
   ) async -> T? {
     guard screenRecordingAllowed(for: feature) else {
@@ -690,8 +695,8 @@ extension AppDelegate {
       // 截屏的系统服务不返回时最多等 5 秒（E22）：不然 isCapturing 一直为真，截图家族的热键全被静默忽略
       let frozen = try await ScreenCapture.within(
         ScreenCapture.freezeTimeout,
-        { try await ScreenCapture.freeze(cursor: pointer, hidesDesktopIcons: hidesDesktopIcons, menus: menus) })
-      await hotKeys.closeOpenMenu()
+        { try await ScreenCapture.freeze(cursor: pointer, hidesDesktopIcons: hidesDesktopIcons, menus: menus, only: only) })
+      await closeAfterFreeze()
       guard let frozen else {
         island.show("截屏没有响应", detail: "请再试一次", tone: .warning)
         return nil
@@ -733,10 +738,19 @@ extension AppDelegate {
     ticket initial: ScreenshotOutput.CopyToken? = nil,
     prepared: ScreenshotOutput.PreparedCopy? = nil
   ) async -> ScreenshotOutput.Copied? {
+    await copyEncoded(image, scale: scale, name: name, ticket: initial, prepared: prepared)?.0
+  }
+
+  private func copyEncoded(
+    _ image: CGImage, scale: CGFloat, name: String? = nil,
+    ticket initial: ScreenshotOutput.CopyToken? = nil,
+    prepared: ScreenshotOutput.PreparedCopy? = nil
+  ) async -> (ScreenshotOutput.Copied, Data)? {
     let (ticket, offer) =
       prepared ?? beginShotCopy(.image(image, scale: scale), name: name, ticket: initial)
     guard let png = await encodePNG(image, scale: scale) else { return nil }
-    return (await copyPNG(png, name: name, offer: offer, ticket: ticket), png)
+    guard let copied = await copyPNG(png, name: name, offer: offer, ticket: ticket) else { return nil }
+    return (copied, png)
   }
 
   /// 截图、标注窗口和钉图的出图命令在异步任务前预备剪贴板。
@@ -874,6 +888,7 @@ extension AppDelegate {
         "\(asking ? "另存为" : "快速保存")：\(saved ? "存好了 \(png.count >> 10) KB" : "取消了")")
       return url
     } catch {
+      Log.screenshot.error("\(asking ? "另存为" : "快速保存")没成：\(Log.reason(error))")
       let copied = await copyPNG(png, ticket: ticket)
       // 另存为是自己选的位置：只给授权，不给「更改保存位置」（那是快速保存的设置）
       let actions =
@@ -990,7 +1005,7 @@ extension AppDelegate {
 
   func quickScreenshot(_ action: QuickScreenshot.Action) {
     guard !isCapturing, !isReadingSelection else {
-      Log.capture.notice("快捷截图跳过 action=\(action.rawValue, privacy: .public) stage=busy")
+      LocalLog.capture.notice("快捷截图跳过 action=\(action.rawValue, privacy: .public) stage=busy")
       return island.show("当前工具仍在处理", detail: "请稍后再截图", tone: .warning)
     }
     let copyTicket = action.saves ? shotClipboardSnapshot() : nextCopy()
@@ -1008,7 +1023,7 @@ extension AppDelegate {
     let operation = UUID().uuidString
     beginCapture(hidingPanels: false) { [self] in
       guard screenRecordingAllowed(for: "快捷截图") else {
-        Log.capture.notice("快捷截图未执行 operation=\(operation, privacy: .public) stage=permission")
+        LocalLog.capture.notice("快捷截图未执行 operation=\(operation, privacy: .public) stage=permission")
         return nil
       }
       do {
@@ -1017,7 +1032,7 @@ extension AppDelegate {
             ScreenCapture.freezeTimeout,
             { try await ScreenCapture.quick(request, operation: operation, cursorSnapshot: cursor) })
         else {
-          Log.capture.error(
+          LocalLog.capture.error(
             "快捷截图结果未确认 operation=\(operation, privacy: .public) stage=timeout；系统请求晚到的结果将丢弃")
           island.show("快捷截图没有响应", detail: "本次没有输出图片，请稍后重试", tone: .warning)
           return nil
@@ -1053,7 +1068,7 @@ extension AppDelegate {
       if fromClipboard {
         guard let clipboard else {
           self?.island.show("剪贴板里没有图片", detail: "请先复制图片或图片文件", tone: .warning)
-          Log.capture.notice(
+          LocalLog.capture.notice(
             "打开外部图片未执行 operation=\(operation, privacy: .public) stage=clipboard-empty")
           return
         }
@@ -1068,7 +1083,7 @@ extension AppDelegate {
         let response = await FilePanel.begin(panel)
         if self?.imageOpenPanel === panel { self?.imageOpenPanel = nil }
         guard response == .OK, let url = panel.url else {
-          Log.capture.notice("打开外部图片取消 operation=\(operation, privacy: .public) stage=selection")
+          LocalLog.capture.notice("打开外部图片取消 operation=\(operation, privacy: .public) stage=selection")
           return
         }
         source = .file(url)
@@ -1077,7 +1092,7 @@ extension AppDelegate {
         Feature.screenshot.isOn
       else { return }
       let began = ContinuousClock.now
-      Log.capture.notice(
+      LocalLog.capture.notice(
         "打开外部图片开始 operation=\(operation, privacy: .public) clipboard=\(fromClipboard)")
       do {
         let image = try await ImageImport.decode(source)
@@ -1086,12 +1101,12 @@ extension AppDelegate {
         }
         hideUnpinnedPanels()
         openAnnotate(image, scale: 1, name: "图片", strictOutput: true)
-        Log.capture.notice(
+        LocalLog.capture.notice(
           "打开外部图片完成 operation=\(operation, privacy: .public) width=\(image.width) height=\(image.height) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
         )
       } catch {
         guard !Task.isCancelled, imageImportGeneration == ticket else { return }
-        Log.capture.error(
+        LocalLog.capture.error(
           "打开外部图片失败 operation=\(operation, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
         island.show("图片未打开", detail: "\(error.localizedDescription)", tone: .error)
@@ -1117,22 +1132,22 @@ extension AppDelegate {
           image: image, annotations: annotations, base: editor?.baseImage,
           cropped: editor?.isCropped == true, transform: editor?.canvas.baseTransform ?? .identity)
         applied = true
-        Log.capture.notice("钉图编辑已应用 annotations=\(annotations.count)")
+        LocalLog.capture.notice("钉图编辑已应用 annotations=\(annotations.count)")
       } else if action == .inspect {
         showRecognition(image, returningTo: annotateOverlay)
       } else {
         pins.output(action, image, pin.outputScale)
       }
     }
-    editor.onProblem = { [weak self] in self?.island.show("钉图编辑未应用", detail: "\($0)", tone: .error) }
+    editor.onProblem = { [weak self] (message: String) in self?.island.show("钉图编辑未应用", detail: "\(message)", tone: .error) }
     editor.onClose = { [weak self, weak pin] in
       guard let self else { return }
-      Log.capture.notice("钉图编辑结束 applied=\(applied)")
+      LocalLog.capture.notice("钉图编辑结束 applied=\(applied)")
       annotateOverlay = nil
       if let pin { pins.setEditing(pin, false) }
     }
     annotateOverlay = editor
-    Log.capture.notice("钉图编辑开始 annotations=\(pin.annotations.count)")
+    LocalLog.capture.notice("钉图编辑开始 annotations=\(pin.annotations.count)")
     editor.show()
   }
 
@@ -1164,7 +1179,7 @@ extension AppDelegate {
       }
       if let png { await recordCopiedImage(png) }
       let copied = ScreenshotOutput.Copied.file(offer.url)
-      Log.capture.notice("钉图 PNG 文件拷贝完成 id=\(offer.id, privacy: .public)")
+      LocalLog.capture.notice("钉图 PNG 文件拷贝完成 id=\(offer.id, privacy: .public)")
       island.show("已拷贝为 PNG 文件", detail: copied.detail.map { "\($0)" as LocalizedStringResource }, leading: Island.thumbnail(of: image))
     }
   }

@@ -278,6 +278,8 @@ final class ShotShelf {
   /// edit / unpeg / forget 是晾衣绳（第十族，2026-10-26）用的：同一个动作全 App 一个名字，不各写一份
   enum Command {
     case copy, gif, compress, save, share, pin, open, trim, quickTimeTrim, reveal, history, trash, close
+    /// 上传并拷贝链接（2026-12-19，ShotUpload）：截图才有，归截图这个功能
+    case upload
     case edit, unpeg, forget
     /// 晾衣绳上固定 / 取消固定（2026-12-09 重做第 3 批）：固定的排到最左、夹子换深灰，新截图挤不掉它
     case keep, unkeep

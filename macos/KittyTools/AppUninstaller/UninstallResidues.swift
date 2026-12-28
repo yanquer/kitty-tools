@@ -76,7 +76,7 @@ nonisolated enum UninstallResidues {
           continue
         }
         unreadable.append(directory)
-        Log.uninstall.error(
+        LocalLog.uninstall.error(
           "residue directory=\(subfolder) domain=\(error.domain) code=\(error.code)")
         continue
       }
@@ -194,7 +194,7 @@ nonisolated enum UninstallResidues {
     let merged = products.filter { !$0.isAuxiliary }
     let auxiliary = products.filter(\.isAuxiliary)
     let samples = merged.map(\.id).sorted().prefix(3).joined(separator: ",")
-    Log.uninstall.notice(
+    LocalLog.uninstall.notice(
       "residue candidates=\(groups.count) active=\(activeCount) shown=\(merged.count) auxiliary=\(auxiliary.count) excluded=\(excludedEntries) sharedEntries=\(sharedEntries) skippedNamesOrTypes=\(skippedNames) unreadable=\(unreadable.count) shownSample=\(samples, privacy: .private(mask: .hash))"
     )
     return Scan(
@@ -354,9 +354,9 @@ nonisolated enum UninstallResidues {
   ) async -> AppUninstaller.Outcome {
     let files = group.data.filter { $0.canRemove && selected.contains($0.id) }
     let operation = UUID()
-    Log.uninstall.notice("residue trash start id=\(operation) selected=\(files.count)")
+    LocalLog.uninstall.notice("residue trash start id=\(operation) selected=\(files.count)")
     if SharedAppData.isSharedIdentifier(group.id) {
-      Log.uninstall.notice("residue trash blocked id=\(operation) reason=sharedIdentifier")
+      LocalLog.uninstall.notice("residue trash blocked id=\(operation) reason=sharedIdentifier")
       let detail = String(localized: "共享数据仅供查看。")
       let requested = group.data.filter { selected.contains($0.id) }
       return .init(moved: [], failed: requested.map { .init(file: $0, detail: detail) })
@@ -386,7 +386,7 @@ nonisolated enum UninstallResidues {
         return AppDataOwnership.preferenceKind(file, identifier: id) != .ordinary
       })
     {
-      Log.uninstall.notice("residue trash blocked id=\(operation) reason=nonAppData")
+      LocalLog.uninstall.notice("residue trash blocked id=\(operation) reason=nonAppData")
       let detail = String(localized: "这项数据属于工具、系统组件或测试，仅供查看。")
       return .init(moved: [], failed: requested.map { .init(file: $0, detail: detail) })
     }
@@ -396,7 +396,7 @@ nonisolated enum UninstallResidues {
       evidence.protectsData(id) || installed.contains(id)
         || possibleOwnerIDs(id).contains(where: registered)
     }) {
-      Log.uninstall.notice("residue trash blocked id=\(operation) reason=installedOrRunning")
+      LocalLog.uninstall.notice("residue trash blocked id=\(operation) reason=installedOrRunning")
       let detail = String(localized: "检测到可能仍在使用这些文件的 App，请重新扫描。")
       return .init(moved: [], failed: files.map { .init(file: $0, detail: detail) })
     }
@@ -410,7 +410,7 @@ nonisolated enum UninstallResidues {
         moved.append(file)
       }
     }
-    Log.uninstall.notice(
+    LocalLog.uninstall.notice(
       "residue trash end id=\(operation) moved=\(moved.count) failed=\(failed.count)")
     return .init(moved: moved, failed: failed)
   }

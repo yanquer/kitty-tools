@@ -35,26 +35,22 @@ nonisolated enum TranscriptFiles {
     for media: URL, in directory: URL, key: String?, lineage: String? = nil, allowsLegacy: Bool
   ) -> (URL, Transcript)? {
     let oldURLs = [sidecar(for: media), fallback(for: media, in: directory)]
+    func newest(_ urls: [URL], legacy: Bool) -> (URL, Transcript)? {
+      var best: (url: URL, transcript: Transcript, date: Date)?
+      for url in urls {
+        guard let transcript = ours(at: url, for: media, key: key, acceptsLegacy: legacy) else { continue }
+        let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        if best == nil || date > best!.date { best = (url, transcript, date) }
+      }
+      return best.map { ($0.url, $0.transcript) }
+    }
     if let key {
-      for url in [oldURLs[0], identifiedTranscript(key, in: directory)] + Array(oldURLs.dropFirst())
-      {
-        if let transcript = ours(at: url, for: media, key: key, acceptsLegacy: false) {
-          return (url, transcript)
-        }
+      if let bound = newest(oldURLs + [identifiedTranscript(key, in: directory)], legacy: false) {
+        return bound
       }
-      if hasRecoveredMarker(key: key, lineage: lineage, in: directory) {
-        return nil
-      }
+      if hasRecoveredMarker(key: key, lineage: lineage, in: directory) { return nil }
     }
-    guard allowsLegacy else { return nil }
-    for url in oldURLs {
-      if let transcript = ours(at: url, for: media, key: key, acceptsLegacy: true) {
-        return (url, transcript)
-      }
-    }
-    guard found.count > 1 else { return found.first }
-    let dates = [await modified(found[0].0), await modified(found[1].0)].map { $0 ?? .distantPast }
-    return dates[1] > dates[0] ? found[1] : found[0]
+    return allowsLegacy ? newest(oldURLs, legacy: true) : nil
   }
 
   /// 已绑定的文字稿要求身份相同，旧稿只在允许的入口按原文件名解释。
@@ -94,6 +90,7 @@ nonisolated enum TranscriptFiles {
   /// 录音 / 视频已经不在了（移到废纸篓、删了）不写：不在空了的地方留一份没有主人的 .md
   @concurrent static func write(
     _ markdown: String, for media: URL, dataDirectory: URL, replacing: URL? = nil,
+    avoiding: URL? = nil,
     recoveryKey: String? = nil, expectedRevision: String? = nil
   )
     async throws -> URL
@@ -124,8 +121,8 @@ nonisolated enum TranscriptFiles {
     var lastError: Error?
     for url in targets {
       // 那里已经有别的文件（用户自己的同名笔记，或者 a.mp4 的文字稿占着 a.m4a 的位置）：不覆盖，换下一个地方
-      if FileManager.default.fileExists(atPath: url.path),
-        ours(at: url, for: media, key: key, acceptsLegacy: allowsLegacy) == nil
+      if url == avoiding || (FileManager.default.fileExists(atPath: url.path) &&
+        ours(at: url, for: media, key: key, acceptsLegacy: allowsLegacy) == nil)
       {
         continue
       }
@@ -165,8 +162,10 @@ nonisolated enum TranscriptFiles {
 
   /// 大模型跑着的几分钟里（或者重新转之前）那份又在别处存过：不盖它，移到废纸篓。返回移走没有——
   /// 移不走（网络盘没有废纸篓）是 false，那里不能写；认不出是自己的是 nil：不用移，write 本来就不碰它
-  @concurrent static func setAside(_ url: URL, for media: URL) async -> Bool? {
-    guard ours(at: url, for: media) != nil else { return nil }
+  @concurrent static func setAside(_ url: URL, for media: URL, expectedRevision: String? = nil) async -> Bool? {
+    let key = RecordingFileIdentity.readNow(media)?.associationKey
+    guard expectedRevision == nil || key == expectedRevision,
+      ours(at: url, for: media, key: key, acceptsLegacy: true) != nil else { return nil }
     return (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) != nil
   }
 
@@ -418,7 +417,7 @@ nonisolated extension TranscriptFiles {
     } catch CocoaError.fileReadNoSuchFile {
       return .notPublished
     } catch {
-      Log.record.error("GIF 发布票据暂不可读：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("GIF 发布票据暂不可读：\(error.localizedDescription, privacy: .public)")
       return .pending
     }
     do {
@@ -452,7 +451,7 @@ nonisolated extension TranscriptFiles {
       }
       return .finished
     } catch {
-      Log.record.error("GIF 发布交接待重试：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("GIF 发布交接待重试：\(error.localizedDescription, privacy: .public)")
       return .pending
     }
   }
@@ -476,7 +475,7 @@ nonisolated extension TranscriptFiles {
     } catch CocoaError.fileNoSuchFile {
       return
     } catch {
-      Log.record.error("GIF 发布票据待清理：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("GIF 发布票据待清理：\(error.localizedDescription, privacy: .public)")
     }
   }
 
@@ -491,7 +490,7 @@ nonisolated extension TranscriptFiles {
     } catch CocoaError.fileReadNoSuchFile {
       return .new
     } catch {
-      Log.record.error(
+      LocalLog.record.error(
         "录制恢复票据无法读取 id=\(path.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
       )
       return .deferred
@@ -500,7 +499,7 @@ nonisolated extension TranscriptFiles {
       let expected = delivery.identity, let actual = await RecordingFileIdentity.read(source),
       expected.matches(actual)
     else {
-      Log.record.notice("录制恢复源身份未确认 id=\(path.lastPathComponent, privacy: .public)")
+      LocalLog.record.notice("录制恢复源身份未确认 id=\(path.lastPathComponent, privacy: .public)")
       return .deferred
     }
     let target = await ScreenRecorder.locateRecoverySource(
@@ -513,7 +512,7 @@ nonisolated extension TranscriptFiles {
         delivery.moved = true
         try await saveRecordingDelivery(delivery, in: directory)
       } catch {
-        Log.record.error(
+        LocalLog.record.error(
           "录制原目标移动待重试 id=\(path.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
         )
         return .deferred
@@ -526,14 +525,14 @@ nonisolated extension TranscriptFiles {
       await RecordingFileIdentity.read(source) == actual,
       await RecordingFileIdentity.read(target.url) == destination
     else {
-      Log.record.notice("录制恢复等待原目标 id=\(path.lastPathComponent, privacy: .public)")
+      LocalLog.record.notice("录制恢复等待原目标 id=\(path.lastPathComponent, privacy: .public)")
       return .deferred
     }
     do {
       try FileManager.default.removeItem(at: source)
       return .copied(target.url)
     } catch {
-      Log.record.error("录制原文件待清理：\(error.localizedDescription, privacy: .public)")
+      LocalLog.record.error("录制原文件待清理：\(error.localizedDescription, privacy: .public)")
       // 成品已经验证。保留原文件和队列，下次仍只补这次移动。
       return .copied(target.url)
     }
@@ -564,7 +563,7 @@ nonisolated extension TranscriptFiles {
           await verifiedDelivery(delivery, at: target.url),
           await RecordingFileIdentity.read(target.url) == identity
         else {
-          Log.record.notice("录制恢复目标身份未确认，保留交接 id=\(path.lastPathComponent, privacy: .public)")
+          LocalLog.record.notice("录制恢复目标身份未确认，保留交接 id=\(path.lastPathComponent, privacy: .public)")
           continue
         }
         if delivery.unplayable == true {
@@ -595,7 +594,7 @@ nonisolated extension TranscriptFiles {
         try FileManager.default.removeItem(at: path)
         await discardRecoveryDrafts([delivery.source], in: directory)
       } catch {
-        Log.storage.error("录制恢复交接保留待重试：\(error.localizedDescription, privacy: .public)")
+        LocalLog.storage.error("录制恢复交接保留待重试：\(error.localizedDescription, privacy: .public)")
       }
     }
   }

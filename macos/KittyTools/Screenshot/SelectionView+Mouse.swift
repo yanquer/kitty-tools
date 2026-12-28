@@ -189,9 +189,9 @@ extension SelectionView {
       if let hit {
         // ⌥：先复制一份（序号换下一个号）放在最上面，拖的是副本，光标带 +
         let before = annotations
-        let target =
-          modifiers.contains(.option)
-          ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
+        // ponytail: 双击文字标注改字那一下不复制，所以用「轻点两下拖移」的人 ⌥ 拖文字标注是挪不是复制（⌘D 能复制）
+        let copies = modifiers.contains(.option) && twice == nil
+        let target = copies ? hit.duplicated(offset: .zero, numberingFrom: annotations) : hit
         if target.id != hit.id { annotations.append(target) }
         selectedAnnotation = target.id
         (target.id == hit.id ? NSCursor.closedHand : .dragCopy).set()
@@ -508,6 +508,10 @@ extension SelectionView {
         replace(original)
       }
       recordUndo(from: before)
+    case .doublePress(_, let click, _)?:
+      // 光标先摆好再做：双击出图时遮罩当场就收，之后不能再动光标
+      refreshCursor()
+      return click()
     case .groupMove(_, let before, let originals, _, let source)?:
       if let source, annotations == originals {
         annotations = before

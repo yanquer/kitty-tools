@@ -114,7 +114,7 @@ nonisolated enum ImageImport {
     let directory = FileManager.default.temporaryDirectory.appending(
       path: "kitty-image-import-\(operation)", directoryHint: .isDirectory)
     let began = ContinuousClock.now
-    Log.storage.notice(
+    LocalLog.storage.notice(
       "导入图片开始 operation=\(operation, privacy: .public) count=\(urls.count)")
     do {
       try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -140,7 +140,7 @@ nonisolated enum ImageImport {
         bytes += data.count
       }
       try Task.checkCancellation()
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "导入图片完成 operation=\(operation, privacy: .public) count=\(prepared.count) bytes=\(bytes) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       return Batch(directory: directory, sources: prepared, bytes: bytes)
@@ -148,7 +148,7 @@ nonisolated enum ImageImport {
       let reason = error as NSError
       let underlying = reason.userInfo[NSUnderlyingErrorKey] as? NSError
       let detail = (error as? Failure)?.message ?? ""
-      Log.storage.error(
+      LocalLog.storage.error(
         "导入图片未采用 operation=\(operation, privacy: .public) domain=\(reason.domain, privacy: .public) code=\(reason.code) underlyingDomain=\(underlying?.domain ?? "", privacy: .public) underlyingCode=\(underlying?.code ?? 0) detail=\(detail, privacy: .public)"
       )
       discard(directory)
@@ -162,7 +162,7 @@ nonisolated enum ImageImport {
       FileManager.default.fileExists(atPath: directory.path)
     else { return }
     do { try FileManager.default.removeItem(at: directory) } catch {
-      Log.storage.error("清理导入图片副本失败 cause=\(String(reflecting: error), privacy: .public)")
+      LocalLog.storage.error("清理导入图片副本失败 cause=\(String(reflecting: error), privacy: .public)")
     }
   }
 }

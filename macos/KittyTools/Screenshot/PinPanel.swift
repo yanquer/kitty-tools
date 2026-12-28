@@ -1,10 +1,17 @@
 // 钉图：把截图钉在原位置当参考。不激活本 App、出现时不抢键盘（修旧版钉图抢焦点，§11 #48）；
-// 拖动移动，滚轮 / 双指捏合以鼠标为锚点缩放，双击或 Esc 关闭（Esc、按键要先点一下钉图）。
-// 按键和截图出图一致（体检 C9 D17）：⌘C 拷贝、O 识字并拷贝、⌘S 存储到快速保存的文件夹、⇧⌘S 另存为…、⌘0 原始大小、⌘W 关闭；
-// 右键菜单含「拷贝为 PNG 文件」，VoiceOver 的自定义动作同一份（B45）。
+// 拖动移动，双击或 Esc 关闭（Esc、按键要先点一下钉图）。缩放（2026-11-24 拍板，按系统手势规范）：触控板捏合、鼠标滚轮以鼠标为锚点；
+// 触控板两指滑不缩放（系统里它是滚动），妙控鼠标没有捏合、滑动照旧缩放；按住 ⌘ 滚动 / 两指滑是调透明度（scrollUse）。
+// 拖边、拖角也是缩放（2026-12-24 用户要的）：对边 / 对角不动、保持宽高比；自己做，不给窗口 .resizable——带上它，拖到屏幕顶上
+// 松手系统的窗口平铺会把钉图撑满，带阴影的窗口截图的边也不在窗口的边上。
+// 按键和截图出图一致（体检 C9 D17）：⌘C 拷贝、O 识字并拷贝、⌘S 存储到快速保存的文件夹、⇧⌘S 另存为…、⌘+ / ⌘- 放大 / 缩小（以钉图中心）、
+// ⌘0 原始大小、⌘W 关闭；右键菜单：拷贝 / 识字并拷贝 / 翻译 / 存储到「桌面」/ 另存为… / 共享…（产品体检 C5）｜ 透明度 / 放大 / 缩小 /
+// 原始大小 ｜ 关闭，
+// VoiceOver 的自定义动作同一份（B45）。
 // 透明度是 10–100% 的滑块（2026-10-03 用户要求，原来点一下换一档；对标 CleanShot 的钉图）：悬停圆钮点开、右键「透明度 ▸」里是同一行，
-// 拖动实时改变合成图片层，按钮和缩放提示保持原来的对比度。长截图时和选区相交的钉图临时整窗让位（B40：不接鼠标，
-// 不透明度最多 0.3，滚轮和自动滚动落到下面的窗口）。菜单栏可隐藏 / 显示、关闭全部。
+// 拖动实时生效。滑块放在菜单里：菜单是自己的窗口，钉图整个窗口按透明度变淡，滑块放进钉图里会跟着一起淡。
+// 长截图时和选区相交的钉图让开（B40：不接鼠标、淡到 0.3，滚轮和自动滚动落到下面的窗口）。
+// 隐藏 / 显示、关闭全部是两个全局动作（HotKeyAction.pinsToggle / pinsClose，默认不设键；菜单栏、启动器、主界面里有钉图时列）；关闭全部之后
+// 岛上「撤销」原样放回（PinBoard.Closed）。
 // Whisker（mac-whisker §6 钉图）：圆角 10 + 系统阴影；钉上时窗口 1.04 → 1 弹簧回弹（超过半屏的只淡入）；悬停 0.3 s 后右上角淡入透明度 / 关闭两个
 // 22 pt HUD 圆钮；缩放时中央 HUD 显示百分比、停手 0.7 s 淡出；关闭时缩到 0.92 并淡出 0.16 s。
 // 不做点击穿透（穿透要全局抢一个热键才能再点回来）、不做钉图历史；钉图会出现在之后的截图里。
@@ -31,6 +38,8 @@ import VisionKit
   @ObservationIgnored var output: @MainActor (RegionSelector.Action, CGImage, CGFloat) -> Void = {
     _, _, _ in
   }
+  /// 右键「上传并拷贝链接」（2026-12-19，AppDelegate 接：编码好交给 ShotUpload.run）：图、像素 / 点
+  @ObservationIgnored var upload: @MainActor (CGImage, CGFloat) -> Void = { _, _ in }
 
   /// 单次拷贝完整钉图为 PNG 文件，由 AppDelegate 接到截图文件输出。
   /// 钉图上选中的字拿去做什么（2026-11-17 拍板 C3）
@@ -94,13 +103,28 @@ import VisionKit
   func close(_ panel: PinPanel) {
     panel.cancelTransform()
     panels.removeAll { $0 === panel }
+    Log.screenshot.info("关掉一张钉图 · 剩 \(panels.count) 张")
     if focused === panel { focused = nil }
     if panels.isEmpty { isHidden = false }
     panel.fadeOut()
     syncVisibility()
   }
 
-  func closeAll() {
+  /// 「关闭全部钉图」关掉的那一批：窗口原样留着，拿它能放回来（restore）。岛上「撤销」那个按钮拿着它，提示收了就放掉、
+  /// 图跟着释放
+  final class Closed {
+    let panels: [PinPanel]
+    init(_ panels: [PinPanel]) { self.panels = panels }
+  }
+
+  /// 还能撤销的那一批（弱引用，提示收了就是 nil）：连按两下快捷键时，第二下不把「撤销」顶掉
+  @ObservationIgnored private(set) weak var closed: Closed?
+
+  @discardableResult func closeAll() -> Closed {
+    Log.screenshot.info("关掉全部钉图（\(panels.count) 张）")
+    sortByStacking()
+    let closed = Closed(panels)
+    self.closed = closed
     for panel in panels {
       panel.cancelTransform()
       panel.fadeOut()
@@ -111,11 +135,22 @@ import VisionKit
     return closed
   }
 
+  /// 撤销「关闭全部钉图」：还是原来那几扇窗口，位置、大小、透明度、认出来的字、谁压着谁都在。原来藏着的也露出来（不然看不出放回来了）
+  func restore(_ closed: Closed) {
+    guard Feature.screenshot.isOn else { return }  // 同 pin：功能刚关掉
+    if isHidden { toggleHidden() }
+    Log.screenshot.info("放回关掉的钉图（\(closed.panels.count) 张）")
+    panels += closed.panels
+    for panel in closed.panels { panel.reappear() }
+  }
+
+  /// 没有钉图时不动（快捷键随时按得到；翻成「藏着」的话菜单里就写错了）
   /// 隐藏全部优先于专注，恢复时仍保持用户选择的专注对象。
   func toggleHidden() {
     guard !panels.isEmpty else { return }
     sortByStacking()
     isHidden.toggle()
+    Log.screenshot.info(isHidden ? "钉图藏起" : "钉图露出")
     syncVisibility()
   }
 
@@ -123,7 +158,7 @@ import VisionKit
   func toggleFocus(_ panel: PinPanel) {
     guard panels.contains(where: { $0 === panel }) else { return }
     focused = focused === panel ? nil : panel
-    Log.capture.notice("钉图专注变化 focused=\(self.focused?.windowNumber ?? -1) hidden=\(self.isHidden)")
+    LocalLog.capture.notice("钉图专注变化 focused=\(self.focused?.windowNumber ?? -1) hidden=\(self.isHidden)")
     syncVisibility()
   }
 
@@ -146,6 +181,14 @@ import VisionKit
     }
   }
 
+
+  private func sortByStacking() {
+    // orderedIndex 不认 NSPanel，照窗口编号认。对不齐就不动：宁可叠放乱，不能少一张
+    let front = (NSWindow.windowNumbers(options: .allSpaces) ?? []).compactMap { number in
+      panels.first { $0.windowNumber == number.intValue }
+    }
+    if front.count == panels.count { panels = front.reversed() }
+  }
 }
 
 // MARK: 钉住剪贴板里的图（第二轮体检 F1）
@@ -362,7 +405,6 @@ final class PinPanel: NSPanel {
     await textSelection?.waitUntilAnalyzed()
   }
   private var expandedFrame: CGRect?
-  private var isFadingOut = false
 
   /// 保留原图与可编辑标注，显示与输出仍使用合成图。
   init(
@@ -402,7 +444,7 @@ final class PinPanel: NSPanel {
     finishPopIn()
     isLocked = locked
     (contentView as? PinView)?.lockChanged()
-    Log.capture.notice("钉图锁定变化 window=\(self.windowNumber) locked=\(locked)")
+    LocalLog.capture.notice("钉图锁定变化 window=\(self.windowNumber) locked=\(locked)")
     Island.announce(locked ? "钉图已锁定，可从右键菜单或 ⌘L 解锁" : "钉图已解锁")
   }
 
@@ -424,7 +466,7 @@ final class PinPanel: NSPanel {
     }
     contentView?.needsDisplay = true
     invalidateShadow()
-    Log.capture.notice("钉图收纳变化 window=\(self.windowNumber) miniature=\(miniature)")
+    LocalLog.capture.notice("钉图收纳变化 window=\(self.windowNumber) miniature=\(miniature)")
   }
 
   /// 展开时夹回所在屏幕，屏外测试没有匹配屏幕时保持屏外位置。
@@ -475,7 +517,7 @@ final class PinPanel: NSPanel {
     let size = CGSize(
       width: CGFloat(base.width) / editingScale, height: CGFloat(base.height) / editingScale)
     let operation = UUID().uuidString
-    Log.capture.notice(
+    LocalLog.capture.notice(
       "钉图变换开始 operation=\(operation, privacy: .public) action=\(action.rawValue, privacy: .public)")
     transformTask = Task { [weak self] in
       do {
@@ -498,11 +540,11 @@ final class PinPanel: NSPanel {
           through: ImageTransform.mapping(action, size: size))
         replaceTransformedImage(changed, resetView: true)
         isTransforming = false
-        Log.capture.notice("钉图变换完成 operation=\(operation, privacy: .public)")
+        LocalLog.capture.notice("钉图变换完成 operation=\(operation, privacy: .public)")
       } catch {
         guard !Task.isCancelled, let self else { return }
         isTransforming = false
-        Log.capture.error(
+        LocalLog.capture.error(
           "钉图变换失败 operation=\(operation, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
         )
         onProblem(error.localizedDescription)
@@ -521,7 +563,7 @@ final class PinPanel: NSPanel {
   /// 关闭后旧任务不能重新改动已收起的窗口。
   func cancelTransform(reason: String = "close") {
     if isTransforming {
-      Log.capture.notice("钉图变换取消 window=\(self.windowNumber) stage=\(reason, privacy: .public)")
+      LocalLog.capture.notice("钉图变换取消 window=\(self.windowNumber) stage=\(reason, privacy: .public)")
     }
     transformTask?.cancel()
     transformTask = nil
@@ -604,6 +646,39 @@ final class PinPanel: NSPanel {
     return phased && !magicMouse ? .none : .zoom(delta)
   }
 
+  /// 指针按在哪条边（离边 6 点以内）、哪个角（两条边都在 12 点以内：圆角让角上空了一块，要大一点才抓得住），都不在是 nil
+  /// = 挪动。很小的钉图各边最多占四分之一，中间一半总留给挪动（纯函数）
+  static func resizeHandle(at point: CGPoint, in rect: CGRect) -> RegionSelector.Handle? {
+    let most = min(rect.width, rect.height) / 4
+    func handle(_ inner: CGFloat) -> RegionSelector.Handle? {
+      RegionSelector.handle(at: point, in: rect, tolerance: 4, inner: min(inner, most))
+    }
+    if let near = handle(12), [.bottomLeft, .bottomRight, .topRight, .topLeft].contains(near) {
+      return near
+    }
+    return handle(6)
+  }
+
+  /// 把 handle 那条边 / 那个角拖到 point：缩放几倍、哪一点不动（对边的中点 / 对角）。拖角取对角线上离指针最近的那一点；
+  /// 拖过了头（越过不动的那一点）给很小的正数，由缩放夹到最小（纯函数）
+  static func resize(_ handle: RegionSelector.Handle, of rect: CGRect, to point: CGPoint)
+    -> (factor: CGFloat, anchor: CGPoint)
+  {
+    let held = handle.point(in: rect)
+    let anchor = CGPoint(x: 2 * rect.midX - held.x, y: 2 * rect.midY - held.y)
+    let (dx, dy) = (held.x - anchor.x, held.y - anchor.y)
+    let along = (point.x - anchor.x) * dx + (point.y - anchor.y) * dy
+    return (max(along / (dx * dx + dy * dy), 0.001), anchor)
+  }
+
+  /// 拖着时钉图此刻在哪（纯函数）：拖动是窗口服务器挪的窗口，这期间 window.frame 约 0.1 秒才跟上一次（2026-12-24 屏上探针），
+  /// 照它缩放钉图会跳回老地方。grip = 指针离钉图左下角多远，nil = 没拖着、frame 就是准的
+  static func dragged(_ frame: CGRect, grip: CGPoint?, mouse: CGPoint) -> CGRect {
+    guard let grip else { return frame }
+    return CGRect(
+      origin: CGPoint(x: mouse.x - grip.x, y: mouse.y - grip.y), size: frame.size)
+  }
+
   /// 长截图让位时暂用整窗透明度，平时只改变图片层。
   var opacity: CGFloat = 1 {
     didSet { if !isSuspended { updatePictureOpacity() } }
@@ -625,7 +700,7 @@ final class PinPanel: NSPanel {
       return true
     }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
-    guard ownsKeyboard, flags.isEmpty, !isSuspended, !isEditing, !isTransforming, !isFadingOut
+    guard ownsKeyboard, flags.isEmpty, !isSuspended, !isEditing, !isTransforming, !isClosing
     else { return false }
     if !event.isARepeat { setOpaquePreview(true) }
     return true
@@ -731,11 +806,31 @@ final class PinPanel: NSPanel {
     rect.insetBy(dx: rect.width * (1 - scale) / 2, dy: rect.height * (1 - scale) / 2)
   }
 
+  func hide() {
+    (contentView as? PinView)?.endHover()
+    orderOut(nil)
+  }
+
+  /// 正在关（淡出中）：放回来以后，那次淡出收尾不再收窗口
+  fileprivate private(set) var isClosing = false
+
+  /// 关掉以后又放回来（PinBoard.restore）：收拾掉关闭动画、长截图让开的样子，淡入
+  func reappear() {
+    isClosing = false
+    contentView?.layer?.removeAnimation(forKey: "close")
+    (contentView as? PinView)?.endHover()
+    isSuspended = false
+    ignoresMouseEvents = false
+    orderFrontRegardless()
+    updatePictureOpacity()
+    alphaValue = 1
+  }
+
   /// 关闭：内容缩到 0.92（以中心为准）并淡出 0.16 s，完了再收窗口
   func fadeOut() {
-    isFadingOut = true
+    isClosing = true
     setOpaquePreview(false)
-    textSelection?.stop()
+    (contentView as? PinView)?.willClose()
     finishPopIn()
     if !Style.reduceMotion, let layer = contentView?.layer {
       let size = layer.bounds.size
@@ -821,7 +916,8 @@ private final class PinView: NSView {
     textSelection.autoresizingMask = [.width, .height]
     textSelection.acceptsPoint = { [weak self] point in
       guard let self else { return false }
-      return self.controls.isHidden || !self.controls.frame.contains(point)
+      return (self.controls.isHidden || !self.controls.frame.contains(point))
+        && self.resizeHandle(at: point, NSEvent.modifierFlags) == nil
     }
     textSelection.onCopy = { [weak board] in board?.textOutput(.copy, $0) }
     textSelection.contextMenu = { [weak self] in self?.menu(for: $0) }
@@ -895,7 +991,7 @@ private final class PinView: NSView {
   override func mouseEntered(with event: NSEvent) {
     hovering = true
     showResizeCursor(resizeHandle(at: event.locationInWindow, event.modifierFlags))
-    board?.pinch.hover(self) { [weak self] factor in self?.touchpadPinch(factor) }
+    board.pinch.hover(self) { [weak self] factor in self?.touchpadPinch(factor) }
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(0.3))
       guard let self, self.hovering else { return }
@@ -932,7 +1028,7 @@ private final class PinView: NSView {
     }
     hovering = false
     if pull == nil { showResizeCursor(nil) }
-    board?.pinch.leave(self)
+    board.pinch.leave(self)
     fade(controls, in: false)
     Task { [weak self] in
       try? await Task.sleep(for: .seconds(Style.fadeOut))
@@ -945,16 +1041,16 @@ private final class PinView: NSView {
   func endHover() {
     hovering = false
     showResizeCursor(nil)
-    board?.pinch.leave(self)
+    board.pinch.leave(self)
     controls.alphaValue = 0
     controls.isHidden = true
   }
 
   /// 要关了（圆钮留着，跟着整张一起淡）
   func willClose() {
-    stopText()
+    textSelection.stop()
     showResizeCursor(nil)
-    board?.pinch.leave(self)
+    board.pinch.leave(self)
   }
 
   private func fade(_ view: NSView, in show: Bool) {
@@ -1022,34 +1118,124 @@ private final class PinView: NSView {
 
   override func mouseDown(with event: NSEvent) {
     resetScrollAnchor()
-    if panel?.isLocked == true || panel?.isTransforming == true {
+    guard panel?.isLocked != true, panel?.isTransforming != true else {
       window?.makeKey()
       return
     }
-    if event.clickCount == 2 { return close() }
+    second = event.clickCount == 2 ? event.locationInWindow : nil
+    // 按下的那一点（全局）：不读 NSEvent.mouseLocation——那是此刻的指针，有选字层时按下送到得晚，指针已经走了一截，
+    // 拖出来的边就一直差这一截（屏上探针 2026-12-25）
+    let pressed = window?.convertPoint(toScreen: event.locationInWindow)
     panel?.finishPopIn()
     window?.makeKey()  // 点过之后 Esc、⌘C 才归它
+    (press, grip, pull) = (nil, nil, nil)
     if localZoom.isEnabled, panel?.isMiniature != true, !event.modifierFlags.contains(.option) {
       panStart = (convert(event.locationInWindow, from: nil), localZoom.center)
       return
     }
-    window?.performDrag(with: event)
+    if let window, let pressed,
+      let handle = resizeHandle(at: window.convertPoint(fromScreen: pressed), event.modifierFlags)
+    {
+      let held = handle.point(in: body(in: exactFrame(of: window)))
+      pull = (handle, CGSize(width: held.x - pressed.x, height: held.y - pressed.y))
+      return
+    }
+    press = window.map { (event, $0.frame) }
+    grip = event.locationInWindow
   }
 
-  /// 局部放大时拖动取景；按住 ⌥ 的拖动仍由系统移动整个窗口。
+  /// 正拖着哪条边 / 哪个角，和按下时它离指针多远（按在边里面几点，拖起来不跳）
+  private var pull: (handle: RegionSelector.Handle, offset: CGSize)?
+
+  /// 图自己那一块（rect 是整扇窗口）：带阴影的窗口截图要去掉四周的阴影
+  private func body(in rect: CGRect) -> CGRect {
+    guard windowMargins != nil else { return rect }
+    let (margins, zoom) = (WindowShot.margins, rect.width / originalSize.width)
+    return CGRect(
+      x: rect.minX + margins.left * zoom, y: rect.minY + margins.bottom * zoom,
+      width: rect.width - (margins.left + margins.right) * zoom,
+      height: rect.height - (margins.top + margins.bottom) * zoom)
+  }
+
+  /// 这一点（窗口坐标）按下是改大小吗：圆钮上不是；按住 ⌥ 在哪拖都是挪
+  private func resizeHandle(at point: CGPoint, _ modifiers: NSEvent.ModifierFlags)
+    -> RegionSelector.Handle?
+  {
+    guard panel?.isLocked != true, panel?.isMiniature != true, panel?.isTransforming != true,
+      !localZoom.isEnabled, !modifiers.contains(.option), controls.isHidden || !controls.frame.contains(point) else {
+      return nil
+    }
+    return PinPanel.resizeHandle(at: point, in: body(in: bounds))
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    guard panel?.isClosing != true else { return }  // 淡出的那一会儿不再换：窗口收走时不一定报离开，光标没人还
+    showResizeCursor(resizeHandle(at: event.locationInWindow, event.modifierFlags))
+  }
+
+  /// 边上、角上换成改大小的光标；离开时只还自己换过的（字上的归选字层）。钉图多半没点过、别的 App 在前台，这时系统不理
+  /// 后台 App 换光标：指针在边上的这一会儿让它算数（2026-12-25 用户同意用私有接口）
+  private func showResizeCursor(_ handle: RegionSelector.Handle?) {
+    if let handle {
+      // 每次都设：挨着的两张钉图，后一张先报进入、前一张才报离开（那时关掉了）
+      WindowServer.setsCursorInBackground(true)
+      NSCursor.frameResize(position: SelectionView.position(of: handle), directions: .all).set()
+    } else if resizeCursorShown {
+      NSCursor.arrow.set()
+      WindowServer.setsCursorInBackground(false)
+    }
+    resizeCursorShown = handle != nil
+  }
+  private var resizeCursorShown = false
+
+  /// 按下还没动的那一下和当时的帧：动了才交给系统拖——按下就交的话，按着不动拨滚轮缩放过的钉图一松手就跳回按下时的位置
+  /// （窗口服务器按按下那一刻的偏移摆，2026-12-24 屏上探针）
+  private var press: (event: NSEvent, frame: CGRect)?
+  /// 按着时指针离钉图左下角多远（PinPanel.dragged）
+  private var grip: CGPoint?
+
+  /// 双击关掉：等松手、没拖开 3 点才算，这里记着第二下按在哪——触控板的拖移样式选了「轻点两下、第二下按住拖」时，拖的那一下
+  /// 按下就是连击的第二下，按下就当双击的话钉图一挪、一拖边就关了（2026-12-25，对标排查 screenshot-A2）。
+  /// 看按下时是第几下：按得久一点再松手，系统给松手那一下的连击数是 0
+  private var second: CGPoint?
+
   override func mouseDragged(with event: NSEvent) {
-    guard panel?.isLocked != true else { return }
-    guard let panStart else { return super.mouseDragged(with: event) }
-    let point = convert(event.locationInWindow, from: nil)
-    localZoom.pan(
-      from: panStart.center,
-      by: CGSize(width: point.x - panStart.point.x, height: point.y - panStart.point.y),
-      viewSize: bounds.size)
-    needsDisplay = true
+    if let start = second {
+      let point = event.locationInWindow
+      guard hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
+      second = nil
+    }
+    guard panel?.isLocked != true, panel?.isTransforming != true else { return }
+    if let panStart {
+      let point = convert(event.locationInWindow, from: nil)
+      localZoom.pan(
+        from: panStart.center,
+        by: CGSize(width: point.x - panStart.point.x, height: point.y - panStart.point.y),
+        viewSize: bounds.size)
+      needsDisplay = true
+      return
+    }
+    if let pull, let window {
+      let mouse = NSEvent.mouseLocation
+      let (factor, anchor) = PinPanel.resize(
+        pull.handle, of: body(in: exactFrame(of: window)),
+        to: CGPoint(x: mouse.x + pull.offset.width, y: mouse.y + pull.offset.height))
+      return zoom(by: factor, at: anchor)
+    }
+    guard let window, let press else { return }
+    self.press = nil
+    // 没缩放过就从按下的那一点拖（先动的那几点也跟上）；缩放过的从现在这一点
+    window.performDrag(with: window.frame == press.frame ? press.event : event)
   }
 
-  /// 松开只结束本次取景拖动。
-  override func mouseUp(with event: NSEvent) { panStart = nil }
+  override func mouseUp(with event: NSEvent) {
+    panStart = nil
+    let clicked = second != nil
+    (press, grip, pull, second) = (nil, nil, nil, nil)
+    if !hovering { showResizeCursor(nil) }  // 拖着时已经离开了：那时没还（mouseExited），这里补上
+    if clicked { close() }
+  }
+
 
   /// 锁定时结束已有拖动并更新可见解锁按钮，不改变窗口位置或激活前台。
   func lockChanged() {
@@ -1216,15 +1402,20 @@ private final class PinView: NSView {
     window.invalidateShadow()
   }
 
+  /// 上一次缩放算出来的帧（没取整的）和窗口落下的帧：窗口的帧只落在整点上、原点往下取整，连续缩放时从落下的帧接着算的话
+  /// 每一步都往左下漂一点——触控板捏合一帧一小步，捏几下钉图就慢慢往下偏（2026-12-12 用户）。窗口还是落下的那个就从没取整的
+  /// 接着算；拖动过、回弹、按键动画、别处改过帧（对不上）就从窗口的帧重新算
   private var zoomFrame: (exact: CGRect, landed: CGRect)?
 
   private func exactFrame(of window: NSWindow) -> CGRect {
-    guard let zoomFrame, zoomFrame.landed == window.frame else { return window.frame }
-    return zoomFrame.exact
+    // 抬起没送到这里（选字层接走了）也算松开了
+    if NSEvent.pressedMouseButtons & 1 == 0 { grip = nil }
+    let frame = zoomFrame.flatMap { $0.landed == window.frame ? $0.exact : nil } ?? window.frame
+    return PinPanel.dragged(frame, grip: grip, mouse: NSEvent.mouseLocation)
   }
 
   /// 普通缩放跟随指针，整窗滚动可固定到这段滚动开始时的最近边。
-  private func zoom(by factor: CGFloat, aroundCenter: Bool = false, aroundCorner: Bool = false, scrollEvent: NSEvent? = nil) {
+  private func zoom(by factor: CGFloat, at anchor: CGPoint? = nil, aroundCenter: Bool = false, aroundCorner: Bool = false, scrollEvent: NSEvent? = nil) {
     guard panel?.isTransforming != true, panel?.isLocked != true, panel?.isMiniature != true,
       panel?.isSuspended != true, panel?.isEditing != true,
       let window, factor.isFinite,
@@ -1235,7 +1426,7 @@ private final class PinView: NSView {
     }
     panel?.finishPopIn()
     let frame = exactFrame(of: window)
-    let pointer = aroundCorner ? CGPoint(x: frame.maxX, y: frame.maxY) : aroundCenter ? CGPoint(x: frame.midX, y: frame.midY) : NSEvent.mouseLocation
+    let pointer = anchor ?? (aroundCorner ? CGPoint(x: frame.maxX, y: frame.maxY) : aroundCenter ? CGPoint(x: frame.midX, y: frame.midY) : NSEvent.mouseLocation)
     if localZoom.isEnabled {
       resetScrollAnchor()
       let point = convert(window.convertPoint(fromScreen: pointer), from: nil)
@@ -1266,6 +1457,11 @@ private final class PinView: NSView {
     let animated = aroundCenter && keyAnimates
     resize(window, to: target, animated: animated)
     zoomFrame = animated ? nil : (target, window.frame)
+    if grip != nil {
+      let mouse = NSEvent.mouseLocation
+      grip = CGPoint(x: mouse.x - target.minX, y: mouse.y - target.minY)
+    }
+    textSelection.overlay.setContentsRectNeedsUpdate()
     needsDisplay = true
     showZoom(scale)
   }
@@ -1428,6 +1624,9 @@ private final class PinView: NSView {
       Command(
         title: ShelfCard.Command.share.title, key: "", keyCode: nil, modifiers: [], action: #selector(shareImage)),
       Command(
+        title: ShelfCard.Command.upload.title, key: "", keyCode: nil, modifiers: [],
+        action: #selector(uploadImage)),
+      Command(
         title: "继续标注", key: "e", keyCode: kVK_ANSI_E, modifiers: .command,
         action: #selector(editImage)),
       Command(
@@ -1481,6 +1680,7 @@ private final class PinView: NSView {
   /// 锁定期间拒绝改变几何和编辑，复制、识字、透明度、专注、解锁与明确关闭仍可用。
   private func commandIsEnabled(_ action: Selector) -> Bool {
     if panel?.isTransforming == true { return action == #selector(close) }
+    if action == #selector(uploadImage) { return Feature.screenshot.isOn }
     if action == #selector(copyImage), textSelection.isManual {
       return textSelection.hasSelection
     }
@@ -1702,8 +1902,8 @@ private final class PinView: NSView {
     guard panel?.isMiniature != true else { return }
     if textSelection.isEnabled { textSelection.stop() } else { textSelection.open(image) }
   }
-  @objc private func saveImage() { board?.output(.save, image, scale) }
-  @objc private func saveImageAs() { board?.output(.saveAs, image, scale) }
+  @objc private func saveImage() { board.output(.save, image, scale) }
+  @objc private func saveImageAs() { board.output(.saveAs, image, scale) }
 
   /// 共享…（产品体检 C5）：钉图没有文件，先按设置的格式（C6）写一份进拖出目录，再弹系统的共享面板（在点的地方）
   @objc private func shareImage() {
@@ -1723,6 +1923,7 @@ private final class PinView: NSView {
 
   @objc private func recognizeText() { board.output(.recognize, image, scale) }
   @objc private func translateImage() { board.output(.translate, image, scale) }
+  @objc private func uploadImage() { board.upload(image, scale) }
 
   /// 只有一行透明度滑块的菜单：右键「透明度 ▸」的子菜单、圆钮弹出的都是它
   private func opacityMenu() -> NSMenu {
@@ -1771,7 +1972,7 @@ private final class PinView: NSView {
   }
 
   @objc private func close() {
-    if let panel { board?.close(panel) }
+    if let panel { board.close(panel) }
   }
 }
 

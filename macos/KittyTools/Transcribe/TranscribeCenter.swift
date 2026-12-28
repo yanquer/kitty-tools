@@ -83,12 +83,15 @@ import Observation
   }
 
   /// 岛上的「重新转」（边录边转中途断了，文字稿只有前半份）：开窗口、读好现有的那份，再照窗口里的「重新转」走（会丢东西先问）
-  func openAndRetranscribe(_ media: URL) {
-    let (document, isNew) = makeDocument(media)
-    showWindow(for: document)
-    let loading = isNew ? load(document) : nil
+  func openAndRetranscribe(_ media: URL, expectedRevision: String) {
     Task {
-      await loading?.value
+      guard Feature.transcribe.isOn,
+        await TranscriptFiles.RecordingFileIdentity.read(media)?.associationKey == expectedRevision
+      else { return }
+      let (document, isNew) = makeDocument(at: media.standardizedFileURL, revision: expectedRevision)
+      showWindow(for: document)
+      if isNew { await load(document).value }
+      guard isCurrent(document), await matchesMedia(document), isCurrent(document) else { return }
       if document.state == .ready { confirmRetranscribe(document) }
     }
   }
@@ -550,6 +553,14 @@ import Observation
             fraction: fraction)
         },
         segment: { document.partial.append($0) })
+      // 用户加的行接过来：先看盘上那份（窗口开着时在编辑器里刚加的，内存里没有），读不出来用内存里的
+      var old = previous
+      if let saved = document.saved, let revision = document.mediaRevision,
+        let onDisk = await TranscriptFiles.reload(saved, for: document.media, expectedRevision: revision)
+      {
+        old = onDisk
+      }
+      if let old { transcript.keepNotes(of: old) }
       guard isCurrent(document), await matchesMedia(document), isCurrent(document) else {
         return failChangedMedia(document)
       }
@@ -560,7 +571,7 @@ import Observation
       document.suggestion = Transcript.suggestedLocale(
         for: transcript.segments, current: locale,
         candidates: await Transcriber.installedLanguages())
-      await save(document)
+      let told = await save(document)
       guard isCurrent(document) else { return }
       guard await matchesMedia(document), isCurrent(document) else {
         return failChangedMedia(document)
@@ -594,6 +605,7 @@ import Observation
   /// 没转成：窗口里说原因；一批里的记一笔、最后一起说，单个的岛上说
   private func fail(_ document: TranscriptDocument, _ failure: Transcriber.Failure) {
     guard isCurrent(document) else { return }
+    Log.transcribe.warning("没转成：\(Log.caseName(failure))")
     document.partial = []
     document.state = .failed(failure)
     if batch?.members.contains(document.media) == true {
@@ -604,25 +616,27 @@ import Observation
   }
 
   /// 存进录音旁边的 .md（重新转、纠错、加了总结时原地覆盖上次那份）。同一份文字稿的几次存一个接一个（先开始的先写完：
-  /// 纠错刚存完马上撤回，不能让前一次后落盘）；写的语言名按文字稿自己的（换语言没转成时 document.locale 是新的那种）
-  func save(_ document: TranscriptDocument) async {
-    guard isCurrent(document) else { return }
+  /// 纠错刚存完马上撤回，不能让前一次后落盘）；写的语言名按文字稿自己的（换语言没转成时 document.locale 是新的那种）。
+  /// 返回岛上说过话没有（没存上、原来那份在别处改过）：别的提示别马上盖掉它
+  @discardableResult func save(_ document: TranscriptDocument) async -> Bool {
+    guard isCurrent(document) else { return false }
     let previous = document.saving
     let task = Task {
       _ = await previous?.value
       return await write(document)
     }
     document.saving = task
-    await task.value
+    let saved = await task.value
     if document.saving == task {
       document.saving = nil
       releaseIfIdle(document)
     }
+    return saved
   }
 
-  private func write(_ document: TranscriptDocument) async {
-    guard let transcript = document.transcriptToSave else { return }
-    guard document.mediaRevision != nil, isCurrent(document) else { return }
+  private func write(_ document: TranscriptDocument) async -> Bool {
+    guard let transcript = document.transcriptToSave else { return false }
+    guard document.mediaRevision != nil, isCurrent(document) else { return false }
     let language = Self.languageName(Locale(identifier: transcript.locale))
     let previous = document.saved
     // 上次读写之后别处又存过、没来得及读回来的那份：不盖掉（对标排查 dictation-A2）
@@ -631,14 +645,14 @@ import Observation
       TranscriptFiles.editedElsewhere(
         modified: await TranscriptFiles.modified(previous), known: document.savedModified)
     {
-      let moved = await TranscriptFiles.setAside(previous, for: document.media)
+      let moved = await TranscriptFiles.setAside(previous, for: document.media, expectedRevision: document.mediaRevision)
       trashed = moved == true
       if moved == false { avoiding = previous }
     }
     do {
       let url = try await TranscriptFiles.write(
         transcript.markdown(title: document.title, language: language), for: document.media,
-        dataDirectory: dataDirectory, replacing: document.saved, expectedRevision: document.mediaRevision)
+        dataDirectory: dataDirectory, replacing: previous, avoiding: avoiding, expectedRevision: document.mediaRevision)
       document.saved = url
       document.savedModified = await TranscriptFiles.modified(url)
       if trashed {

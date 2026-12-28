@@ -280,10 +280,11 @@ struct PinDragLiveTests {
       "带阶段的滚轮", [.phased(1, 20), .phased(2, 40), .phased(2, 40), .phased(4, 0)])
     try await scenario("改大小：拖右边", [.down] + drag + [.up], from: CGPoint(x: 147, y: 0))
     try await scenario("改大小：拖右下角", [.down] + drag + [.up], from: CGPoint(x: 145, y: -95))
+    let inward = (1...20).map { Step.move(CGFloat($0) * 20, CGFloat($0) * 14) }
+    let outward = (1...10).map { Step.move(400 - CGFloat($0) * 45, 280 - CGFloat($0) * 31) }
     try await scenario(
       "改大小：左上角往里拖过头（停在最小），再拖出来",
-      [.down] + (1...20).map { .move(CGFloat($0) * 20, CGFloat($0) * 14) } + [.wait(100)]
-        + (1...10).map { .move(400 - CGFloat($0) * 45, 280 - CGFloat($0) * 31) } + [.up],
+      [.down] + inward + [.wait(100)] + outward + [.up],
       from: CGPoint(x: -145, y: 95))
     try await scenario(
       "改大小：拖着右边拨滚轮", [.down] + drag.flatMap { [$0, .wheel(1)] } + [.up],

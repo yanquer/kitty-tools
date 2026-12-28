@@ -30,7 +30,7 @@ import Observation
   private func start() {
     guard Feature.presentation.isOn else { return }
     guard !isSuppressed() else {
-      Log.capture.notice("演示画布未开始 stage=suppressed：其他工具占用输入或屏幕")
+      LocalLog.capture.notice("演示画布未开始 stage=suppressed：其他工具占用输入或屏幕")
       return onNotice("请先结束当前截图、录制或全屏工具，再开始演示")
     }
     guard
@@ -39,7 +39,7 @@ import Observation
       }) ?? NSScreen.main,
       let canvas = RecordingCanvas(region: screen.frame, label: "演示画布")
     else {
-      Log.capture.error("演示画布未开始：没有可用屏幕或画板初始化失败")
+      LocalLog.capture.error("演示画布未开始：没有可用屏幕或画板初始化失败")
       return onNotice("无法创建演示画布，请重试")
     }
     visibleFrame = screen.visibleFrame
@@ -69,7 +69,7 @@ import Observation
       NSWorkspace.shared.notificationCenter.addObserver(
         self, selector: #selector(environmentChanged), name: name, object: nil)
     }
-    Log.capture.notice("演示画布开始 window=\(canvas.panel.windowNumber)")
+    LocalLog.capture.notice("演示画布开始 window=\(canvas.panel.windowNumber)")
     Island.announce("演示画布已开始，Esc 返回操作窗口，工具栏关闭按钮结束演示")
   }
 
@@ -80,7 +80,7 @@ import Observation
     canvas.setWhiteboard(isWhiteboard)
     bar?.setWhiteboard(isWhiteboard)
     if isWhiteboard, !canvas.state.isDrawing { canvas.apply(.mode(.pen)) }
-    Log.capture.notice("演示画布白板变化 enabled=\(self.isWhiteboard)")
+    LocalLog.capture.notice("演示画布白板变化 enabled=\(self.isWhiteboard)")
   }
 
   /// 复用录屏工具状态，关闭动作结束整个演示，其他动作不写用户偏好。
@@ -110,7 +110,7 @@ import Observation
           self?.apply(.mode(.pointer))
         }
       if escapes == nil {
-        Log.capture.error("演示画布 Esc 注册失败，保留工具栏返回操作入口")
+        LocalLog.capture.error("演示画布 Esc 注册失败，保留工具栏返回操作入口")
         onNotice("演示画布的 Esc 不可用，请点工具栏左侧箭头返回操作窗口")
       }
     } else if !needsEscape, attemptedEscape {
@@ -139,7 +139,7 @@ import Observation
     canvas?.close()
     bar?.close()
     isWhiteboard = false
-    Log.capture.notice("演示画布结束 window=\(canvas?.panel.windowNumber ?? -1)")
+    LocalLog.capture.notice("演示画布结束 window=\(canvas?.panel.windowNumber ?? -1)")
   }
 
   /// 屏幕拓扑变化、锁屏或睡眠时收尾，不把旧尺寸画板留在新桌面上。

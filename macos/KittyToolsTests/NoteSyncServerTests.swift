@@ -1907,6 +1907,8 @@ nonisolated final class FakeDAV: URLProtocol {
     var busy = false
     var down = false
     var password = FakeDAV.password
+    /// MOVE 一律回这个状态码（前面有反向代理的服务器核对不上 Destination）
+    var moveStatus: Int?
     var rejectSecretConfiguration = false
     var delay: TimeInterval = 0
     /// 列目录一页几个（连文件夹自己）：后面的在 Link 响应头给的下一页（?from=N）里

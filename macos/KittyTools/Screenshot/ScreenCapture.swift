@@ -89,13 +89,29 @@ enum ScreenCapture {
   /// 截下所有屏幕。调用前先确认有「屏幕录制」授权（Permissions），否则每块屏幕会各弹一个系统框。
   /// 本 App 的窗口只留 keptOwnWindows 认下的，其余排除
   static func freeze(
-    cursor: ScreenshotCursor? = nil, hidesDesktopIcons: Bool? = nil, menus: Bool = false
+    cursor: ScreenshotCursor? = nil, hidesDesktopIcons: Bool? = nil, menus: Bool = false, only: CGDirectDisplayID? = nil
   ) async throws -> [Shot] {
     let hidesIcons = hidesDesktopIcons ?? StillOptions(allowsCursor: false).hidesDesktopIcons
     let content = try await SCShareableContent.excludingDesktopWindows(
       false, onScreenWindowsOnly: true)
     let own = ownWindows()
-    let kept = keptOwnWindows(own, menus: menus)
+    // 菜单开着时，窗口服务器说在弹出菜单层级的自家窗口一律留：不指望 AppKit 画菜单的窗口都在 NSApp.windows 里（27.3 换成了
+    // 玻璃窗口，见 OwnWindow.isMenu）
+    let popUp = Int(CGWindowLevelForKey(.popUpMenuWindow))
+    let menuWindows =
+      menus
+      ? Set(
+        content.windows.filter {
+          $0.owningApplication?.processID == getpid() && $0.windowLayer == popUp
+        }.map(\.windowID)) : []
+    let kept = keptOwnWindows(own, menus: menus).union(menuWindows)
+    if menus {
+      let named = own.filter { menuWindows.contains($0.id) }.map { "\($0.className)@\($0.level)" }
+      // 日志可记：本 App 自己窗口的类名和层级
+      Log.screenshot.info(
+        "冻结：本 App 的菜单开着，留下弹出菜单层级的窗口 \(menuWindows.count) 扇（NSApp.windows 里的：\(named.joined(separator: ", "))）"
+      )
+    }
     let listed = windowFrames(
       CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? [],
@@ -155,6 +171,11 @@ enum ScreenCapture {
       let image = try await task.value
       images.append(try await cursor?.render(over: image, screen: jobs[index].0.frame) ?? image)
     }
+    var clear = Set<CGWindowID>()
+    for (window, peek) in zip(suspects, peeks) {
+      if let image = await peek.value, !WindowShot.fits(image) { clear.insert(window.windowID) }
+    }
+    if !clear.isEmpty { Log.screenshot.info("冻结：\(clear.count) 扇铺满屏幕的透明窗口不进悬停列表") }
     return zip(jobs, images).map { job, image in
       let screen = job.0
       let origin = screen.frame.origin
@@ -267,7 +288,7 @@ enum ScreenCapture {
     -> RegionSelector.Capture
   {
     let began = ContinuousClock.now
-    Log.capture.notice(
+    LocalLog.capture.notice(
       "快捷截图开始 operation=\(operation, privacy: .public) action=\(request.action.rawValue, privacy: .public)"
     )
     do {
@@ -337,12 +358,12 @@ enum ScreenCapture {
         image: rounded, frame: region, action: request.action.saves ? .save : .copy)
       capture.sourceWasCaptured = true
       capture.sourceAppName = request.sourceName
-      Log.capture.notice(
+      LocalLog.capture.notice(
         "快捷截图采集完成 operation=\(operation, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       return capture
     } catch {
-      Log.capture.error(
+      LocalLog.capture.error(
         "快捷截图失败 operation=\(operation, privacy: .public) cause=\(String(reflecting: error), privacy: .public)"
       )
       throw error

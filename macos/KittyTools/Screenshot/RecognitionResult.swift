@@ -244,7 +244,7 @@ final class RecognitionPanel {
       while let (image, ticket) = self?.requested {
         guard let self else { return }
         let began = ContinuousClock.now
-        Log.clipboard.notice(
+        LocalLog.clipboard.notice(
           "查看识字结果开始 generation=\(ticket) width=\(image.width) height=\(image.height)")
         do {
           let lines = try await scan(image)
@@ -252,7 +252,7 @@ final class RecognitionPanel {
             model.accept(lines: lines)
             model.working = false
           }
-          Log.clipboard.notice(
+          LocalLog.clipboard.notice(
             "查看识字结果结束 generation=\(ticket) lines=\(lines.count) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
           )
         } catch {
@@ -260,7 +260,7 @@ final class RecognitionPanel {
             model.working = false
             model.error = error.localizedDescription
           }
-          Log.clipboard.error(
+          LocalLog.clipboard.error(
             "查看识字结果失败 generation=\(ticket) cause=\(String(reflecting: error), privacy: .public)")
         }
         if requested?.generation == ticket { break }

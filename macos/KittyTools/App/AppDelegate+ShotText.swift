@@ -648,8 +648,10 @@ extension AppDelegate {
   /// 访达右键「拷贝图中文字」（2026-11-17 拍板 C1）：一张张认，每张同截图识字（有二维码 / 条码拷它的内容，没有就识字、
   /// 按设置接不接行），几张之间空一行；拷进剪贴板、记进历史，刘海岛说一声。排进访达右键那条队（FileMoves.enqueue）：
   /// 超过 1 秒挂进度条「3/20」和「停止」，停了什么都不拷。一次最多 maxImageFiles 张；还没从 iCloud 下载下来的不读
-  /// （一读就要整个下载，同解压不预读没下载的包）
-  func copyRecognizedText(inFiles files: [URL]) {
+  /// （一读就要整个下载，同解压不预读没下载的包）。
+  /// onlyCodes 是「识别二维码」（issue #109，2026-12-24）：只认码、不识字，一个码一行；正好认出一个网址时岛上多一个
+  /// 「打开 <域名>」，只有点了按钮才打开（码是别人给的，不自动开，点岛本身也不开）
+  func copyRecognizedText(inFiles files: [URL], onlyCodes: Bool = false) {
     let ticket = nextCopy()
     let urls = Array(files.prefix(Self.maxImageFiles))
     let joined = UserDefaults.standard.bool(forKey: Prefs.ocrJoinLines)

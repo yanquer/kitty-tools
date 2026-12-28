@@ -439,6 +439,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     reminderNew, keepAwake, appShortcuts, noteDeck, delayedScreenshot, recordPause,
     noteFromSelection, snippets, transcribe, windowSwitch, windowSwitchPrevious, appWindowSwitch, appWindowSwitchPrevious
   case menuBarTidy, menuBarTidyAll, menuBarTidyPanel, menuBarTidyProfile, menuBarTidyPresent, pasteNext
+  case pinsToggle, pinsClose, scrollScreenshot, pickColor
   case windowLayoutPicker
   case windowLayout(WindowLayoutAction)
   case presentation, appUninstaller
@@ -458,7 +459,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     ] + WindowLayoutAction.allCases.map(Self.windowLayout) + [.presentation]
     + QuickScreenshot.Action.allCases.map(Self.quickScreenshot)
     + [.imageEditFile, .imageEditClipboard, .imageCompose, .appUninstaller]
-    + [.menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext]
+    + [.menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext, .pinsToggle, .pinsClose, .scrollScreenshot, .pickColor]
 
   /// 稳定存储名兼容已有快捷键、命令别名和设置文件。
   var rawValue: String {
@@ -505,6 +506,10 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .menuBarTidyProfile: "menuBarTidyProfile"
     case .menuBarTidyPresent: "menuBarTidyPresent"
     case .pasteNext: "pasteNext"
+    case .pinsToggle: "pinsToggle"
+    case .pinsClose: "pinsClose"
+    case .scrollScreenshot: "scrollScreenshot"
+    case .pickColor: "pickColor"
     case .windowSwitch: "windowSwitch"
     case .windowSwitchPrevious: "windowSwitchPrevious"
     case .appWindowSwitch: "appWindowSwitch"
@@ -568,8 +573,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     // 产品体检 C7：主界面的格子一行放得下（「把选中的字记成便签」放不下，整块面板的格子会跟着高一行）
     case .noteFromSelection: "记下选中的字"
     case .launchpad: "启动台"
-    case .windowSwitcher: "切换窗口"
-    case .windowSwitcherApp: "切换当前 App 的窗口"
     case .island: "打开刘海岛"
     case .home: "打开主界面"
     case .imageEditFile: "标注图片…"
@@ -666,12 +669,12 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .recordPause: nil
     // 沿用用户的 Snipaste 贴图快捷键。
     case .pinClipboard: HotKey(keyCode: kVK_ANSI_W, modifiers: optionKey)
+    // 截图历史沿用用户指定的 ⌥E，入口仍由截图功能开关控制。
+    case .shotHistory: HotKey(keyCode: kVK_ANSI_E, modifiers: optionKey)
     // 钉图两项（2026-12-24）不设默认键：「关闭全部」会关东西，老用户也不该突然多一个这样的键；要的人自己设
     case .pinsToggle, .pinsClose: nil
     // 长截图、取色（2026-12-24）不设默认键：截图里按 S / C 就有，常用的人自己设
     case .scrollScreenshot, .pickColor: nil
-    // 截图历史沿用用户指定的 ⌥E，入口仍由截图功能开关控制。
-    case .shotHistory: HotKey(keyCode: kVK_ANSI_E, modifiers: optionKey)
     // 晾衣绳（第十族，2026-10-26 拍板 C1）：主入口是鼠标停到菜单栏那一条上，键给要的人自己设
     case .clothesline: nil
     // 状态屏（Z10）不设默认键：不能让人误触。设了键是先出选状态的面板（Z13a；设置里可改成直接进入列表里的第一个状态）
@@ -690,8 +693,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .launchpad: nil
     // 窗口切换器（2026-12-14 拍板 B3）：同 AltTab 的默认键，不碰系统的 ⌘Tab；⌥` 只列前台 App 的（同系统 ⌘` 的意思）。
     // ponytail: ⌥` 在美式布局上是打 à è 的死键、在一些 ISO 布局上打一个符号，E9 只认吞字母的、管不到它；有人报再换默认键
-    case .windowSwitcher: HotKey(keyCode: kVK_Tab, modifiers: optionKey)
-    case .windowSwitcherApp: HotKey(keyCode: kVK_ANSI_Grave, modifiers: optionKey)
     // 新建提醒（2026-11-04，提醒 D5）不设默认键：打开启动器、填好「提醒 」，要快捷键到 设置 › 快捷键 里自己设
     case .reminderNew: nil
     // 保持唤醒（第一个插件，2026-11-12 拍板 B2）不设默认键：按一下开（无限期）、再按一下停
@@ -837,7 +838,7 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
   ) -> HotKey? {
     let decode = { (data: Data) in try? JSONDecoder().decode(HotKey.self, from: data) }
     if let data = stored(self) { return decode(data) }
-    guard !withheld.contains(self), let fallback = defaultHotKey,
+    guard !withheld.contains(self), let fallback = defaultHotKey, !taken.contains(fallback),
       !Self.allCases.contains(where: { action in
         action != self && !sharesLayoutKey(with: action, hotKey: fallback)
           && stored(action).flatMap(decode) == fallback
@@ -899,7 +900,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .screenRecord, .audioRecord, .recordPause: .record
     case .noteCapture, .noteNew, .noteAll, .noteDeck, .noteFromSelection: .notes
     case .launchpad: .launchpad
-    case .windowSwitcher, .windowSwitcherApp: .dockPreview
     case .statusScreen: .statusScreen
     case .reminderNew: .reminders
     case .keepAwake: .keepAwake
@@ -1007,7 +1007,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
       [.menuBarTidy, .menuBarTidyAll, .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent]
     ),
     // 窗口布局（插件，2026-12-19）：排在刘海岛前面（同设置侧栏）；半屏、四分之一、三分之一、整屏、换屏各挨着
-    ("窗口布局", windowLayoutActions),
     // 刘海岛（2026-10-26）：2026-11-13 起归刘海岛插件，没添加时不列
     ("刘海岛", [.island]),
     ("演示画布", [.presentation]),
@@ -1018,11 +1017,11 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
 
   /// 窗口布局的十九个动作（快捷键页、菜单栏子菜单、速查表、演示同序）
   static let windowLayoutActions: [HotKeyAction] = [
-    .layoutLeftHalf, .layoutRightHalf, .layoutTopHalf, .layoutBottomHalf, .layoutTopLeft,
-    .layoutTopRight, .layoutBottomLeft, .layoutBottomRight, .layoutFirstThird, .layoutCenterThird,
-    .layoutLastThird, .layoutFirstTwoThirds, .layoutLastTwoThirds, .layoutMaximize,
-    .layoutAlmostMaximize, .layoutCenter, .layoutRestore, .layoutPreviousDisplay,
-    .layoutNextDisplay,
+    .windowLayout(.leftHalf), .windowLayout(.rightHalf), .windowLayout(.topHalf), .windowLayout(.bottomHalf), .windowLayout(.topLeft),
+    .windowLayout(.topRight), .windowLayout(.bottomLeft), .windowLayout(.bottomRight), .windowLayout(.firstThird), .windowLayout(.centerThird),
+    .windowLayout(.lastThird), .windowLayout(.firstTwoThirds), .windowLayout(.lastTwoThirds), .windowLayout(.maximize),
+    .windowLayout(.almostMaximize), .windowLayout(.center), .windowLayout(.restore), .windowLayout(.previousDisplay),
+    .windowLayout(.nextDisplay),
   ]
 
   /// 刘海岛那一张上的快捷动作（2026-10-26）：截图家族在前（同截图工具栏的顺序），再录制、快速记一条
@@ -1091,8 +1090,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     case .snippets: SettingsPage.snippets.symbol
     case .launchpad: "kitty.launchpad"
     // 程序坞预览的符号（设置页头同一个）；只看当前 App 的用 SF 的一叠窗口
-    case .windowSwitcher: SettingsPage.dockPreview.symbol
-    case .windowSwitcherApp: "macwindow.on.rectangle"
     case .island: "kitty.island"
     // 从菜单栏垂下来的那一块
     case .home: "kitty.home"
@@ -1119,25 +1116,6 @@ enum HotKeyAction: Hashable, CaseIterable, RawRepresentable {
     // 自画的那套里没有队列：用 SF 的（同 ⌘K「排成队列」）
     case .pasteNext: PasteQueue.symbol
     // 窗口布局：SF 的窗格符号（macOS 12 起都有）；三分之二没有现成的，借半边实心的
-    case .layoutLeftHalf: "rectangle.lefthalf.inset.filled"
-    case .layoutRightHalf: "rectangle.righthalf.inset.filled"
-    case .layoutTopHalf: "rectangle.tophalf.inset.filled"
-    case .layoutBottomHalf: "rectangle.bottomhalf.inset.filled"
-    case .layoutTopLeft: "rectangle.inset.topleft.filled"
-    case .layoutTopRight: "rectangle.inset.topright.filled"
-    case .layoutBottomLeft: "rectangle.inset.bottomleft.filled"
-    case .layoutBottomRight: "rectangle.inset.bottomright.filled"
-    case .layoutFirstThird: "rectangle.leftthird.inset.filled"
-    case .layoutCenterThird: "rectangle.split.3x1.fill"
-    case .layoutLastThird: "rectangle.rightthird.inset.filled"
-    case .layoutFirstTwoThirds: "rectangle.lefthalf.filled"
-    case .layoutLastTwoThirds: "rectangle.righthalf.filled"
-    case .layoutMaximize: "rectangle.inset.filled"
-    case .layoutAlmostMaximize: "arrow.up.left.and.arrow.down.right.rectangle"
-    case .layoutCenter: "rectangle.center.inset.filled"
-    case .layoutRestore: "arrow.uturn.backward"
-    case .layoutPreviousDisplay: "rectangle.lefthalf.inset.filled.arrow.left"
-    case .layoutNextDisplay: "rectangle.righthalf.inset.filled.arrow.right"
     }
   }
 
@@ -1365,6 +1343,7 @@ extension UserDefaults {
       for: frontID, in: HotKeyBlock.stored,
       layoutIgnored: UserDefaults.standard.stringArray(forKey: Prefs.layoutIgnoredApps) ?? [])
     appliedBlock = block
+    let voiceOver = NSWorkspace.shared.isVoiceOverEnabled
     var layoutAttempts: [HotKey: OSStatus] = [:]
     for (index, action) in HotKeyAction.allCases.enumerated() {
       guard action.isActive, let hotKey = action.hotKey else { continue }
@@ -1402,7 +1381,7 @@ extension UserDefaults {
         failures[action] = status
       }
     }
-    if commandTab != nil, HotKeyAction.windowSwitcher.isActive {
+    if commandTab != nil, HotKeyAction.windowSwitch.isActive {
       var ref: EventHotKeyRef?
       let status = RegisterEventHotKey(
         UInt32(kVK_Tab), UInt32(cmdKey),
@@ -1642,7 +1621,7 @@ extension UserDefaults {
     // 窗口布局的键这段时间让给替身（不论持有者在前台还是被留在后台：那时只带 ⌥ 的键全收不到，剪贴板、翻译只剩替身这条路；
     // 摆窗口还有菜单栏、启动器）
     let yielding = Set(
-      HotKeyAction.windowLayoutActions.compactMap { bindings[$0] })
+      WindowLayoutAction.allCases.compactMap { bindings[.windowLayout($0)] })
     return Self.secureInputFallbacks(
       for: actions + commands, reserved: reserved, yielding: yielding)
   }

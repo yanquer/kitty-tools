@@ -59,7 +59,8 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
         [String(localized: "空心"), String(localized: "实心"), String(localized: "不透明")]
       case .arrow: [String(localized: "单头"), String(localized: "双头")]  // 2026-11-12 拍板 O4
       case .text: [String(localized: "无底"), String(localized: "描边"), String(localized: "底色")]
-      case .mosaic: [String(localized: "像素"), String(localized: "模糊")]
+      // 涂黑（issue #105，2026-12-17 拍板）：不透明纯黑，导出、历史里那一块不留原图的像素
+      case .mosaic: [String(localized: "像素"), String(localized: "模糊"), String(localized: "涂黑")]
       case .line: [String(localized: "直线"), String(localized: "尺寸（px）")]
       case .counter: [String(localized: "数字"), String(localized: "字母")]
       default: []
@@ -878,8 +879,9 @@ struct Annotation: Identifiable, Equatable, Codable, Sendable {
     }
     if watermark != nil { return drawWatermark(in: context) }
     // 实心矩形 / 椭圆：先铺 0.28 的底（不带阴影，免得底下透出一片灰；铺满整块，不切条），再描带阴影的边
-    if style.option == 1, let path = boxPath {
-      context.setFillColor(style.paint.withAlphaComponent(0.28).cgColor)
+    // 实心矩形 / 椭圆：先铺 0.28 的底（不透明那档铺满色；不带阴影，免得底下透出一片灰；铺满整块，不切条），再描带阴影的边
+    if style.option != 0, let path = boxPath {
+      context.setFillColor(style.paint.withAlphaComponent(style.option == 2 ? 1 : 0.28).cgColor)
       context.addPath(path)
       context.fillPath()
     }

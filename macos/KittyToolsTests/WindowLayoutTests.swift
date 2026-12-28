@@ -11,6 +11,17 @@ import Testing
   private let screen = CGRect(x: -1600, y: 40, width: 1600, height: 1000)
   private let window = CGRect(x: -1400, y: 140, width: 800, height: 600)
 
+  @Test func disconnectedScreenAndMinimumSize() {
+    let visible = CGRect(x: 0, y: 24, width: 1200, height: 800)
+    let lost = CGRect(x: 1190, y: 100, width: 600, height: 400)
+    #expect(WindowLayout.restoreTarget(lost, screens: [visible], current: 0)
+      == CGRect(x: 300, y: 224, width: 600, height: 400))
+    let right = CGRect(x: 600, y: 24, width: 600, height: 800)
+    let large = CGRect(x: 600, y: 24, width: 820, height: 800)
+    #expect(WindowLayout.settledFrame(large, target: right, bounds: visible)
+      == CGRect(x: 380, y: 24, width: 820, height: 800))
+  }
+
   @Test func allLayoutActionsAndGroupsHaveEnglishLabels() {
     func english(_ resource: LocalizedStringResource) -> String {
       var resource = resource
@@ -817,4 +828,105 @@ import Testing
     ),
   ]
 
+}
+
+extension WindowLayoutTests {
+  @Test func launcherFindsLayoutActions() throws {
+    var state = LauncherItem.ActionState()
+    state.features = [.launcher, .windowLayout]
+    let items = LauncherItem.actions(state, caching: false)
+    let item = { (action: HotKeyAction) in
+      items.first { $0.target == LauncherItem.actionID(action) }
+    }
+    let left = try #require(item(.windowLayout(.leftHalf)))
+    #expect(LauncherMatch.score("左半", item: left) > 0)
+    #expect(LauncherMatch.score("left half", item: left) > 0)
+    #expect(LauncherMatch.score("最大化", item: try #require(item(.windowLayout(.maximize)))) > 0)
+    #expect(LauncherMatch.score("maximize", item: try #require(item(.windowLayout(.maximize)))) > 0)
+    #expect(LauncherMatch.score("居中", item: try #require(item(.windowLayout(.center)))) > 0)
+    state.features = [.launcher]
+    let off = LauncherItem.actions(state, caching: false)
+    #expect(!off.contains { $0.target == LauncherItem.actionID(.windowLayout(.leftHalf)) })
+  }
+}
+
+/// 2026-12-19 审查的几条：输密码时替身优先、没添加时不占查重、默认键让给别处设了的、旁白开着时让路、别的摆窗口工具、还原的记账
+@MainActor
+struct WindowLayoutReviewTests {
+  private let controlOptionC = HotKey(
+    keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(controlKey | optionKey))
+
+  /// 注册着、但这段时间让出来的组合（yielding）可以挂替身；按 App 停用让给前台的（reserved）照旧不占
+  @Test func fallbackTakesYieldedKey() {
+    let optionC = HotKey(keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(optionKey))
+    let keys = [(id: 1, hotKey: optionC), (id: 2, hotKey: controlOptionC)]
+    #expect(HotKeyCenter.secureInputFallbacks(for: keys).isEmpty)
+    let yielded = HotKeyCenter.secureInputFallbacks(for: keys, yielding: [controlOptionC])
+    #expect(yielded.map(\.id) == [1] && yielded.map(\.hotKey) == [controlOptionC])
+    #expect(
+      HotKeyCenter.secureInputFallbacks(
+        for: keys, reserved: [controlOptionC], yielding: [controlOptionC]
+      ).isEmpty)
+  }
+
+  /// 回归：窗口布局添加着、全部默认键时，每个只带 ⌥ 的出字的默认键输密码时都有替身（快捷键页演示、录制提示教的就是它）
+  @Test func everyOptionDefaultKeepsItsFallback() {
+    let keys = HotKeyAction.allCases.enumerated().compactMap { index, action in
+      action.defaultHotKey.map { (id: index, hotKey: $0) }
+    }
+    let yielding = Set(WindowLayoutAction.allCases.map(HotKeyAction.windowLayout).compactMap(\.defaultHotKey))
+    let plan = HotKeyCenter.secureInputFallbacks(for: keys, yielding: yielding)
+    let covered = Set(plan.map(\.id))
+    for (index, key) in keys where key.yieldsToSecureInput {
+      #expect(covered.contains(index), "\(HotKeyAction.allCases[index]) 没有替身")
+    }
+    // 本地剪贴板用 ⌘J，⌃⌥C 仍归居中。截图的 ⌥Q 与识字的 ⌥D 都要有临时键。
+    #expect(!plan.contains { $0.hotKey == controlOptionC })
+    #expect(plan.contains { $0.hotKey == HotKey(keyCode: kVK_ANSI_Q, modifiers: controlKey | optionKey) })
+    #expect(plan.contains { $0.hotKey == HotKey(keyCode: kVK_ANSI_D, modifiers: controlKey | optionKey) })
+  }
+
+  /// 没添加的插件、没存过键的动作不算查重；存过的、添加着的、关着的功能照旧算
+  @Test func absentPluginDefaultsDoNotBlockRecording() {
+    let stored = HotKeyAction.stored(controlOptionC)
+    #expect(!HotKeyAction.windowLayout(.center).checkedForDuplicates(added: false, stored: nil))
+    #expect(HotKeyAction.windowLayout(.center).checkedForDuplicates(added: false, stored: stored))
+    #expect(HotKeyAction.windowLayout(.center).checkedForDuplicates(added: true, stored: nil))
+    // 关着的功能（不是插件）照旧算：它重新打开时别抢同一个组合
+    #expect(HotKeyAction.clipboard.checkedForDuplicates(added: false, stored: nil))
+  }
+
+  /// 添加插件时默认键让给别的动作存下的键、启动器命令设了的键；别的照常取默认
+  @Test func layoutDefaultsYieldToKeysSetElsewhere() throws {
+    let data = try JSONEncoder().encode(controlOptionC)
+    #expect(HotKeyAction.windowLayout(.center).resolve { $0 == .clipboard ? data : nil } == nil)
+    #expect(HotKeyAction.clipboard.resolve { $0 == .clipboard ? data : nil } == controlOptionC)
+    #expect(HotKeyAction.windowLayout(.center).resolve(taken: [controlOptionC]) { _ in nil } == nil)
+    #expect(
+      HotKeyAction.windowLayout(.leftHalf).resolve(taken: [controlOptionC]) { _ in nil }
+        == HotKeyAction.windowLayout(.leftHalf).defaultHotKey)
+    #expect(HotKeyAction.windowLayout(.center).resolve { _ in nil } == controlOptionC)
+  }
+
+  /// 旁白开着时让路的：窗口布局里修饰键恰好是 ⌃⌥ 的；带 ⌘ 的换屏、别的动作、加了 ⇧ 的不让
+  @Test func voiceOverKeepsItsKeys() throws {
+    let left = try #require(HotKeyAction.windowLayout(.leftHalf).defaultHotKey)
+    let next = try #require(HotKeyAction.windowLayout(.nextDisplay).defaultHotKey)
+    #expect(HotKeyAction.windowLayout(.leftHalf).yieldsToVoiceOver(left))
+    #expect(!HotKeyAction.windowLayout(.nextDisplay).yieldsToVoiceOver(next))
+    #expect(!HotKeyAction.clipboard.yieldsToVoiceOver(controlOptionC))
+    let shifted = HotKey(
+      keyCode: UInt32(kVK_ANSI_C), modifiers: UInt32(controlKey | optionKey | shiftKey))
+    #expect(!HotKeyAction.windowLayout(.center).yieldsToVoiceOver(shifted))
+    let yielding = HotKeyAction.windowLayoutActions.filter { action in
+      action.defaultHotKey.map(action.yieldsToVoiceOver) == true
+    }
+    #expect(yielding.count == 16)
+  }
+
+  @Test func otherWindowManagers() {
+    #expect(WindowLayout.otherManagerRunning(in: ["com.apple.finder", "com.knollsoft.Rectangle"]))
+    #expect(WindowLayout.otherManagerRunning(in: [nil, "com.crowdcafe.windowmagnet"]))
+    #expect(!WindowLayout.otherManagerRunning(in: ["com.apple.finder", nil]))
+  }
 }

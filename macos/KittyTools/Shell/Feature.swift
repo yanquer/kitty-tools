@@ -29,8 +29,9 @@ nonisolated enum Feature: String, CaseIterable {
   // 顺序 = 设置侧栏（插件的页排在「插件」后面）、通用页「功能」、插件页的顺序；菜单栏、快捷键页、速查表按 HotKeyAction 的分节排
   // （2026-11-04 功能管理拍板 M3：便签、提醒、状态屏一组，
   // 启动台、程序坞预览一组）。rawValue 是偏好键，不能改
-  // 片段（2026-12-05）紧跟在剪贴板后面：同一组「文字与搜索」，侧栏、快捷键页里挨着
-  case clipboard, snippets, launcher, translate, screenshot, record, notes, reminders, statusScreen
+  // 片段（2026-12-05 从剪贴板分出来）2026-12-21 起是插件，排在插件的最前面（同设置页的先后）；快捷键页、菜单栏里照旧挨着剪贴板
+  // （那边按 HotKeyAction 的分节排，不读这里）
+  case clipboard, launcher, translate, screenshot, record, snippets, notes, reminders, statusScreen
   case launchpad, dockPreview, windowSwitcher, windowLayout, finderMenu
   // 2026-11-13 起便签之后这几个都是插件（isPlugin），保持唤醒、睡眠关蓝牙、平滑滚动（2026-11-17）、触控板手势（2026-11-28）新加在
   // 刘海岛前面（刘海岛那一节一直排在菜单栏、快捷键页最后）
@@ -80,7 +81,7 @@ nonisolated enum Feature: String, CaseIterable {
 
   /// 插件（2026-11-12 起新的大模块；2026-11-13 起除了核心五个都是；2026-12-05 片段成了第六个核心功能，2026-12-21 又改成插件）
   static let plugins: Set<Feature> = [
-    .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout,
+    .snippets, .notes, .reminders, .statusScreen, .launchpad, .dockPreview, .windowSwitcher, .windowLayout,
     .finderMenu, .keepAwake,
     .bluetoothSnooze, .smoothScroll, .appShortcuts, .keyRemapping, .trackpadGestures, .transcribe,
     .menuBarTidy, .island, .presentation, .appUninstaller,

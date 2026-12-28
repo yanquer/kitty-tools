@@ -343,7 +343,7 @@ nonisolated struct UninstallInventory: Sendable {
           continue
         }
         unreadable.append(directory)
-        Log.uninstall.error(
+        LocalLog.uninstall.error(
           "inventory directory=\(directory.lastPathComponent) domain=\(error.domain) code=\(error.code)"
         )
       }
@@ -360,7 +360,7 @@ nonisolated struct UninstallInventory: Sendable {
       },
       unreadable: unreadable)
     let totalGroups = inventory.appGroups.count + inventory.systemAppGroups.count
-    Log.uninstall.notice(
+    LocalLog.uninstall.notice(
       "inventory groups=\(totalGroups) systemGroups=\(inventory.systemAppGroups.count) copies=\(apps.count - totalGroups) apps=\(apps.count) background=\(associated.count) namedServices=\(namedServices) unlinked=\(unmatched) unreadable=\(unreadable.count) unlinkedSample=\(samples, privacy: .private(mask: .hash))"
     )
     return inventory

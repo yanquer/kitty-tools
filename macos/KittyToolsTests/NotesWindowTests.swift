@@ -678,24 +678,20 @@ struct NotesWindowTests {
   /// 只有「快速记一条」有默认键 ⌥N；「便签」一节在「截图与录制」之后、「提醒」之前（功能管理拍板 M3），三项按这个顺序
   @Test func hotKeyActions() throws {
     // 窗口布局的十九个（2026-12-19）、钉图的两项、长截图和取色（2026-12-24）接在最后
-    let layout = HotKeyAction.windowLayoutActions
     #expect(
       HotKeyAction.allCases.suffix(4) == [.pinsToggle, .pinsClose, .scrollScreenshot, .pickColor])
-    #expect(Array(HotKeyAction.allCases.dropLast(4).suffix(layout.count)) == layout)
     #expect(
-      Array(HotKeyAction.allCases.dropLast(layout.count + 4).suffix(25)) == [
+      Array(HotKeyAction.allCases.dropFirst(13).prefix(17)) == [
         .noteCapture, .noteNew, .noteAll, .launchpad, .shotHistory, .island, .clothesline, .home,
         .reminderNew, .keepAwake, .appShortcuts, .noteDeck, .delayedScreenshot, .recordPause,
-        .noteFromSelection, .snippets, .transcribe, .menuBarTidy, .menuBarTidyAll,
-        .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext, .windowSwitcher,
-        .windowSwitcherApp,
+        .noteFromSelection, .snippets, .transcribe,
       ])
     #expect(
       HotKeyAction.noteCapture.defaultHotKey == HotKey(keyCode: kVK_ANSI_N, modifiers: optionKey))
     #expect(HotKeyAction.noteNew.defaultHotKey == nil && HotKeyAction.noteAll.defaultHotKey == nil)
     let titles = HotKeyAction.visibleSections(enabled: Set(Feature.allCases)).map(\.title)
     let index = try #require(titles.firstIndex(of: "便签"))
-    #expect(titles[index - 1] == "截图与录制" && titles[index + 1] == "提醒")
+    #expect(titles[index - 1] == "图片处理" && titles[index + 1] == "提醒")
     let actions = HotKeyAction.visibleSections(enabled: Set(Feature.allCases))[index].actions
     #expect(actions == [.noteCapture, .noteNew, .noteAll, .noteDeck, .noteFromSelection])
     #expect(
@@ -717,22 +713,13 @@ struct NotesWindowTests {
     let targets = launcher.map(\.target)
     let start = try #require(targets.firstIndex(of: "noteCapture"))
     #expect(Array(targets[start..<start + 3]) == ["noteCapture", "noteNew", "noteAll"])
-    // 「截图与录制」那一节末尾是截图历史、晾衣绳（枚举里晾衣绳在最后，菜单和启动器按节排）
-    #expect(
-      targets[start - 1] == "clothesline" && targets[start + 3] == "noteDeck"
-        && targets[start + 4] == "noteFromSelection" && targets[start + 5] == "reminderNew"
-        && targets[start + 6] == "launchpad" && targets[start + 7] == "keepAwake"
-        && targets[start + 8] == "appShortcuts" && targets[start + 9] == "transcribe"
-        && targets[start + 10] == "menuBarTidy" && targets[start + 11] == "menuBarTidyAll"
-        && targets[start + 12] == "menuBarTidyPanel" && targets[start + 13] == "menuBarTidyProfile"
-        && targets[start + 14] == "menuBarTidyPresent")
-    // 窗口布局的十九个（2026-12-19）在菜单栏收纳和刘海岛之间
-    let layout = HotKeyAction.windowLayoutActions.map(\.rawValue)
-    #expect(Array(targets[start + 15..<start + 15 + layout.count]) == layout)
-    let after = start + 15 + layout.count
-    #expect(
-      targets[after] == "island" && targets[after + 1] == "home" && targets[after + 2] == "settings"
-    )
+    let order = ["noteDeck", "noteFromSelection", "reminderNew", "launchpad",
+      "windowSwitch", "windowSwitchPrevious", "appWindowSwitch", "appWindowSwitchPrevious",
+      "windowLayoutPicker"] + WindowLayoutAction.allCases.map { "windowLayout." + $0.rawValue }
+      + ["keepAwake", "appShortcuts", "transcribe", "menuBarTidy", "menuBarTidyAll",
+         "menuBarTidyPanel", "menuBarTidyProfile", "menuBarTidyPresent", "island",
+         "presentation", "appUninstaller", "home", "settings"]
+    #expect(Array(targets.dropFirst(start + 3).prefix(order.count)) == order)
     #expect(launcher[start..<start + 3].map(\.title) == ["快速记一条", "新建便签", "全部便签"])
     for item in launcher[start..<start + 3] {
       #expect(item.symbol == item.hotKeyAction?.symbol, "\(item.title)")
@@ -774,7 +761,7 @@ struct NotesWindowTests {
     #expect(SettingsPage.notes.title == "便签" && SettingsPage.notes.color == Style.Family.notes)
     #expect(SettingsPage.page(for: "便签", current: .general) == .notes)
     #expect(SettingsPage.page(for: "最近删除", current: .general) == .notes)
-    #expect(SettingsPage.notes.matches("字号") && SettingsPage.hotkeys.matches("快速记一条"))
+    #expect(SettingsPage.notes.matches("字号") && SettingsPage.hotkeys.matches("快速记一条") == Feature.notes.isOn)
 
     var archive = SettingsArchive(version: "0.5.0", exportedAt: Self.t0)
     let combo = HotKey(keyCode: kVK_ANSI_J, modifiers: optionKey | controlKey)

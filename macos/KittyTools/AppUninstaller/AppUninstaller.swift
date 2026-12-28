@@ -439,7 +439,7 @@ nonisolated enum AppUninstaller {
       }
       return file
     }
-    Log.uninstall.notice(
+    LocalLog.uninstall.notice(
       "preview app=\(app.id, privacy: .private(mask: .hash)) userFiles=\(data.count) background=\(background.count) shared=\(shared) movableApp=\(bundle.canRemove)"
     )
     return Preview(app: app, bundle: bundle, data: data, background: background, sharedData: shared)
@@ -518,7 +518,7 @@ nonisolated enum AppUninstaller {
   ) async -> Outcome {
     let operation = UUID()
     let data = preview.data.filter { $0.canRemove && selected.contains($0.id) }
-    Log.uninstall.notice("trash start id=\(operation) selectedData=\(data.count)")
+    LocalLog.uninstall.notice("trash start id=\(operation) selectedData=\(data.count)")
     var moved: [File] = []
     var failed: [Failure] = []
     let copies =
@@ -545,7 +545,7 @@ nonisolated enum AppUninstaller {
         }
       }
     }
-    Log.uninstall.notice("trash end id=\(operation) moved=\(moved.count) failed=\(failed.count)")
+    LocalLog.uninstall.notice("trash end id=\(operation) moved=\(moved.count) failed=\(failed.count)")
     return Outcome(moved: moved, failed: failed)
   }
 
@@ -554,16 +554,16 @@ nonisolated enum AppUninstaller {
     _ item: File, operation: UUID, recycle: @Sendable (URL) throws -> Void
   ) -> String? {
     guard item.canRemove, let expected = item.identity, Identity(item.url) == expected else {
-      Log.uninstall.notice(
+      LocalLog.uninstall.notice(
         "trash changed id=\(operation) item=\(item.id, privacy: .private(mask: .hash))")
       return String(localized: "文件已移动或替换，请重新扫描。")
     }
     if item.kind == .support, SharedAppData.companionContainer(for: item.url) != nil {
-      Log.uninstall.notice("trash skipped id=\(operation) reason=sharedScripts")
+      LocalLog.uninstall.notice("trash skipped id=\(operation) reason=sharedScripts")
       return String(localized: "共享数据仅供查看。")
     }
     if item.wasEmptyDirectory && !item.confirmedEmptyForRemoval() {
-      Log.uninstall.notice(
+      LocalLog.uninstall.notice(
         "trash skipped id=\(operation) reason=directoryNoLongerEmpty item=\(item.id, privacy: .private(mask: .hash))"
       )
       return String(localized: "无法确认目录仍为空，请重新扫描。")
@@ -573,7 +573,7 @@ nonisolated enum AppUninstaller {
       return nil
     } catch {
       let systemError = error as NSError
-      Log.uninstall.error(
+      LocalLog.uninstall.error(
         "trash error id=\(operation) item=\(item.id, privacy: .private(mask: .hash)) domain=\(systemError.domain) code=\(systemError.code)"
       )
       return error.localizedDescription

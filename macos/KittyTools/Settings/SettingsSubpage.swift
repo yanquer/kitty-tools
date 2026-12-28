@@ -38,7 +38,7 @@ enum SettingsSubpage: String, CaseIterable, Identifiable {
     case .translateServices, .translateLookup, .translateHistory: .translate
     case .launcherScripts, .launcherFileScope: .launcher
     case .notesDeck: .notes
-    case .dockPreviewSwitcher: .dockPreview
+    case .dockPreviewSwitcher: .windowSwitcher
     case .islandActions, .islandMedia, .islandCalendar, .islandLevels, .islandFocus, .islandNotices:
       .island
     }

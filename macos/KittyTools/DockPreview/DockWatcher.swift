@@ -207,15 +207,15 @@ import OSLog
   static let messagingTimeout: Float = 0.3
 
   /// 读一个属性。先给这个对象设超时：超时只管设了的那一个对象（取回来的子对象照样默认等 6 秒），所以每次读都设，
-  /// 卡住的程序坞 / App 最多把主线程拖住这么久
+  /// 卡住的程序坞 / App 最多把主线程拖住这么久（timeout：窗口布局摆完读回来时放宽，见 WindowLayout）
   static func value(
-    _ element: AXUIElement, _ attribute: String, logFailure: Bool = false
+    _ element: AXUIElement, _ attribute: String, timeout: Float = messagingTimeout, logFailure: Bool = false
   ) -> AnyObject? {
-    AXUIElementSetMessagingTimeout(element, messagingTimeout)
+    AXUIElementSetMessagingTimeout(element, timeout)
     var value: AnyObject?
     let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
     if logFailure, status != .success, status != .noValue, status != .attributeUnsupported {
-      Log.windows.error(
+      LocalLog.windows.error(
         "dock icon attribute failed attribute=\(attribute, privacy: .public) AXError=\(status.rawValue)"
       )
     }

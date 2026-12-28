@@ -17,26 +17,26 @@ enum WindowPlacement {
     // 竖着的屏（比宽高）上三分之一是上中下（Rectangle 的 OrientationAware）
     let landscape = visible.width > visible.height
     switch action {
-    case .layoutLeftHalf: return columns(visible, 1 / 2, right: false)
-    case .layoutRightHalf: return columns(visible, 1 / 2, right: true)
-    case .layoutTopHalf: return rows(visible, 1 / 2, top: true)
-    case .layoutBottomHalf: return rows(visible, 1 / 2, top: false)
-    case .layoutTopLeft: return corner(visible, right: false, top: true)
-    case .layoutTopRight: return corner(visible, right: true, top: true)
-    case .layoutBottomLeft: return corner(visible, right: false, top: false)
-    case .layoutBottomRight: return corner(visible, right: true, top: false)
-    case .layoutFirstThird:
+    case .windowLayout(.leftHalf): return columns(visible, 1 / 2, right: false)
+    case .windowLayout(.rightHalf): return columns(visible, 1 / 2, right: true)
+    case .windowLayout(.topHalf): return rows(visible, 1 / 2, top: true)
+    case .windowLayout(.bottomHalf): return rows(visible, 1 / 2, top: false)
+    case .windowLayout(.topLeft): return corner(visible, right: false, top: true)
+    case .windowLayout(.topRight): return corner(visible, right: true, top: true)
+    case .windowLayout(.bottomLeft): return corner(visible, right: false, top: false)
+    case .windowLayout(.bottomRight): return corner(visible, right: true, top: false)
+    case .windowLayout(.firstThird):
       return landscape ? columns(visible, 1 / 3, right: false) : rows(visible, 1 / 3, top: true)
-    case .layoutCenterThird: return centerThird(visible, landscape: landscape)
-    case .layoutLastThird:
+    case .windowLayout(.centerThird): return centerThird(visible, landscape: landscape)
+    case .windowLayout(.lastThird):
       return landscape ? columns(visible, 1 / 3, right: true) : rows(visible, 1 / 3, top: false)
-    case .layoutFirstTwoThirds:
+    case .windowLayout(.firstTwoThirds):
       return landscape ? columns(visible, 2 / 3, right: false) : rows(visible, 2 / 3, top: true)
-    case .layoutLastTwoThirds:
+    case .windowLayout(.lastTwoThirds):
       return landscape ? columns(visible, 2 / 3, right: true) : rows(visible, 2 / 3, top: false)
-    case .layoutMaximize: return visible
-    case .layoutAlmostMaximize: return almostMaximized(visible)
-    case .layoutCenter: return centered(window, in: visible)
+    case .windowLayout(.maximize): return visible
+    case .windowLayout(.almostMaximize): return almostMaximized(visible)
+    case .windowLayout(.center): return centered(window, in: visible)
     default: return nil
     }
   }

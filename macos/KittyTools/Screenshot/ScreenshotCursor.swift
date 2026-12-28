@@ -53,7 +53,7 @@ nonisolated struct ScreenshotCursor: Sendable {
       in: context, screen: screen,
       canvas: CGRect(x: 0, y: 0, width: background.width, height: background.height))
     guard let result = context.makeImage() else { throw Failure(message: "鼠标指针合成失败，请重试") }
-    Log.capture.debug("静态截图指针已合成 width=\(background.width) height=\(background.height)")
+    LocalLog.capture.debug("静态截图指针已合成 width=\(background.width) height=\(background.height)")
     return result
   }
 

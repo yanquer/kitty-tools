@@ -69,15 +69,15 @@ final class SelectionCodes {
           break
         }
         do {
-          Log.clipboard.debug(
+          LocalLog.clipboard.debug(
             "截图自动条码扫描开始 generation=\(input.generation) width=\(crop.width) height=\(crop.height)")
           let codes = try await scan(crop)
-          Log.clipboard.debug("截图自动条码扫描结束 generation=\(input.generation) count=\(codes.count)")
+          LocalLog.clipboard.debug("截图自动条码扫描结束 generation=\(input.generation) count=\(codes.count)")
           if wanted?.generation == input.generation {
             display(codes, selection: input.selection)
           }
         } catch {
-          Log.clipboard.error(
+          LocalLog.clipboard.error(
             "截图自动条码扫描失败 generation=\(input.generation) stage=vision cause=\(String(reflecting: error), privacy: .public)"
           )
         }

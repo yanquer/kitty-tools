@@ -256,12 +256,12 @@ nonisolated enum AppDataOwnership {
       if result.status == 0 && !result.overflowed {
         return registeredExtensions(in: result.output)
       }
-      Log.uninstall.error(
+      LocalLog.uninstall.error(
         "system extension list failed status=\(result.status) signaled=\(result.signaled) overflow=\(result.overflowed)"
       )
     } catch {
       let failure = error as NSError
-      Log.uninstall.error(
+      LocalLog.uninstall.error(
         "system extension list error domain=\(failure.domain) code=\(failure.code)")
     }
     return []

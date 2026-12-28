@@ -294,31 +294,6 @@ struct HotKeyRecorder: View {
     case .holdToTalk: HoldToTalk.setShortcut(hotKey)
     case .mouse: break
     }
-    // ⌘C、⌘V 这类各 App 通用的键设成全局热键，会在所有 App 里被吞掉：拒绝，继续录
-    if let hotKey, hotKey.isReservedEditKey {
-      message = String(localized: "这是各 App 通用的快捷键，设成全局会让它在所有 App 里失效")
-      return
-    }
-    // 关着的功能的键也算（isAvailable，不是 isActive）：不然它重新打开时两个动作抢同一个组合，后注册的那个失败
-    if let hotKey,
-      let other = HotKeyAction.allCases.first(where: {
-        $0 != action && $0.isAvailable && $0.hotKey == hotKey
-          && !action.sharesLayoutKey(with: $0, hotKey: hotKey)
-      })
-    {
-      let feature = other.feature?.title ?? String(localized: "它", comment: "快捷键重复：那个动作所属的功能")
-      message =
-        other.isActive
-        ? String(localized: "和「\(other.title)」重复")
-        : String(localized: "和「\(other.title)」重复（\(feature)已关闭）")
-      return
-    }
-    // 和「命令和别名」里某条命令的快捷键重复（第三轮 D1）
-    if let hotKey, let other = commandOwner(of: hotKey, except: nil) {
-      message = String(localized: "和启动器命令「\(other)」重复")
-      return
-    }
-    action.hotKey = hotKey
     current = hotKey
     message = nil
     // 别的行正在录（点了这一行的 ⓧ 或右键菜单）：热键先别恢复，等那一行录完 stop 时一起重新注册
@@ -363,7 +338,10 @@ struct HotKeyRecorder: View {
     // 关着的功能的键也算（不是 isActive）：不然它重新打开时两个动作抢同一个组合，后注册的那个失败。没添加的插件没存过的默认键
     // 不算（checkedForDuplicates）：看不见也清不掉，添加时默认键让给这里存下的
     if let other = HotKeyAction.allCases.first(where: {
-      .global($0) != target && $0.checkedForDuplicates() && $0.hotKey == hotKey
+      if case .global(let action) = target, action.sharesLayoutKey(with: $0, hotKey: hotKey) {
+        return false
+      }
+      return .global($0) != target && $0.checkedForDuplicates() && $0.hotKey == hotKey
     }) {
       let feature = other.feature?.title ?? String(localized: "它", comment: "快捷键重复：那个动作所属的功能")
       let text =

@@ -1109,6 +1109,7 @@ final class StyleBar: HUDBar {
       swatch.setChosen(
         !selection.weight && style.diameter == nil && swatch.tag == style.weight.rawValue,
         animated: animated)
+      swatch.isEnabled = !tool.blacksOut(style)
     }
     let activeOption = tool == .counter ? style.counterFormat.rawValue : style.option
     for button in options {

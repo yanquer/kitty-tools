@@ -1293,91 +1293,91 @@ enum SettingsItem: String, CaseIterable, Identifiable {
         keys: [Prefs.dockPreviewHover])
     case .dockPreviewSwitcher:
       Self.row(
-        .dockPreview, "切换窗口",
+        .windowSwitcher, "切换窗口",
         LocalizedStringResource(
           "search.dockPreview.switcher",
           defaultValue: "窗口切换,切换窗口,所有窗口,Alt Tab,Option Tab,⌥Tab,缩略图"))
     case .dockPreviewReplaceCmdTab:
       Self.row(
-        .dockPreview, "换掉系统的 ⌘Tab",
+        .windowSwitcher, "换掉系统的 ⌘Tab",
         LocalizedStringResource(
           "search.dockPreview.replaceCmdTab", defaultValue: "Command Tab,⌘Tab,替换,切换器,接管"),
         keys: [Prefs.dockPreviewReplaceCmdTab])
     case .dockPreviewSwitcherLook:
       Self.row(
-        .dockPreview, "样式",
+        .windowSwitcher, "样式",
         LocalizedStringResource(
           "search.dockPreview.switcherLook", defaultValue: "样式,缩略图,App 图标,标题,列表"),
         keys: [Prefs.dockPreviewSwitcherLook], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherMerges:
       Self.row(
-        .dockPreview, "同一个 App 合成一格",
+        .windowSwitcher, "同一个 App 合成一格",
         LocalizedStringResource("search.dockPreview.switcherMerges", defaultValue: "合并,分组,一个 App"),
         keys: [Prefs.dockPreviewSwitcherMerges], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherTitles:
       Self.row(
-        .dockPreview, "缩略图下面写窗口标题",
+        .windowSwitcher, "缩略图下面写窗口标题",
         LocalizedStringResource("search.dockPreview.switcherTitles", defaultValue: "标题,窗口名"),
         keys: [Prefs.dockPreviewSwitcherTitles], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherBadges:
       Self.row(
-        .dockPreview, "显示角标",
+        .windowSwitcher, "显示角标",
         LocalizedStringResource("search.dockPreview.switcherBadges", defaultValue: "角标,最小化,隐藏"),
         keys: [Prefs.dockPreviewSwitcherBadges], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherDelay:
       Self.row(
-        .dockPreview, "出现前等多久",
+        .windowSwitcher, "出现前等多久",
         LocalizedStringResource("search.dockPreview.switcherDelay", defaultValue: "延迟,等待,闪"),
         keys: [Prefs.dockPreviewSwitcherDelay], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherPreview:
       Self.row(
-        .dockPreview, "预览所选窗口",
+        .windowSwitcher, "预览所选窗口",
         LocalizedStringResource("search.dockPreview.switcherPreview", defaultValue: "预览,全尺寸,原来的位置"),
         keys: [Prefs.dockPreviewSwitcherPreview], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherSize:
       Self.row(
-        .dockPreview, "大小",
+        .windowSwitcher, "大小",
         LocalizedStringResource("search.dockPreview.switcherSize", defaultValue: "大小,缩略图,自动,小,中,大"),
         keys: [Prefs.dockPreviewSwitcherSize], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherScreen:
       Self.row(
-        .dockPreview, "显示在",
+        .windowSwitcher, "显示在",
         LocalizedStringResource(
           "search.dockPreview.switcherScreen", defaultValue: "屏幕,显示器,多屏,主屏幕,鼠标"),
         keys: [Prefs.dockPreviewSwitcherScreen], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherRelease:
       Self.row(
-        .dockPreview, "松开修饰键后",
+        .windowSwitcher, "松开修饰键后",
         LocalizedStringResource("search.dockPreview.switcherRelease", defaultValue: "松开,按住,保持开着"),
         keys: [Prefs.dockPreviewSwitcherRelease], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherOrder:
       Self.row(
-        .dockPreview, "排序",
+        .windowSwitcher, "排序",
         LocalizedStringResource("search.dockPreview.switcherOrder", defaultValue: "排序,分组,最近用过"),
         keys: [Prefs.dockPreviewSwitcherOrder], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherSpaces:
       Self.row(
-        .dockPreview, "别的桌面上的",
+        .windowSwitcher, "别的桌面上的",
         LocalizedStringResource("search.dockPreview.switcherSpaces", defaultValue: "桌面,空间,调度中心"),
         keys: [Prefs.dockPreviewSwitcherSpaces], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherScreens:
       Self.row(
-        .dockPreview, "别的屏幕上的",
+        .windowSwitcher, "别的屏幕上的",
         LocalizedStringResource("search.dockPreview.switcherScreens", defaultValue: "屏幕,显示器,多屏"),
         keys: [Prefs.dockPreviewSwitcherScreens], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherTucked:
       Self.row(
-        .dockPreview, "最小化和隐藏的",
+        .windowSwitcher, "最小化和隐藏的",
         LocalizedStringResource("search.dockPreview.switcherTucked", defaultValue: "最小化,隐藏"),
         keys: [Prefs.dockPreviewSwitcherTucked], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherWindowless:
       Self.row(
-        .dockPreview, "没有窗口的 App",
+        .windowSwitcher, "没有窗口的 App",
         LocalizedStringResource("search.dockPreview.switcherWindowless", defaultValue: "没有窗口,打开"),
         keys: [Prefs.dockPreviewSwitcherWindowless], place: .subpage(.dockPreviewSwitcher))
     case .dockPreviewSwitcherExcluded:
       Self.row(
-        .dockPreview, "不列这些 App",
+        .windowSwitcher, "不列这些 App",
         LocalizedStringResource(
           "search.dockPreview.switcherExcluded", defaultValue: "排除,不列,虚拟机,远程桌面,例外"),
         keys: [Prefs.dockPreviewSwitcherExcluded], place: .subpage(.dockPreviewSwitcher))

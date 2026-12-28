@@ -202,7 +202,7 @@ import UniformTypeIdentifiers
     guard let (stored, kept) = Self.bakingMosaics(image, annotations: annotations, scale: scale),
       let shown = composed ?? Self.composeStrictly(image, annotations: annotations, scale: scale)
     else {
-      Log.storage.error("截图历史合成失败，未写入图片 id=\(id.uuidString, privacy: .public)")
+      LocalLog.storage.error("截图历史合成失败，未写入图片 id=\(id.uuidString, privacy: .public)")
       return nil
     }
     guard
@@ -298,7 +298,7 @@ import UniformTypeIdentifiers
           return known
         }
       } catch {
-        Log.storage.error("录制历史读取或更新失败：\(error)")
+        Log.storage.error("录制历史读取或更新失败：\(Log.reason(error))")
         await discardFiles(for: id)
         return nil
       }
@@ -359,7 +359,7 @@ import UniformTypeIdentifiers
         onThumbnailChanged(id)
       } catch {
         edits[id] = nil
-        Log.storage.error("历史打码登记失败 id=\(id.uuidString, privacy: .public)：\(error)")
+        LocalLog.storage.error("历史打码登记失败 id=\(id.uuidString, privacy: .public)：\(error)")
         return Task { false }
       }
     }
@@ -386,7 +386,7 @@ import UniformTypeIdentifiers
           }
           guard let result = Self.bakingMosaics(base, annotations: annotations, scale: previous.scale)
           else {
-            Log.storage.error("截图历史打码合成失败 id=\(id.uuidString, privacy: .public)")
+            LocalLog.storage.error("截图历史打码合成失败 id=\(id.uuidString, privacy: .public)")
             return false
           }
           guard let encoded = await ScreenshotOutput.png(result.image, scale: previous.scale)
@@ -434,7 +434,7 @@ import UniformTypeIdentifiers
         onThumbnailChanged(id)
         return true
       } catch {
-        Log.storage.error("截图历史保存失败 id=\(id.uuidString, privacy: .public)：\(error)")
+        LocalLog.storage.error("截图历史保存失败 id=\(id.uuidString, privacy: .public)：\(error)")
         return false
       }
     }
@@ -501,7 +501,7 @@ import UniformTypeIdentifiers
         unrestoredEdits.insert(item.id)
         dragFiles[item.id] = nil
         onThumbnailChanged(item.id)
-        Log.storage.fault(
+        LocalLog.storage.fault(
           "截图历史回滚失败 id=\(item.id.uuidString, privacy: .public) stage=\(staging.lastPathComponent, privacy: .public)：\(error)")
       }
       throw error
@@ -550,7 +550,7 @@ import UniformTypeIdentifiers
     do {
       entries = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
     } catch {
-      Log.storage.error("读取截图历史保存日志目录失败：\(error)")
+      Log.storage.error("读取截图历史保存日志目录失败：\(Log.reason(error))")
       return
     }
     var pending: Set<String> = []
@@ -581,7 +581,7 @@ import UniformTypeIdentifiers
       } catch {
         pending.insert(token.uuidString)
         unrestoredEdits.insert(id)
-        Log.storage.fault(
+        LocalLog.storage.fault(
           "恢复截图历史编辑失败 id=\(id.uuidString, privacy: .public) token=\(token.uuidString, privacy: .public)：\(error)")
       }
     }
@@ -591,7 +591,7 @@ import UniformTypeIdentifiers
         try db.execute("DELETE FROM shot_edit_commits WHERE token = ?", [token])
       }
     } catch {
-      Log.storage.error("清理截图历史提交凭据失败：\(error)")
+      Log.storage.error("清理截图历史提交凭据失败：\(Log.reason(error))")
     }
   }
 
@@ -610,7 +610,7 @@ import UniformTypeIdentifiers
       try discardEdit(staging, token: token)
       try db.execute("DELETE FROM shot_edit_commits WHERE token = ?", [token.uuidString])
     } catch {
-      Log.storage.error("清理截图历史保存日志失败 token=\(token.uuidString, privacy: .public)：\(error)")
+      LocalLog.storage.error("清理截图历史保存日志失败 token=\(token.uuidString, privacy: .public)：\(error)")
     }
   }
 
@@ -661,7 +661,7 @@ import UniformTypeIdentifiers
     let operation = UUID().uuidString
     let target = Set(ids)
     let began = ContinuousClock.now
-    Log.storage.notice("截图标签更新开始 operation=\(operation, privacy: .public) count=\(target.count)")
+    LocalLog.storage.notice("截图标签更新开始 operation=\(operation, privacy: .public) count=\(target.count)")
     do {
       let additions = ShotTags.unique(try adding.map(ShotTags.name))
       let removals = Set(try removing.map { ShotTags.key(try ShotTags.name($0)) })
@@ -679,13 +679,13 @@ import UniformTypeIdentifiers
         for update in updates { changed[update.index].tags = update.value.tags }
         items = changed
       }
-      Log.storage.notice(
+      LocalLog.storage.notice(
         "截图标签更新完成 operation=\(operation, privacy: .public) changed=\(updates.count) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       return updates.count
     } catch {
       let cause = String(String(reflecting: error).prefix(400))
-      Log.storage.error(
+      LocalLog.storage.error(
         "截图标签更新未完成 operation=\(operation, privacy: .public) count=\(target.count) cause=\(cause, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
       )
       throw error
@@ -1092,7 +1092,7 @@ import UniformTypeIdentifiers
       guard TranscriptFiles.RecordingFileIdentity.readNow(file)?.associationKey == revision else {
         return actions.notice(String(localized: "文件已经不在了"), true)
       }
-      actions.convert(item, .trim(range))
+      actions.convert(item, .trim(range), onLine)
     }
   }
 
@@ -1192,7 +1192,7 @@ import UniformTypeIdentifiers
         }
       }
     } catch {
-      Log.storage.error(
+      LocalLog.storage.error(
         "删除截图历史失败 count=\(ids.count, privacy: .public)：\(error)")
       onRemovalFailed(error.localizedDescription)
       return false
@@ -1270,12 +1270,12 @@ import UniformTypeIdentifiers
               try await Self.delete([url(for: id), thumbnailURL(for: id)])
               try db.execute("DELETE FROM shot_file_deletions WHERE id = ?", [id.uuidString])
             } catch {
-              Log.storage.error(
+              LocalLog.storage.error(
                 "截图历史文件待继续清理 id=\(id.uuidString, privacy: .public)：\(error)")
             }
           }
         } catch {
-          Log.storage.error("读取截图历史清理记录失败：\(error)")
+          Log.storage.error("读取截图历史清理记录失败：\(Log.reason(error))")
         }
       }
     }
@@ -1363,7 +1363,7 @@ import UniformTypeIdentifiers
           ])
       }
     } catch {
-      Log.storage.error("截图历史写库失败 id=\(item.id.uuidString, privacy: .public)：\(error)")
+      LocalLog.storage.error("截图历史写库失败 id=\(item.id.uuidString, privacy: .public)：\(error)")
       Task { await discardFiles(for: item.id) }
       return nil
     }
@@ -1381,7 +1381,7 @@ import UniformTypeIdentifiers
   /// 数据库没有接受本次条目时，清理该编号为本次生成的图片。
   private func discardFiles(for id: UUID) async {
     do { try await Self.delete([url(for: id), thumbnailURL(for: id)]) } catch {
-      Log.storage.error("截图历史未入库图片清理失败：\(error)")
+      Log.storage.error("截图历史未入库图片清理失败：\(Log.reason(error))")
     }
   }
 
@@ -1422,7 +1422,7 @@ import UniformTypeIdentifiers
   private static func readTags(_ stored: String?, id: UUID) -> [String] {
     guard let stored else { return [] }
     if let tags = ShotTags.decode(stored) { return tags }
-    Log.storage.error("截图标签读取失败 id=\(id.uuidString, privacy: .public) stage=decode")
+    LocalLog.storage.error("截图标签读取失败 id=\(id.uuidString, privacy: .public) stage=decode")
     return []
   }
 

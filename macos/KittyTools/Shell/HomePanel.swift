@@ -105,9 +105,9 @@ enum Home {
   static let unlisted = Set<HotKeyAction>(
     [
       .home, .pinClipboard, .noteFromSelection, .transcribe, .menuBarTidyAll,
-      .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext, .windowSwitcher,
-      .windowSwitcherApp, .scrollScreenshot, .pickColor,
-    ] + HotKeyAction.windowLayoutActions)
+      .menuBarTidyPanel, .menuBarTidyProfile, .menuBarTidyPresent, .pasteNext,
+      .scrollScreenshot, .pickColor,
+    ] + WindowLayoutAction.allCases.map(HotKeyAction.windowLayout))
 
   /// 不让藏、不让排的：钉图那两项只在有钉图时才出现（设置里的列表、快捷键页右键「在主界面显示」都不列）
   static let fixed: Set<HotKeyAction> = [.pinsToggle, .pinsClose]

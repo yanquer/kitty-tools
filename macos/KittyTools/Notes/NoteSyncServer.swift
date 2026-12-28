@@ -283,14 +283,14 @@ nonisolated enum NoteSyncServer {
       throw WebDAV.Failure.invalid
     }
     if ledger.files[name]?.local == stamp { return false }
-    Log.storage.debug(
+    LocalLog.storage.debug(
       "secret-sync webdav configuration begin mirror=\(mirror.lastPathComponent, privacy: .public)")
     let dav = WebDAV(account: account, session: session)
     do {
       try await dav.put(file: url, to: [name], ifAbsent: true)
       ledger.files[name] = Entry(size: stamp.size, local: stamp)
       writeLedger(ledger, mirror)
-      Log.storage.info(
+      LocalLog.storage.info(
         "secret-sync webdav configuration published mirror=\(mirror.lastPathComponent, privacy: .public)"
       )
       return false
@@ -304,7 +304,7 @@ nonisolated enum NoteSyncServer {
       }
       ledger.files[name] = Entry(size: data.count, local: local(url))
       writeLedger(ledger, mirror)
-      Log.storage.info(
+      LocalLog.storage.info(
         "secret-sync webdav configuration adopted mirror=\(mirror.lastPathComponent, privacy: .public)"
       )
       return true
@@ -451,7 +451,7 @@ nonisolated enum NoteSyncServer {
         case .status, .forbidden, .notFound, .invalid:
           Log.notes.info("WebDAV：服务器不认 MOVE（\(Log.caseName(error))），图片改成直接传")
           try? await dav.delete(temporary)
-        case .offline, .unauthorized, .busy, .full, .incomplete:
+        case .offline, .unauthorized, .busy, .full, .incomplete, .local:
           throw error
         }
       }

@@ -108,6 +108,10 @@ struct TranslateServiceDetail: View {
           }
         }
       } footer: {
+        // 阿里云：文字发到哪、免费额度用完会扣钱（2026-12-18）
+        if current.kind == .aliyun {
+          SectionFootnote("要翻译的文字会发到阿里云（华东 1 杭州）的服务器。每月前 100 万字符免费，超出后按量收费、记在你的阿里云账单上。")
+        }
         if current.kind == .apple, appleMode == AppleTranslation.Mode.offline.rawValue {
           SectionFootnote("在这台 Mac 上翻译，文字不出这台电脑，没网也能用。只用已经下载的语言。")
         }

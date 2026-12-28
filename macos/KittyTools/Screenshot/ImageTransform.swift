@@ -97,7 +97,7 @@ nonisolated enum ImageTransform {
   static func validate(width: Int, height: Int) throws {
     guard width > 0, height > 0, Double(width) * Double(height) <= Double(ImageStore.maxPixels)
     else {
-      Log.capture.error(
+      LocalLog.capture.error(
         "图片变换失败 stage=size width=\(width) height=\(height) limit=\(ImageStore.maxPixels)")
       throw Failure()
     }
@@ -119,7 +119,7 @@ nonisolated enum ImageTransform {
         space: space,
         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
     else {
-      Log.capture.error(
+      LocalLog.capture.error(
         "图片变换失败 stage=canvas action=\(action.rawValue, privacy: .public) width=\(width) height=\(height)"
       )
       throw Failure()
@@ -129,7 +129,7 @@ nonisolated enum ImageTransform {
     context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
     try Task.checkCancellation()
     guard let result = context.makeImage() else {
-      Log.capture.error("图片变换失败 stage=image action=\(action.rawValue, privacy: .public)")
+      LocalLog.capture.error("图片变换失败 stage=image action=\(action.rawValue, privacy: .public)")
       throw Failure()
     }
     return result

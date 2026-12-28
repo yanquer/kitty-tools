@@ -499,7 +499,7 @@ import OSLog
     let image: CGImage
     if appliesToPin || strictOutput || canvas.replacesOriginal || done != nil {
       guard let composed = canvas.composedStrictly() else {
-        Log.capture.error("图片标注未输出：图像合成失败")
+        LocalLog.capture.error("图片标注未输出：图像合成失败")
         onProblem("标注合成失败，原图保持原样，请重试")
         return
       }
@@ -581,6 +581,7 @@ import OSLog
 
   /// 窗口里的按键（内容视图收，第 2 批标注的键也走这里）
   private func key(_ event: NSEvent) -> Bool {
+    if event.isStrayCopy { return true }
     if savingHistory { return true }
     let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
     if panel.firstResponder is EditorField { return typing(event, flags: flags) }

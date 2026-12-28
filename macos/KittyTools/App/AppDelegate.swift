@@ -177,17 +177,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   lazy var keyRemapping = KeyRemapping(rulesKey: Prefs.keyRemappingRules)
   /// 触控板手势（插件，TrackpadGestures/）：订不订触控板跟着插件添没添加、绑了什么（apply），做的那一下是 performGesture
   private(set) lazy var trackpadGestures = TrackpadGestures()
-  /// 窗口布局（插件，WindowLayout/）：按下才做，后台什么都不跑；没有辅助功能时岛上说一声、弹系统授权框
-  private(set) lazy var windowLayout: WindowLayout = {
-    let layout = WindowLayout()
-    layout.onNeedsAccess = { [unowned self] in
-      island.show(
-        "需要「辅助功能」授权", detail: Permissions.lacking("摆窗口要用"), tone: .warning,
-        actions: [.settings(for: .accessibility)])
-      Permissions.requestAccessibility()
-    }
-    return layout
-  }()
   /// 鼠标中键、侧键当快捷键（设置 › 快捷键「鼠标按键」，issue #92）：拦截跟着设了的键和辅助功能授权起停（apply），
   /// 热键停着时整条放行（HotKeyCenter.suspend / reload 经 hotKeys.mouseButtons 告诉它），做的那一下是 performTarget
   private(set) lazy var mouseButtons: MouseButtons = {
@@ -382,7 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let shortcuts = AppShortcuts()
     // 按住说话正按着（默认也是按住 ⌘，App 快捷键不分左右）：不弹
     shortcuts.isSuppressed = { [unowned self] in
-      isCapturing || statusScreen.isActive || OverlayPanel.isSelectingRegion(in: NSApp.windows)
+      isCapturing || statusScreen.isActive || recorder?.isCountingDown == true || OverlayPanel.isSelectingRegion(in: NSApp.windows)
         || (Feature.launchpad.isOn && launchpad.isOpen) || hotKeys.recording != nil
         || holdToTalk.isHolding
     }
@@ -413,21 +402,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     return preview
   }()
   /// 独立窗口切换器，后台只跟踪焦点，面板和缩略图按需建立。
-  lazy var windowSwitcher: WindowSwitcher = {
-    let switcher = WindowSwitcher()
-    switcher.isSuppressed = { [unowned self] in
-      isCapturing || statusScreen.isActive || recorder?.isCountingDown == true
-        || OverlayPanel.isSelectingRegion(in: NSApp.windows)
-    }
-    switcher.onHide = { [unowned self] in idleReclaim.schedule() }
-    switcher.onProblem = { [unowned self] detail in
-      island.show("窗口操作未完成", detail: "\(detail)", tone: .warning)
-    }
-    builtWindowSwitcher = switcher
-    return switcher
-  }()
-  weak var builtWindowSwitcher: WindowSwitcher?
-
   /// 独立窗口管理，关闭功能时停止鼠标监听并释放布局面板。
   lazy var windowLayout: WindowLayout = {
     let layout = WindowLayout()
@@ -467,9 +441,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   lazy var windowSwitcher: WindowSwitcher = {
     let switcher = WindowSwitcher()
     switcher.isSuppressed = { [unowned self] in
-      isCapturing || statusScreen.isActive || OverlayPanel.isSelectingRegion(in: NSApp.windows)
+      isCapturing || statusScreen.isActive || recorder?.isCountingDown == true || OverlayPanel.isSelectingRegion(in: NSApp.windows)
     }
     switcher.onHide = { [unowned self] in idleReclaim.schedule() }
+    switcher.onProblem = { [unowned self] detail in
+      island.show("窗口操作未完成", detail: "\(detail)", tone: .warning)
+    }
     switcher.onNeedsAccess = { [unowned self] in
       island.show(
         "需要「辅助功能」授权", detail: Permissions.lacking("切换窗口要用"), tone: .warning,
@@ -499,7 +476,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   func applyCommandTab() {
     let defaults = UserDefaults.standard
     let wanted =
-      !isTerminating && Feature.dockPreview.isOn
+      !isTerminating && Feature.windowSwitcher.isOn
       && defaults.bool(forKey: Prefs.dockPreviewReplaceCmdTab) && WindowServer.canReplaceCommandTab
       && Permissions.isAccessibilityTrusted
     let taken = defaults.bool(forKey: Prefs.dockPreviewCmdTabTaken) && (commandTabSynced || !wanted)
@@ -522,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     guard !isTerminating else { return }  // 退出途中别再把全部热键注册一遍
     hotKeys.commandTab =
       wanted
-      ? { [unowned self] in run(.windowSwitcher, byKey: true, pressed: WindowSwitcher.commandTab) }
+      ? { [unowned self] in run(.windowSwitch, byKey: true, pressed: WindowSwitcher.commandTab) }
       : nil
   }
 
@@ -633,6 +610,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   var annotateOverlay: AnnotateOverlay?
   /// 截图历史窗口（菜单栏 / 启动器打开，关掉就放掉）
   var shotHistoryWindow: ShotHistoryWindow?
+  /// 钉图（「隐藏 / 关闭全部钉图」在 AppDelegate+Entry）
   /// 用时建立的识字结果与拼图面板，截图功能关闭时一并收起。
   var recognitionPanel: RecognitionPanel?
   var compositionPanel: ShotCompositionPanel?
@@ -1005,7 +983,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     model.openMenuBar = { [unowned self] in menuBarTidy.open(target: $0) }
     // 开着的窗口（窗口切换器加强第 4 批）：归程序坞预览插件，要辅助功能授权（WindowSwitcher 自己看）
     model.listWindows = { [unowned self] in
-      Feature.dockPreview.isOn ? windowSwitcher.launcherRows() : []
+      Feature.windowSwitcher.isOn ? windowSwitcher.launcherRows() : []
     }
     model.focusWindow = { [unowned self] in windowSwitcher.focusLauncherWindow($0) }
     model.pressMenu = { [unowned self] entry in
@@ -1437,14 +1415,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       case .finderMenu:
         AnyView(FinderMenuTab(keysFailed: { [unowned self] in finderKeys.hasFailed }))
       case .keepAwake: AnyView(KeepAwakeTab(keepAwake: keepAwake))
-      case .transcribe: AnyView(TranscribeTab(center: transcribeCenter))
+      case .transcribe: AnyView(TranscribeTab(center: transcribeCenter, hotKeys: hotKeys))
       case .appUninstaller: AnyView(AppUninstallerTab())
       case .bluetoothSnooze:
         AnyView(BluetoothSnoozeTab { [unowned self] in bluetoothSnooze.requestAccess() })
       case .smoothScroll: AnyView(SmoothScrollTab(smoothScroll: smoothScroll))
       case .appShortcuts: AnyView(AppShortcutsTab())
       case .menuBarTidy: AnyView(MenuBarTidyTab(tidy: menuBarTidy))
-      case .windowLayout: AnyView(WindowLayoutTab())
       case .keyRemapping: AnyView(KeyRemappingTab(remapping: keyRemapping))
       case .trackpadGestures:
         AnyView(
@@ -1715,7 +1692,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         job.start(media, poster: poster, island: island, expectedRevision: revision) {
           [unowned self] output in
           guard let identity = output.identity else { return }
-          Task {
+          let remembered = Task {
             await shotHistory.record(
               file: output.file, poster: output.poster, kind: job.kind, expected: identity)
           }

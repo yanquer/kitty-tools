@@ -279,7 +279,7 @@ struct LauncherBatch5Tests {
         "clipboard", "snippets", "pause-clipboard", "skip-next-copy", "selectionTranslate", "translate-input",
         "translateReplace",
         "translate-screenshot", "copyToTranslate", "screenshot", "screenshotLastRegion",
-        "delayedScreenshot", "ocr",
+        "delayedScreenshot", "scrollScreenshot", "ocr", "pickColor",
         "screenRecord", "audioRecord", "pinClipboard", "shotHistory", "clothesline",
     ]
     let screenshots = [
@@ -295,13 +295,13 @@ struct LauncherBatch5Tests {
     let end = [
       "keepAwake", "appShortcuts", "transcribe", "menuBarTidy", "menuBarTidyAll",
       "menuBarTidyPanel", "menuBarTidyProfile", "menuBarTidyPresent", "island", "presentation", "appUninstaller", "home",
-      "settings", "shortcuts", "about", "quit",
+      "settings", "shortcuts", "about", "logs", "diagnostics", "quit",
     ]
     #expect(plain.map(\.target) == base + screenshots + plugins + end)
     // 状态屏不是一条：每个状态一条（StatusScreenTests.entries）；暂停 / 继续录制只在录着时列（下面）
     for action in HotKeyAction.allCases
     where ![
-      .launcher, .statusScreen, .recordPause, .pasteNext, .windowSwitcher, .windowSwitcherApp,
+      .launcher, .statusScreen, .recordPause, .pasteNext,
       .pinsToggle, .pinsClose,
     ].contains(action) {
       let item = plain.first { $0.hotKeyAction == action }

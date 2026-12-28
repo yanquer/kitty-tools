@@ -52,7 +52,7 @@ extension Feature {
   /// 归哪一组；不是插件的 nil
   var pluginGroup: PluginGroup? {
     switch self {
-    case .notes, .reminders, .transcribe: .notesAndReminders
+    case .snippets, .notes, .reminders, .transcribe: .notesAndReminders
     case .launchpad, .dockPreview, .finderMenu, .menuBarTidy, .island, .windowSwitcher, .windowLayout,
       .presentation, .appUninstaller:
       .desktop
@@ -99,8 +99,6 @@ extension Feature {
       [PluginPermission(kind: .accessibility, reason: "知道那个键有没有按住、读当前 App 的菜单；没有它用不了")]
     case .menuBarTidy:
       [PluginPermission(kind: .accessibility, reason: "看哪些 App 在菜单栏上有图标；没有它列不出来，收起照常")]
-    case .windowLayout:
-      [PluginPermission(kind: .accessibility, reason: "读写前台窗口的位置和大小；没有它摆不了窗口")]
     case .island:
       [
         PluginPermission(kind: .calendar, reason: "打开「下一个日程」时读日历", option: Prefs.islandNextEvent),
@@ -217,11 +215,6 @@ extension Feature {
         "挑出不常用的 App，把它们的菜单栏图标收起来；新出现的图标能自动收起或先问你",
         "点小箭头或按快捷键露出来，过一会儿自己收回；⌥ 点查看始终隐藏的图标",
         "重启、换显示器后照样记得；麦克风、摄像头开始用时自动露出来")
-    case .windowLayout:
-      Self.points(
-        "按快捷键把当前窗口摆到左右上下半屏、四个角、三分之一或三分之二，最大化、居中",
-        "挪到上一块 / 下一块屏时大小和位置按比例换算；摆错了一键还原",
-        "启动器、菜单栏、触控板手势和鼠标按键里也能摆")
     case .island:
       // 「点刘海叫出快捷动作」页头那句说明（blurb）和「怎么用」已经说了，这里不重复（产品体检 L4；介绍页顶上的小预览 2026-12-18 起没了）
       Self.points(
@@ -253,7 +246,6 @@ extension Feature {
     case .trackpadGestures: "添加后四指轻点触控板打开剪贴板历史；别的手势、四个角和四条边在这个插件的设置里选"
     case .transcribe: "录音卡、视频卡上点「转文字」，或者从菜单栏打开文件、把音频视频拖进转文字窗口"
     case .menuBarTidy: "在设置里挑要收起的 App；点菜单栏上的小箭头或按快捷键露出来，过一会儿自己收回"
-    case .windowLayout: "添加后按 ⌃⌥← → ↑ ↓ 摆到半屏、⌃⌥↩ 最大化；别的键在快捷键页里看和改"
     case .island: "点刘海、指针停在刘海上，或用快捷键打开"
     default: nil
     }
@@ -294,7 +286,6 @@ extension Feature {
         ? Self.tidyDividersBackground
         : UserDefaults.standard.string(forKey: Prefs.menuBarTidyEngine) == "systemSwitch"
           ? Self.tidySwitchBackground : Self.tidyAllowListBackground
-    case .windowLayout: "什么都不跑；按下快捷键时才读写那一扇窗口，记着摆之前的大小好还原"
     case .island:
       "看着指针有没有停在刘海上；开着文件暂存时看鼠标的按下、拖动、松开，按下时读一下拖放剪贴板变没变，拖到刘海附近才看里面有没有文件；打开了系统提示才听电源、耳机、网络，打开了正在播放才起一个读播放信息的小进程，打开了下一个日程才读日历，打开了整点报时、日程的提示音或开始时的卡才看别的 App 有没有在用麦克风（不听声音），打开了音量和亮度才接那五个键。不添加时提示照常弹"
     default: nil

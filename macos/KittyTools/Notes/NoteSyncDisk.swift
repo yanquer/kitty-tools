@@ -129,7 +129,7 @@ nonisolated enum NoteSyncDisk {
         }
       default: break
       }
-      Log.storage.error("icloud-sync switch could not read erased.json device=\(name, privacy: .public)")
+      LocalLog.storage.error("icloud-sync switch could not read erased.json device=\(name, privacy: .public)")
       throw ICloudFailure.unreadableTombstones
     }
   }
@@ -158,7 +158,7 @@ nonisolated enum NoteSyncDisk {
         case .read: continue
         case .unreadable where name == device: continue
         case .unreadable, .newer:
-          Log.storage.error(
+          LocalLog.storage.error(
             "icloud-sync record preflight failed device=\(name, privacy: .public) kind=\(kind.rawValue, privacy: .public) result=\(String(describing: read), privacy: .public)")
           if case .newer = read { throw ICloudFailure.newerRecords(kind) }
           throw ICloudFailure.unreadableRecords(kind)
@@ -1013,7 +1013,7 @@ nonisolated enum NoteSyncDisk {
     } catch CocoaError.fileNoSuchFile {
       return true
     } catch {
-      Log.storage.error(
+      LocalLog.storage.error(
         "iCloud 暂存目录待清理 id=\(stage.lastPathComponent, privacy: .public)：\(error.localizedDescription, privacy: .public)"
       )
       return false
@@ -1122,7 +1122,7 @@ nonisolated enum NoteSyncDisk {
         try coordinatedWrite(bytes, to: mine.appending(path: kind.fileName))
       } catch {
         if kind == .secrets {
-          Log.storage.error(
+          LocalLog.storage.error(
             "secret-sync write failed stage=encrypt-or-write device=\(device, privacy: .public) type=\(String(reflecting: type(of: error)), privacy: .public) reason=\(error.localizedDescription, privacy: .public)"
           )
         }

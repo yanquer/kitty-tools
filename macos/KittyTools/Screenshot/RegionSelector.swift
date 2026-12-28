@@ -80,6 +80,7 @@ enum RegionSelector {
     autoTranslate: Bool = false, autoScroll: Bool = false,
     recordingBlocker: @escaping () -> (title: String, detail: String)? = { nil },
     translate: ((CGImage, CGFloat) async -> ScreenshotOverlay.Outcome)? = nil,
+    camera: RecordCamera? = nil,
     prepareClipboard: ((Capture) -> ScreenshotOutput.PreparedCopy?)? = nil
   ) async -> Outcome? {
     let session = SelectionSession(mode: .capture, lastRegion: lastRegion)
@@ -621,6 +622,9 @@ final class SelectionSession {
   func finish(_ outcome: RegionSelector.Outcome?) {
     guard let continuation else { return }
     self.continuation = nil
+    Log.screenshot.info("框选结束：\(Self.outcomeLabel(outcome))")
+    if let outsideClicks { NSEvent.removeMonitor(outsideClicks) }
+    outsideClicks = nil
     var result = outcome
     if case .capture(var capture)? = result {
       capture.clipboard = prepareClipboard?(capture)
@@ -641,6 +645,13 @@ final class SelectionSession {
       overlay.animationBehavior = .none
     }
     continuation.resume(returning: result)
+    // 摄像头小窗：开录的留给录屏接着用（ScreenRecorder 接手），别的结果收掉；没摆过的不碰。放在遮罩收起、结果交回之后：
+    // 停摄像头在主线程等设备关好，先停的话这段时间遮罩还拿着键盘，按了 Esc 接着打的字会被吞
+    if case .record = outcome {
+      if showsCamera { camera?.onDismiss = {} }
+    } else {
+      hideCamera(closing: true)
+    }
   }
 }
 

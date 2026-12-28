@@ -102,7 +102,10 @@ final class LiveCaptions {
   }
 
   /// 录完：等识别收尾，按最后保存的可播放文件写对应的 .md。
-  func finish(_ result: ScreenRecorder.Result, dataDirectory: URL) async {
+  func finish(
+    _ result: ScreenRecorder.Result, dataDirectory: URL,
+    retranscribe: @escaping (URL, String) -> Void = { _, _ in }
+  ) async {
     close()
     guard #available(macOS 26, *), let live = transcriber as? LiveTranscriber else { return }
     await starting?.value
@@ -110,10 +113,14 @@ final class LiveCaptions {
     guard result.reason != .discarded, result.reason != .cancelled,
       hasSaved || !result.deferredTranscripts.isEmpty || result.deferredSingleTranscript != nil
     else { return live.cancel() }
+    let components = result.duration.components
+    let duration = max(0, Double(components.seconds) + Double(components.attoseconds) / 1e18)
     let segments = await live.finish()
     defer {
-      if let reason = live.failure {
-        let again = Island.Action("重新转") { retranscribe(file) }
+      if let reason = live.failure, let file = result.file,
+        let identity = result.deliveryIdentities[file]
+      {
+        let again = Island.Action("重新转") { retranscribe(file, identity.associationKey) }
         if segments.isEmpty {
           island?.show(
             "这次没能边录边出字", detail: "\(reason)", tone: .warning, symbol: TranscribeCenter.symbol,
@@ -126,8 +133,6 @@ final class LiveCaptions {
       }
     }
     guard !segments.isEmpty, let locale = live.locale else { return }
-    let components = result.duration.components
-    let duration = max(0, Double(components.seconds) + Double(components.attoseconds) / 1e18)
     let ranges = live.timeline.fileRanges(duration: duration)
     if let targets = result.transcriptFiles {
       for target in targets {
@@ -182,7 +187,7 @@ final class LiveCaptions {
     do {
       try await TranscriptFiles.saveRecoveryDraft(draft, for: file, in: dataDirectory)
     } catch {
-      Log.storage.error("录制恢复文字稿暂存失败：\(error.localizedDescription, privacy: .public)")
+      LocalLog.storage.error("录制恢复文字稿暂存失败：\(error.localizedDescription, privacy: .public)")
     }
   }
 
@@ -254,8 +259,7 @@ final class LiveCaptions {
           language: TranscribeCenter.languageName(locale)),
         for: file, dataDirectory: dataDirectory, expectedRevision: expectedRevision)
     } catch {
-      Log.storage.error(
-        "边录边转的文字稿没存上 file=\(file.lastPathComponent, privacy: .private)：\(error.localizedDescription, privacy: .public)")
+      Log.transcribe.error("边录边转的文字稿没存上：\(Log.reason(error))")
     }
   }
 

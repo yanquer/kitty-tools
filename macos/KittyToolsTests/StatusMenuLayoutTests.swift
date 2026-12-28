@@ -53,8 +53,9 @@ struct StatusMenuLayoutTests {
       #expect(list.contains(.action(single)))
     }
     #expect(!list.contains(.action(.home)))
-    // 窗口布局（2026-12-19）：十九项收在一个子菜单里
-    #expect(submenu(list, "窗口布局")?.actions == HotKeyAction.windowLayoutActions)
+    // 合并后的布局动作收在桌面工具的窗口管理子菜单里。
+    let tools = submenu(list, "桌面工具")?.children ?? []
+    #expect(submenu(tools, "窗口管理")?.actions == [.windowLayoutPicker] + WindowLayoutAction.allCases.map(HotKeyAction.windowLayout))
     let tail: [StatusMenuLayout.Entry] = [
       .separator, .extra(.pauseClipboard), .hotKeyBlock, .separator, .extra(.settings),
       .extra(.about), .extra(.updates), .extra(.quit),
@@ -84,6 +85,7 @@ struct StatusMenuLayoutTests {
   }
 
   /// 录着屏、有钉图：停止和暂停、两项钉图放最上面（钉图不再在截图那一节里）
+  /// 录着屏、有钉图：停止和暂停、两项钉图放最上面（截图那一节里也有）
   @Test func liveThingsFirst() {
     let list = entries(all, recording: .screenRecord, pins: false)
     #expect(

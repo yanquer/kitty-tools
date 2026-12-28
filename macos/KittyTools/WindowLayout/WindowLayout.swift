@@ -6,6 +6,25 @@ import OSLog
 
 /// 布局动作只移动目标窗口，普通布局不激活或抬起应用。
 @MainActor final class WindowLayout {
+  /// 常见的别的摆窗口工具（2026-12-19 审查：全局快捷键是非独占注册，同一个组合两边都会响）。按 bundle id 认：
+  /// Rectangle（它自己的工程）、Rectangle Pro，和 Rectangle 自己认的那几个（Spectacle、Magnet、BetterSnapTool、Moom）。
+  /// 界面上不写名字（mac-native §8）
+  static let otherManagers: Set<String> = [
+    "com.knollsoft.Rectangle", "com.knollsoft.Hookshot", "com.divisiblebyzero.Spectacle",
+    "com.crowdcafe.windowmagnet", "com.hegenberg.BetterSnapTool", "com.manytricks.Moom",
+  ]
+
+  /// 这些 App 里有没有别的摆窗口工具（纯的，单测）
+  static func otherManagerRunning(in bundleIDs: [String?]) -> Bool {
+    bundleIDs.contains { $0.map(otherManagers.contains) == true }
+  }
+
+  /// 此刻有没有别的摆窗口工具在跑（设置页、介绍页那一行橙字；打开页面、设置窗重新当 key 时看一次）
+  static var otherManagerRunning: Bool {
+    otherManagerRunning(in: NSWorkspace.shared.runningApplications.map(\.bundleIdentifier))
+  }
+
+
   var onProblem: (String) -> Void = { _ in }
   var onInfo: (String) -> Void = { _ in }
   var isSuppressed: () -> Bool = { false }
@@ -123,7 +142,7 @@ import OSLog
     automatic: Bool = false, cycle: [WindowLayoutAction] = []
   ) {
     guard Feature.windowLayout.isOn, !isSuppressed() else {
-      Log.windows.notice(
+      LocalLog.windows.notice(
         "layout skipped action=\(action.rawValue, privacy: .public) reason=disabled-or-suppressed")
       return
     }
@@ -133,7 +152,7 @@ import OSLog
           return
         }
         guard pending.count < 32 else {
-          Log.windows.error("layout automatic queue full pid=\(target.pid) id=\(target.id)")
+          LocalLog.windows.error("layout automatic queue full pid=\(target.pid) id=\(target.id)")
           onProblem("自动布局队列已满，这个新窗口尚未调整")
           return
         }
@@ -144,6 +163,7 @@ import OSLog
       return
     }
     do {
+      guard !LaunchpadMissionControl.isActive() else { throw failure("调度中心开着") }
       let window = try target ?? focused()
       guard let app = NSRunningApplication(processIdentifier: window.pid) else {
         throw failure("目标 App 已退出")
@@ -163,7 +183,7 @@ import OSLog
           runPending()
         }
         let began = CACurrentMediaTime()
-        Log.windows.notice(
+        LocalLog.windows.notice(
           "layout start action=\(action.rawValue, privacy: .public) pid=\(window.pid) id=\(window.id)"
         )
         do {
@@ -172,7 +192,7 @@ import OSLog
           } else {
             try await single(action, window: window, screen: screen)
           }
-          Log.windows.notice(
+          LocalLog.windows.notice(
             "layout finished action=\(action.rawValue, privacy: .public) elapsed=\(CACurrentMediaTime() - began)"
           )
         } catch { report(error, action: action.localizedTitle, window: window) }
@@ -235,12 +255,12 @@ import OSLog
       history.removeValue(forKey: window.id)
       order.removeAll { $0 == window.id }
       if sidebar?.id == window.id { sidebar = nil }
-      Log.windows.info("layout unsnap verified pid=\(window.pid) id=\(window.id)")
+      LocalLog.windows.info("layout unsnap verified pid=\(window.pid) id=\(window.id)")
       return DockWindows.LayoutWindow(
         id: window.id, pid: window.pid, element: window.element, frame: actual)
     } catch {
       let original = error
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout unsnap failed pid=\(window.pid) id=\(window.id) error=\(String(describing: error), privacy: .public)"
       )
       do {
@@ -249,7 +269,7 @@ import OSLog
           throw failure("App 未采用拖拽前的位置或大小")
         }
       } catch {
-        Log.windows.error(
+        LocalLog.windows.error(
           "layout unsnap rollback failed id=\(window.id) error=\(String(describing: error), privacy: .public)"
         )
         throw failure(
@@ -276,9 +296,8 @@ import OSLog
     }
     if action == .restore {
       guard let record = record(for: live) else { throw failure("这个窗口没有本次运行中的布局前位置") }
-      let targetIndex =
-        WindowLayoutGeometry.screenIndex(for: record.window.frame, screens: displays) ?? index
-      let target = WindowLayoutGeometry.clamped(record.window.frame, in: displays[targetIndex])
+      // AX 坐标向下，先转成窗口布局的 Cocoa 坐标再判断标题栏是否可达。
+      let target = Self.restoreTarget(record.window.frame, screens: displays, current: index)
       let adjusted = try await apply(target, window: live, action: action, remember: false)
       if !adjusted {
         history.removeValue(forKey: live.id)
@@ -303,6 +322,12 @@ import OSLog
           proportional: options.screenProportions)
       else { throw failure("无法计算跨屏位置") }
       try await applyLayout(target, window: live, action: action, bounds: displays[destination])
+      if NSWorkspace.shared.frontmostApplication?.processIdentifier == live.pid,
+        WindowServer.windowID(of: live.element) == live.id,
+        let app = NSRunningApplication(processIdentifier: live.pid)
+      {
+        Self.bringForward(live.element, of: app)
+      }
       return
     }
     if action == .leftTodo || action == .rightTodo {
@@ -376,7 +401,7 @@ import OSLog
             && WindowLayoutGeometry.screenIndex(for: $0.frame, screens: displays) == index
         }
       } catch {
-        Log.windows.error(
+        LocalLog.windows.error(
           "layout enumerate failed pid=\(app.processIdentifier) error=\(String(describing: error), privacy: .public)"
         )
         failures.append("\(app.localizedName ?? "App") · \(error.localizedDescription)")
@@ -428,7 +453,7 @@ import OSLog
       } catch { failures.append(error.localizedDescription) }
       await Task.yield()
     }
-    Log.windows.notice(
+    LocalLog.windows.notice(
       "layout batch result action=\(action.rawValue, privacy: .public) succeeded=\(succeeded) adjusted=\(adjusted) failures=\(failures.count)"
     )
     let result = "已处理 \(succeeded) 扇窗口" + (adjusted > 0 ? "，其中 \(adjusted) 扇采用了不同尺寸" : "")
@@ -449,9 +474,10 @@ import OSLog
     let frame =
       fixed ? WindowLayoutGeometry.positionedFixed(before, desired: target, in: bounds) : target
     let adjusted = try await apply(
-      frame, window: live, action: action, notifyAdjusted: notifyAdjusted && !fixed)
+      frame, window: live, action: action, notifyAdjusted: notifyAdjusted && !fixed,
+      bounds: bounds)
     if fixed {
-      Log.windows.notice(
+      LocalLog.windows.notice(
         "layout fixed-size fallback action=\(action.rawValue, privacy: .public) pid=\(window.pid) id=\(window.id) original=\(String(describing: before), privacy: .public) requested=\(String(describing: target), privacy: .public) applied=\(String(describing: frame), privacy: .public)"
       )
       if notifyAdjusted { onInfo("这个窗口不支持调整大小，已保持原尺寸移动到目标区域") }
@@ -462,14 +488,14 @@ import OSLog
   /// 提交后回读实际区域，部分失败尝试回到这次操作前，两个错误独立记录。
   @discardableResult func apply(
     _ frame: CGRect, window: DockWindows.LayoutWindow,
-    action: WindowLayoutAction, remember: Bool = true, notifyAdjusted: Bool = true,
+    action: WindowLayoutAction, remember: Bool = true, notifyAdjusted: Bool = true, bounds: CGRect? = nil,
     readFrame: @MainActor (AXUIElement) throws -> CGRect = DockWindows.layoutFrame,
     writeFrame: @MainActor (CGRect, DockWindows.LayoutWindow) throws -> Void = DockWindows
       .layoutApply
   ) async throws -> Bool {
     let before: CGRect
     do { before = try readFrame(window.element) } catch {
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout initial-read failed action=\(action.rawValue, privacy: .public) pid=\(window.pid) id=\(window.id) error=\(String(describing: error), privacy: .public)"
       )
       throw error
@@ -481,17 +507,27 @@ import OSLog
       try writeFrame(frame, live)
       stage = "read-back"
       try await Task.sleep(for: .milliseconds(60))
-      let actual = try readFrame(window.element)
+      var actual = try readFrame(window.element)
+      if let bounds, !WindowPlacement.sizeMatches(actual, frame) {
+        let aligned = Self.settledFrame(actual, target: frame, bounds: bounds)
+        if !Self.matches(actual, aligned) {
+          let current = DockWindows.LayoutWindow(
+            id: window.id, pid: window.pid, element: window.element, frame: actual)
+          try writeFrame(aligned, current)
+          try await Task.sleep(for: .milliseconds(25))
+          actual = try readFrame(window.element)
+        }
+      }
       if remember { rememberWindow(live, actual: actual, action: action) }
       if sidebar?.id == window.id, action != .leftTodo, action != .rightTodo, action != .restore {
         sidebar = nil
       }
       let adjusted = !Self.matches(frame, actual)
-      Log.windows.info(
+      LocalLog.windows.info(
         "layout verified action=\(action.rawValue, privacy: .public) pid=\(window.pid) id=\(window.id) adjusted=\(adjusted) requested=\(String(describing: frame), privacy: .public) actual=\(String(describing: actual), privacy: .public)"
       )
       if adjusted {
-        Log.windows.notice(
+        LocalLog.windows.notice(
           "layout adjusted action=\(action.rawValue, privacy: .public) pid=\(window.pid) id=\(window.id) requested=\(String(describing: frame), privacy: .public) actual=\(String(describing: actual), privacy: .public)"
         )
       }
@@ -501,16 +537,16 @@ import OSLog
       return adjusted
     } catch {
       let initial = error
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout write-or-verify failed action=\(action.rawValue, privacy: .public) stage=\(stage, privacy: .public) pid=\(window.pid) id=\(window.id) before=\(String(describing: before), privacy: .public) requested=\(String(describing: frame), privacy: .public) error=\(String(describing: initial), privacy: .public)"
       )
       do {
         try writeFrame(before, live)
         let restored = try readFrame(window.element)
         guard Self.matches(restored, before) else { throw failure("App 未采用操作前的位置或大小") }
-        Log.windows.notice("layout rollback verified pid=\(window.pid) id=\(window.id)")
+        LocalLog.windows.notice("layout rollback verified pid=\(window.pid) id=\(window.id)")
       } catch {
-        Log.windows.error(
+        LocalLog.windows.error(
           "layout rollback failed pid=\(window.pid) id=\(window.id) error=\(String(describing: error), privacy: .public)"
         )
         throw failure(
@@ -522,6 +558,29 @@ import OSLog
   }
 
   /// 使用对象身份核对记录，避免窗口编号被系统复用后恢复到其他窗口的位置。
+  /// 换屏后把那扇窗口拿到最前：那块屏正开着全屏 App 时，窗口落在它后面的桌面上，像是不见了，键盘也跟丢（Rectangle #120 / #255）。
+  /// 同切窗口的 DockWindows.focus：本 App 从不在前台，公开的 activate 常被驳回，先走窗口服务器那条
+  private static func bringForward(_ window: AXUIElement, of app: NSRunningApplication) {
+    let fronted = WindowServer.windowID(of: window).map {
+      WindowServer.bringToFront(pid: app.processIdentifier, window: $0)
+    }
+    if fronted != true { app.activate() }
+    AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+    AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+  }
+
+  static func restoreTarget(_ before: CGRect, screens: [CGRect], current: Int) -> CGRect {
+    func flip(_ rect: CGRect) -> CGRect { WindowPlacement.flipped(rect, primaryHeight: 0) }
+    let restored = WindowPlacement.restored(
+      flip(before), in: screens.map(flip), visible: flip(screens[current]))
+    return flip(restored)
+  }
+
+  static func settledFrame(_ actual: CGRect, target: CGRect, bounds: CGRect) -> CGRect {
+    func flip(_ rect: CGRect) -> CGRect { WindowPlacement.flipped(rect, primaryHeight: 0) }
+    return flip(WindowPlacement.settled(flip(actual), target: flip(target), visible: flip(bounds)))
+  }
+
   private func record(for window: DockWindows.LayoutWindow) -> Record? {
     guard let record = history[window.id], record.window.pid == window.pid,
       CFEqual(record.window.element, window.element)
@@ -559,7 +618,7 @@ import OSLog
         let actual = try DockWindows.layoutFrame(record.window.element)
         guard Self.matches(actual, record.last), screen.intersects(actual) else {
           self.sidebar = nil
-          Log.windows.notice("layout sidebar released id=\(sidebar.id) reason=geometry-changed")
+          LocalLog.windows.notice("layout sidebar released id=\(sidebar.id) reason=geometry-changed")
           return screen
         }
       } catch {
@@ -568,7 +627,7 @@ import OSLog
           error.code == Int(AXError.invalidUIElement.rawValue)
         else { throw error }
         self.sidebar = nil
-        Log.windows.notice(
+        LocalLog.windows.notice(
           "layout sidebar released id=\(sidebar.id) reason=invalid-window AXError=\(error.code)")
         return screen
       }
@@ -660,7 +719,7 @@ import OSLog
 
   /// 错误文本在使用者提示里保持可读，日志保留原始类型、阶段、关联窗口。
   private func report(_ error: Error, action: String, window: DockWindows.LayoutWindow? = nil) {
-    Log.windows.error(
+    LocalLog.windows.error(
       "layout failed action=\(action, privacy: .public) pid=\(window?.pid ?? 0) id=\(window?.id ?? 0) error=\(String(describing: error), privacy: .public)"
     )
     onProblem("\(action)未完成。\(error.localizedDescription)")

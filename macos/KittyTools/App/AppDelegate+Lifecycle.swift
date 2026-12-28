@@ -177,6 +177,7 @@ extension AppDelegate {
         image, frame: frame, original: editable?.original, annotations: editable?.annotations ?? [],
         scale: scale, window: window)
     }
+    shelf.upload = { [unowned self] png, preview in uploadShot(png, preview: preview, auto: false) }
     // 录屏 / 录音卡的「拷贝」：拷的是文件，同截图的图片自己记进剪贴板历史（C8-a：点了才进；暂停记录、剪贴板关着时不记）
     // 转出来的 GIF、压缩版也进历史；右键「在历史里看」打开历史窗口（2026-10-26 拍板 B1、D1）
     shelf.remember = { [unowned self] file, poster, kind, identity in
@@ -662,7 +663,6 @@ extension AppDelegate {
     if turnedOn.contains(.windowLayout) { windowLayout.start() }
     if turnedOn.contains(.dockPreview) {
       dockPreview.start()
-      windowSwitcher.start()
       // 运行中打开时缺授权就带去授权（拍板 A3）：先要辅助功能（没有它用不了），有了再要屏幕录制（没有只列标题）；
       // 启动时不问（关着的人、早就给过的人都不打扰）；在欢迎引导第一屏勾上的也不当场问，交给引导的授权那一屏（功能管理 M6：
       // 当场弹会盖住引导，还把「请求过」用掉，授权屏的「去授权」就只能开系统设置了）
@@ -758,7 +758,6 @@ extension AppDelegate {
     if turnedOff.contains(.appShortcuts) { appShortcuts.stop() }
     if turnedOff.contains(.keyRemapping) { keyRemapping.stop() }
     if turnedOff.contains(.menuBarTidy) { menuBarTidy.stop() }  // 白名单撤掉、收起的图标全部回来
-    if turnedOff.contains(.windowLayout) { windowLayout.forgetAll() }
     if turnedOff.contains(.reminders) { reminders.stop() }
     idleReclaim.schedule()  // 关掉的功能占着的缓存跟着还
   }

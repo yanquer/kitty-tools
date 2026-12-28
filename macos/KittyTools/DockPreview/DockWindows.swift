@@ -103,7 +103,7 @@ struct DockWindow: Identifiable, Equatable {
     /// 给目标应用一次初始布局的时间，随后只读取普通窗口，退出时取消待处理回调。
     private func created(_ element: AXUIElement) {
       guard pending.count < 32 else {
-        Log.windows.error("layout created window queue full pid=\(self.pid)")
+        LocalLog.windows.error("layout created window queue full pid=\(self.pid)")
         return
       }
       let token = UUID()
@@ -119,7 +119,7 @@ struct DockWindow: Identifiable, Equatable {
           else { return }
           onWindow(try DockWindows.layoutWindow(element, pid: pid))
         } catch {
-          Log.windows.error(
+          LocalLog.windows.error(
             "layout created window read failed pid=\(self.pid) error=\(String(describing: error), privacy: .public)"
           )
         }
@@ -327,44 +327,113 @@ struct DockWindow: Identifiable, Equatable {
   func list(_ app: NSRunningApplication, serverInfo: [[String: Any]]? = nil) -> [DockWindow] {
     elements = [:]
     lastError = nil
-    guard Permissions.isAccessibilityTrusted else {
-      lastError = Self.problem(.apiDisabled, stage: "辅助功能授权")
-      return []
-    }
-    let began = CACurrentMediaTime()
-    do {
-      let appElement = AXUIElementCreateApplication(app.processIdentifier)
-      let windows = try Self.checkedValue(appElement, kAXWindowsAttribute) as? [AXUIElement] ?? []
-      var axEntries: [AXEntry] = []
-      for window in windows {
-        let origin = try Self.checkedGeometry(window, kAXPositionAttribute, point: true)
-        let size = try Self.checkedGeometry(window, kAXSizeAttribute, point: false)
-        let id = WindowServer.windowID(of: window)
-        axEntries.append(
-          AXEntry(
-            id: id, title: try Self.checkedValue(window, kAXTitleAttribute) as? String ?? "",
-            subrole: try Self.checkedValue(window, kAXSubroleAttribute) as? String ?? "",
-            minimized: try Self.checkedValue(window, kAXMinimizedAttribute) as? Bool ?? false,
-            frame: CGRect(x: origin.width, y: origin.height, width: size.width, height: size.height)
-          ))
-      }
-      let server = Self.serverEntries(pid: app.processIdentifier, info: serverInfo)
-      let ids = Self.resolveIDs(axEntries, server: server)
-      for (index, window) in windows.enumerated() {
-        if let id = ids[index] { elements[id] = window }
-      }
-      for index in axEntries.indices { axEntries[index].id = ids[index] }
-      return Self.merge(ax: axEntries, server: server, appHidden: app.isHidden)
-    } catch {
-      lastError = error as NSError
-      Log.windows.error(
-        "list failed pid=\(app.processIdentifier) elapsed=\(CACurrentMediaTime() - began) error=\(String(describing: error), privacy: .public)"
-      )
-      return []
-    }
+    guard Permissions.isAccessibilityTrusted else { return [] }
+    return windows(of: app, server: Self.serverEntries(pid: app.processIdentifier, info: serverInfo))
   }
 
-  /// 读取辅助功能属性，保留原始错误码；可选属性没有值时返回 nil。
+  /// 窗口切换器一次列的结果：每个 App 的窗口（顺序同传进来的 App）、在屏上的窗口从前到后的名次、读辅助功能慢的 App
+  struct Listing {
+    var groups: [(app: NSRunningApplication, windows: [DockWindow])] = []
+    var zOrder: [CGWindowID: Int] = [:]
+    var slow: [pid_t] = []
+    var failed: Set<pid_t> = []
+    /// 屏上露着普通窗口的 App（「没有窗口的 App」那一格不给它们：辅助功能读失败读出来的空表不算没有窗口）
+    var onScreen: Set<pid_t> = []
+  }
+
+  /// 窗口切换器（2026-12-14）：一次列好几个 App，全表只读一次。zOrder：在屏上的普通窗口的前后（另读一次在屏列表——它才是从前
+  /// 到后排的、就是最近用过的先后；全表 optionAll 大体按窗口编号排，评审时本机实测对不上）。读一个 App 的辅助功能超过 slowAfter
+  /// 秒的记进 slow（调用方过一阵再列它）
+  func list(_ apps: [NSRunningApplication], slowAfter: TimeInterval) -> Listing {
+    elements = [:]
+    guard Permissions.isAccessibilityTrusted else { return Listing() }
+    let server = Self.serverEntries(pid: nil)
+    var listing = Listing()
+    for (index, window) in Self.screenWindows().enumerated() where window.layer == 0 {
+      listing.zOrder[window.id] = index
+      if window.alpha > 0, Self.isBigEnough(window.frame.size) {
+        listing.onScreen.insert(window.pid)
+      }
+    }
+    let byPID = Dictionary(grouping: server, by: \.pid)
+    for app in apps {
+      let start = CACurrentMediaTime()
+      lastError = nil
+      let windows = windows(of: app, server: byPID[app.processIdentifier] ?? [])
+      if lastError != nil { listing.failed.insert(app.processIdentifier) }
+      if CACurrentMediaTime() - start > slowAfter { listing.slow.append(app.processIdentifier) }
+      listing.groups.append((app, windows))
+    }
+    return listing
+  }
+
+  /// 一个 App 的窗口：辅助功能的表 + 全表里它的那几扇（server 只含这个 App 的）；辅助功能对象记进 elements
+  private func windows(of app: NSRunningApplication, server: [ServerEntry]) -> [DockWindow] {
+    let pid = app.processIdentifier
+    if pid == getpid() { return Self.own(NSApp.windows, appHidden: NSApp.isHidden) }
+    let appElement = AXUIElementCreateApplication(pid)
+    let windows: [AXUIElement]
+    do {
+      windows = try Self.checkedValue(appElement, kAXWindowsAttribute) as? [AXUIElement] ?? []
+    } catch {
+      lastError = error as NSError
+      Log.dockPreview.warning("读取窗口列表失败：\(Log.reason(error))")
+      return []
+    }
+    var axEntries: [AXEntry] = []
+    for window in windows {
+      let origin = DockWatcher.point(window, kAXPositionAttribute) ?? .zero
+      let size = DockWatcher.size(window, kAXSizeAttribute) ?? .zero
+      let subrole = DockWatcher.value(window, kAXSubroleAttribute) as? String ?? ""
+      axEntries.append(
+        AXEntry(
+          id: WindowServer.windowID(of: window),
+          title: DockWatcher.value(window, kAXTitleAttribute) as? String ?? "",
+          subrole: subrole,
+          minimized: DockWatcher.value(window, kAXMinimizedAttribute) as? Bool ?? false,
+          frame: CGRect(origin: origin, size: size),
+          isOddWindow: !Self.knownSubroles.contains(subrole)
+            && DockWatcher.value(window, kAXRoleAttribute) as? String == kAXWindowRole))
+    }
+    let ids = Self.resolveIDs(axEntries, server: server)
+    let raised = Set(server.lazy.filter { $0.layer != 0 }.map(\.id))
+    // 不在前台的 App，窗口自己不一定还报是主窗口：再和 App 的主窗口比一下
+    let main = raised.isEmpty ? nil : DockWatcher.value(appElement, kAXMainWindowAttribute)
+    for (index, window) in windows.enumerated() {
+      guard let id = ids[index] else { continue }
+      elements[id] = window
+      axEntries[index].id = id
+      if raised.contains(id) {
+        axEntries[index].isMainOrFullScreen =
+          main.map { CFEqual(window, $0) } ?? false
+          || DockWatcher.value(window, kAXMainAttribute) as? Bool == true
+          || DockWatcher.value(window, "AXFullScreen") as? Bool == true
+      }
+    }
+    return Self.merge(
+      ax: axEntries, server: server, appHidden: app.isHidden,
+      readsTitles: Permissions.isScreenRecordingAllowed)
+  }
+
+  /// 本 App 开着的普通窗口（设置、全部便签、截图历史……，NSWindow.isOpenOrdinary）
+  static func own(_ windows: [NSWindow], appHidden: Bool) -> [DockWindow] {
+    sorted(
+      windows.filter(\.isOpenOrdinary).compactMap { window in
+        guard let id = CGWindowID(exactly: window.windowNumber) else { return nil }
+        let state: DockWindow.State =
+          window.isMiniaturized
+          ? .minimized : appHidden ? .hidden : window.isOnActiveSpace ? .shown : .elsewhere
+        return DockWindow(
+          id: id, title: window.title, state: state, size: window.frame.size,
+          frame: WindowSwitcher.serverRect(window.frame))
+      })
+  }
+
+  /// 是本 App 自己的窗口就给出来，别的 App 的是 nil
+  private static func own(_ window: DockWindow) -> NSWindow? {
+    NSApp.window(withWindowNumber: Int(window.id))
+  }
+
   private static func checkedValue(_ element: AXUIElement, _ attribute: String) throws -> AnyObject?
   {
     AXUIElementSetMessagingTimeout(element, DockWatcher.messagingTimeout)
@@ -419,7 +488,11 @@ struct DockWindow: Identifiable, Equatable {
   /// 提交目标窗口的激活操作；只能激活应用时明确返回失败，供调用方说明结果。
   @discardableResult func focus(_ window: DockWindow, of app: NSRunningApplication) -> Bool {
     lastError = nil
-    if app.isHidden { app.unhide() }
+    if let own = Self.own(window) {
+      NSApp.bringForward(own)
+      return true
+    }
+    if app.isHidden, Self.unhide(app, thenFocus: window.id) { return true }
     let element = elements[window.id]
     if window.state == .minimized, !setMinimized(false, window: window) { return false }
     let exact = WindowServer.bringToFront(pid: app.processIdentifier, window: window.id)
@@ -429,13 +502,45 @@ struct DockWindow: Identifiable, Equatable {
       let raised = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
       if raised == .success { return true }
       if !exact { return failed(raised, stage: "抬起窗口", id: window.id) }
-      Log.windows.notice(
+      LocalLog.windows.notice(
         "focus AX fallback id=\(window.id) main=\(main.rawValue) raise=\(raised.rawValue)")
     }
     guard exact else { return failed(.cannotComplete, stage: "应用已激活，目标窗口未确认", id: window.id) }
     return true
   }
 
+  /// 让隐藏着的 App 回来。隐藏时向辅助功能一扇都不报的（微信）光取消隐藏，它不把窗口摆回来，得像点程序坞图标那样再打开一次
+  /// （2026-12-25 本机 27.3 实测）：这时返回 true。给了 id 的打开后切到那一扇（它自己摆出来的不一定是选中的那扇），没给的不抢前台
+  @discardableResult static func unhide(
+    _ app: NSRunningApplication, thenFocus id: CGWindowID? = nil
+  ) -> Bool {
+    let reopens = reportsNoWindows(app)
+    app.unhide()
+    guard reopens, let url = app.bundleURL else { return false }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.activates = id != nil
+    Task {
+      _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+      if let id { _ = WindowServer.bringToFront(pid: app.processIdentifier, window: id) }
+    }
+    return true
+  }
+
+  private static func reportsNoWindows(_ app: NSRunningApplication) -> Bool {
+    let element = AXUIElementCreateApplication(app.processIdentifier)
+    return (DockWatcher.value(element, kAXWindowsAttribute) as? [AXUIElement])?.isEmpty == true
+  }
+
+  /// 同点它的程序坞图标（系统给它「重新打开」，没有窗口的多数会开一扇新窗口）；没有 App 包的退回 activate
+  static func reopen(_ app: NSRunningApplication) {
+    guard let url = app.bundleURL else {
+      app.activate()
+      return
+    }
+    NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+  }
+
+  /// 能不能关（拿得到它的关闭钮）
   /// 能取得辅助功能对象时，才提供窗口管理操作。
   func canManage(_ window: DockWindow) -> Bool { elements[window.id] != nil }
 
@@ -458,8 +563,28 @@ struct DockWindow: Identifiable, Equatable {
       element, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success
   }
 
+  /// 进出全屏（窗口切换器的 F，2026-12-15）：设辅助功能的 AXFullScreen 为它现在的反面；拿不到辅助功能对象（别的桌面上的）、
+  /// 设不了时 false
+  @discardableResult func toggleFullScreen(_ window: DockWindow) -> Bool {
+    if let own = Self.own(window) {
+      // 只有全部便签窗口能全屏
+      guard own.collectionBehavior.contains(.fullScreenPrimary) else { return false }
+      own.toggleFullScreen(nil)
+      return true
+    }
+    guard let element = elements[window.id] else { return false }
+    let now = DockWatcher.value(element, "AXFullScreen") as? Bool ?? false
+    return AXUIElementSetAttributeValue(
+      element, "AXFullScreen" as CFString, (!now) as CFBoolean) == .success
+  }
+
   /// 按窗口关闭钮，失败保留系统原始原因；关闭请求可能由目标应用转为保存确认。
   @discardableResult func close(_ window: DockWindow) -> Bool {
+    if let own = Self.own(window) {
+      guard own.attachedSheet == nil else { return false }
+      own.close()
+      return true
+    }
     lastError = nil
     guard let element = elements[window.id] else {
       return failed(.invalidUIElement, stage: "取得窗口", id: window.id)
@@ -474,7 +599,7 @@ struct DockWindow: Identifiable, Equatable {
       return status == .success || failed(status, stage: "关闭窗口", id: window.id)
     } catch {
       lastError = error as NSError
-      Log.windows.error(
+      LocalLog.windows.error(
         "close failed id=\(window.id) error=\(String(describing: error), privacy: .public)")
       return false
     }
@@ -483,6 +608,10 @@ struct DockWindow: Identifiable, Equatable {
   /// 设置最小化状态，目标不支持或系统拒绝时返回原始错误。
   @discardableResult func setMinimized(_ minimized: Bool, window: DockWindow) -> Bool {
     lastError = nil
+    if let own = Self.own(window) {
+      if minimized { own.miniaturize(nil) } else { own.deminiaturize(nil) }
+      return true
+    }
     guard let element = elements[window.id] else {
       return failed(.invalidUIElement, stage: "取得窗口", id: window.id)
     }
@@ -495,7 +624,7 @@ struct DockWindow: Identifiable, Equatable {
   /// 统一记录操作失败的阶段、窗口编号和原始系统错误。
   private func failed(_ status: AXError, stage: String, id: CGWindowID) -> Bool {
     lastError = Self.problem(status, stage: stage)
-    Log.windows.error(
+    LocalLog.windows.error(
       "window operation failed id=\(id) stage=\(stage, privacy: .public) AXError=\(status.rawValue)"
     )
     return false
@@ -543,8 +672,12 @@ struct DockWindow: Identifiable, Equatable {
   /// 连刚关掉的也回，问它在哪个桌面还答「当前桌面」
   func exists(_ window: DockWindow, of app: NSRunningApplication) -> Bool {
     if let own = Self.own(window) { return own.isOpenOrdinary }
-    return Self.screenWindows().contains { $0.id == window.id }
-      || list(app).contains { $0.id == window.id }
+    if app.isTerminated { return false }
+    if let match = Self.screenWindows().first(where: { $0.id == window.id }) {
+      return match.pid == app.processIdentifier
+    }
+    // 单独复查最小化、其他桌面的窗口，不清掉切换器缓存的其他应用 AX 对象。
+    return DockWindows().list(app).contains { $0.id == window.id }
   }
 
   /// 这个 App 在屏上最前面那扇普通窗口在哪（窗口服务器的坐标）；没有就 nil（窗口切换器「出在前台窗口所在的屏」）

@@ -116,7 +116,7 @@ import SwiftUI
     if target == nil, !attempted, hypot(pointer.x - down.x, pointer.y - down.y) > 4 {
       attempted = true
       do { target = try window(at: pointer) } catch {
-        Log.windows.notice(
+        LocalLog.windows.notice(
           "layout drag target failed error=\(String(describing: error), privacy: .public)")
       }
     }
@@ -170,7 +170,7 @@ import SwiftUI
       candidate = (action, index)
       showPreview(frame)
     } catch {
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout drag read failed pid=\(target.pid) id=\(target.id) error=\(String(describing: error), privacy: .public)"
       )
       layout.onProblem("拖拽窗口操作未完成。\(error.localizedDescription)")
@@ -194,7 +194,7 @@ import SwiftUI
         layout?.run(action, target: target)
       }
     } catch {
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout title bar failed pid=\(app.processIdentifier) error=\(String(describing: error), privacy: .public)"
       )
       layout?.onProblem("标题栏窗口操作未完成。\(error.localizedDescription)")
@@ -205,7 +205,7 @@ import SwiftUI
   private func mouseButton(_ event: NSEvent) {
     let text = UserDefaults.standard.string(forKey: Prefs.layoutMouseBindings) ?? "[]"
     guard let bindings = WindowLayoutMouseBinding.decode(text) else {
-      Log.windows.error("layout mouse configuration invalid bytes=\(text.utf8.count)")
+      LocalLog.windows.error("layout mouse configuration invalid bytes=\(text.utf8.count)")
       layout?.onProblem("鼠标按钮设置无法读取，请在窗口管理设置中重新选择动作")
       return
     }
@@ -221,7 +221,7 @@ import SwiftUI
       }
       layout?.run(binding.action, target: target)
     } catch {
-      Log.windows.error(
+      LocalLog.windows.error(
         "layout mouse failed button=\(event.buttonNumber) error=\(String(describing: error), privacy: .public)"
       )
       layout?.onProblem("鼠标窗口操作未完成。\(error.localizedDescription)")
@@ -323,7 +323,7 @@ import SwiftUI
           self?.layout?.run(action, target: target, automatic: true)
         }
       } catch {
-        Log.windows.error(
+        LocalLog.windows.error(
           "layout observe new windows failed pid=\(app.processIdentifier) error=\(String(describing: error), privacy: .public)"
         )
       }

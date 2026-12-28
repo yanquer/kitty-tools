@@ -167,10 +167,10 @@ enum ScreenshotOutput {
       url: copyFileURL(name: name.map(format.named), format: format), source: source,
       format: format, fileOnly: fileOnly)
     guard Paster.write(promising: offer, to: pasteboard) else {
-      Log.capture.error("剪贴板拒绝截图文件承诺 id=\(offer.id, privacy: .public)")
+      LocalLog.capture.error("剪贴板拒绝截图文件承诺 id=\(offer.id, privacy: .public)")
       return nil
     }
-    if fileOnly { Log.capture.notice("钉图 PNG 文件已承诺 id=\(offer.id, privacy: .public)") }
+    if fileOnly { LocalLog.capture.notice("钉图 PNG 文件已承诺 id=\(offer.id, privacy: .public)") }
     return offer
   }
 
@@ -439,7 +439,7 @@ extension ScreenshotOutput {
           let began = ContinuousClock.now
           guard let png = data(source) else {
             if terminal { state = .failed }
-            Log.storage.error(
+            LocalLog.storage.error(
               "截图文件编码失败 id=\(self.id, privacy: .public) stage=\(stage, privacy: .public)"
             )
             return false
@@ -451,7 +451,7 @@ extension ScreenshotOutput {
           } catch {
             if terminal { state = .failed }
             let error = error as NSError
-            Log.storage.error(
+            LocalLog.storage.error(
               "截图文件写入失败 id=\(self.id, privacy: .public) stage=\(stage, privacy: .public) domain=\(error.domain, privacy: .public) code=\(error.code) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
             )
             return false

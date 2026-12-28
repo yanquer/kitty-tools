@@ -113,6 +113,35 @@ import AppKit
     }
   }
 
+  // MARK: 名字的写法（对标排查 plugins-A4）
+
+  /// 盘上记着的名字，一个字节不差。别从 URL 的路径取：URL 一律把「é」「が」「한」拆成几个字符（27.3 实测）
+  nonisolated static func nameOnDisk(_ url: URL) -> String? {
+    try? URL(filePath: plainPath(url)).resourceValues(forKeys: [.nameKey]).name
+  }
+
+  /// 是「合起来」的写法，而且拆得开（纯中文、纯英文的名字没有两种写法，不算）
+  nonisolated static func isComposed(_ name: String) -> Bool {
+    name.utf8.elementsEqual(name.precomposedStringWithCanonicalMapping.utf8)
+      && !name.utf8.elementsEqual(name.decomposedStringWithCanonicalMapping.utf8)
+  }
+
+  /// 落下来的名字合回去：改名、拷贝的目标都是 URL 给的路径，系统把韩文、日文浊音、法文德文的字母拆开了，本机看着一样，发给
+  /// Windows、放进 git 就散架。name 是它原来在盘上的名字，本来就合着的才改（nil：不看）。用字符串路径直接改，不覆盖：普通
+  /// APFS 上一步就成；分大小写的 APFS 报「已存在」，经一个临时名改两步（不记账：中间断电只留下一个改了名的，不能让下次启动删掉）。
+  /// HFS+、exFAT 上名字永远是拆开的，改了没变化也没坏处
+  nonisolated static func recompose(_ path: String, like name: String? = nil) {
+    guard name.map(isComposed) ?? true else { return }
+    let folder = (path as NSString).deletingLastPathComponent
+    let target =
+      (folder as NSString).appendingPathComponent(
+        (path as NSString).lastPathComponent.precomposedStringWithCanonicalMapping)
+    let move = { (from: String, to: String) in renamex_np(from, to, UInt32(RENAME_EXCL)) }
+    guard move(path, target) != 0, errno == EEXIST else { return }
+    let temporary = (folder as NSString).appendingPathComponent(".kitty-\(UUID().uuidString)")
+    if move(path, temporary) == 0, move(temporary, target) != 0 { _ = move(temporary, path) }
+  }
+
   /// 云盘发布整份设备目录时，原子替换原目录或落到尚未占用的路径。
   nonisolated static func publishDirectory(_ from: URL, at to: URL, replacing: Bool) throws {
     let error: Int32 = from.withUnsafeFileSystemRepresentation { source in

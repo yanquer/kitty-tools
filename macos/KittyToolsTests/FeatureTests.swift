@@ -32,7 +32,7 @@ struct FeatureTests {
       #expect(
         HotKeyAction.allCases.contains { $0.feature == feature }
           == ![
-            .finderMenu, .bluetoothSnooze, .smoothScroll, .keyRemapping,
+            .dockPreview, .finderMenu, .bluetoothSnooze, .smoothScroll, .keyRemapping,
             .trackpadGestures,
           ].contains(feature))
       #expect(feature.page.rawValue == feature.rawValue)

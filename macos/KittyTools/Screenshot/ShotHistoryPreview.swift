@@ -106,7 +106,7 @@ import OSLog
     while let next = pending {
       pending = nil
       let began = ContinuousClock.now
-      Log.storage.debug(
+      LocalLog.storage.debug(
         "截图大图预览开始 operation=\(next.operation, privacy: .public) id=\(next.id, privacy: .public)")
       do {
         let original = try await loadOriginal(next.id)
@@ -115,7 +115,7 @@ import OSLog
         let image = try history.composeQuickPreview(
           original, id: next.id, expectedVersion: next.version)
         rendered = (next, image)
-        Log.storage.debug(
+        LocalLog.storage.debug(
           "截图大图预览完成 operation=\(next.operation, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
         )
       } catch let failure {
@@ -132,7 +132,7 @@ import OSLog
           reason = "无法读取截图。"
         }
         error = reason
-        Log.storage.error(
+        LocalLog.storage.error(
           "截图大图预览失败 operation=\(next.operation, privacy: .public) id=\(next.id, privacy: .public) domain=\(value.domain, privacy: .public) code=\(value.code) reason=\(reason, privacy: .public) elapsed=\(String(describing: began.duration(to: .now)), privacy: .public)"
         )
       }

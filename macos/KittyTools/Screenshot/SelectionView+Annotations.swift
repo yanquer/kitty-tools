@@ -62,7 +62,9 @@ extension SelectionView {
   /// 中途改了标注列表，撤销栈和松手时的那一步就对不上了
   var isDraggingAnnotation: Bool {
     if eraseBefore != nil { return true }
-    switch drag {
+    // 连击的第二下按着：看拖开了是哪种
+    let current = if case .doublePress(_, _, let then)? = drag { Drag?.some(then) } else { drag }
+    switch current {
     case .annotate?, .moveAnnotation?, .resizeAnnotation?, .groupMove?, .marquee?: return true
     default: return false
     }

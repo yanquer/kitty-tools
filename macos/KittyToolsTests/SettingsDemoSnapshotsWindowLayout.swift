@@ -1,6 +1,6 @@
 // 窗口布局插件（2026-12-19）的截图自检：设置页
 // （辅助功能没给 / 给了）和介绍页各拍一整页。偏好放临时域（用完删）。键帽照测试宿主（= Dev 版）现在设的键读，没设时是问号。英文加 -testLanguage en -testRegion US。
-// 几秒，图以 window-layout- 开头：-only-testing:'KittyToolsTests/SnapshotProbeTests/windowLayout()'
+// 几秒，图以 window-layout- 开头：-only-testing:'KittyToolsTests/SnapshotProbeTests/windowLayoutIntro()'
 
 import AppKit
 import SwiftUI
@@ -9,7 +9,7 @@ import Testing
 @testable import KittyTools
 
 extension SnapshotProbeTests {
-  @Test(.enabled(if: directory != nil)) func windowLayout() throws {
+  @Test(.enabled(if: directory != nil)) func windowLayoutIntro() throws {
     let out = try #require(Self.directory)
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     Prefs.registerDefaults()
@@ -29,16 +29,16 @@ extension SnapshotProbeTests {
     let navigation = SettingsNavigation(defaults: nil)
     let pages: [(String, AnyView, CGFloat, UserDefaults)] = [
       (
-        "window-layout-page", AnyView(WindowLayoutTab(trusted: false, fixed: (false, false))), 760,
+        "window-layout-page", AnyView(WindowLayoutTab(center: HotKeyCenter())), 760,
         defaults
       ),
       (
         "window-layout-page-granted",
-        AnyView(WindowLayoutTab(trusted: true, fixed: (false, false))), 640, defaults
+        AnyView(WindowLayoutTab(center: HotKeyCenter())), 640, defaults
       ),
       // 别的摆窗口工具在跑、旁白开着：「快捷键 ›」下面那两行
       (
-        "window-layout-page-notes", AnyView(WindowLayoutTab(trusted: true, fixed: (true, true))),
+        "window-layout-page-notes", AnyView(WindowLayoutTab(center: HotKeyCenter())),
         700, defaults
       ),
       (

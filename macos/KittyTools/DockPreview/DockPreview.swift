@@ -333,7 +333,7 @@ import SwiftUI
       return names.contains(title)
     }
     if matches.count > 1 {
-      Log.windows.notice("switcher app match skipped candidates=\(matches.count) source=title")
+      LocalLog.windows.notice("switcher app match skipped candidates=\(matches.count) source=title")
     }
     return matches.count == 1 ? matches[0] : nil
   }
@@ -382,7 +382,7 @@ import SwiftUI
     if samePath.isEmpty, sameID.count == 1 { return sameID[0] }
     guard samePath.count > 1 else {
       if sameID.count > 1 {
-        Log.windows.notice("dock app match skipped candidates=\(sameID.count) source=bundleID")
+        LocalLog.windows.notice("dock app match skipped candidates=\(sameID.count) source=bundleID")
       }
       return nil
     }
@@ -392,12 +392,12 @@ import SwiftUI
     // ponytail: 程序坞不给出图标对应的 PID。本机验证了固定的 Chrome 和后来直接启动的实例与系统进程列表顺序一致；
     // Apple 只保证进程列表的相对顺序稳定。只有图标和进程数量一致才按顺位配，取不到顺位则不显示预览。
     guard let match = Self.sharedPathApp(samePath, icons: icons) else {
-      Log.windows.notice(
+      LocalLog.windows.notice(
         "dock app match skipped candidates=\(samePath.count) icons=\(icons?.count ?? -1) index=\(icons?.index ?? -1) elapsed=\(CACurrentMediaTime() - began)"
       )
       return nil
     }
-    Log.windows.debug(
+    LocalLog.windows.debug(
       "dock app matched pid=\(match.processIdentifier) candidates=\(samePath.count) index=\(icons?.index ?? -1) elapsed=\(CACurrentMediaTime() - began)"
     )
     return match

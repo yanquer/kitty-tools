@@ -39,6 +39,7 @@ import SwiftUI
   /// 收起了（AppDelegate 拿它排空闲回收）
   var onHide: () -> Void = {}
   /// 没有辅助功能授权（列不出窗口）：AppDelegate 在岛上说、带去授权
+  var onProblem: (String) -> Void = { _ in }
   var onNeedsAccess: () -> Void = {}
 
   let model = WindowSwitcherModel()
@@ -146,14 +147,14 @@ import SwiftUI
   // MARK: 打开、挑、切
 
   /// 快捷键（hotKey 是设好的那个组合，pressedAt 是按下的时刻）；手势、鼠标键打开的两样都是 nil：一直开着
-  func trigger(_ scope: Scope, hotKey: HotKey?, pressedAt: TimeInterval? = nil) {
+  func trigger(_ scope: Scope, hotKey: HotKey?, pressedAt: TimeInterval? = nil, backwards: Bool = false) {
     // 列窗口时排着的热键事件（按住连按两下马上松开）：上一下已经切过去了，这一下不再开
     if !isOpen, let pressedAt, pressedAt < lastCommit { return }
     if isOpen {
-      if scope == self.scope { return step(isBackward(NSEvent.modifierFlags) ? -1 : 1) }
+      if scope == self.scope { return step(backwards || isBackward(NSEvent.modifierFlags) ? -1 : 1) }
       // 合成一格时按着 ⌥ 按 `（就是「只列前台 App」那个键）：在选中那个 App 的窗口里挑，不换范围
       if scope == .frontApp, !members.isEmpty {
-        cycle(isBackward(NSEvent.modifierFlags) ? -1 : 1)
+        cycle(backwards || isBackward(NSEvent.modifierFlags) ? -1 : 1)
         return
       }
       // 开着时按另一种范围（⌥Tab 开着时按 ⌥`）：收起，按新范围重新开
@@ -190,7 +191,7 @@ import SwiftUI
     holding = options.release == .stay ? [] : Self.holding(hotKey)
     model.entries = entries
     model.motion = .instant
-    model.selected = selection ?? entries.firstIndex { $0.id == previous.id } ?? 0
+    model.selected = backwards ? entries.count - 1 : (selection ?? entries.firstIndex { $0.id == previous.id } ?? 0)
     // 按一下就松开了（列窗口那几十毫秒里）：不弹，直接切到选中的那扇（上一扇）
     if !holding.isEmpty, !Self.isHolding(holding, NSEvent.modifierFlags) { return commit() }
     show()
@@ -207,6 +208,9 @@ import SwiftUI
     }
     let listing = lister.list(candidates, slowAfter: Self.slowRead)
     for pid in listing.slow { slow[pid] = now + Self.slowFor }
+    if !listing.failed.isEmpty {
+      onProblem(String(localized: "\(listing.failed.count) 个 App 的窗口读取失败，列表可能不完整"))
+    }
     let screens = NSScreen.screens.map { Self.serverRect($0.frame) }
     let target = Self.serverRect(screen.frame)
     var found: [pid_t: NSRunningApplication] = [:]
@@ -218,7 +222,7 @@ import SwiftUI
       }
       var add = kept
       if windows.isEmpty, options.windowless, scope == .all, !listing.slow.contains(pid),
-        !listing.onScreen.contains(pid)
+        !listing.failed.contains(pid), !listing.onScreen.contains(pid)
       {
         // 没有窗口的 App 占一格（读辅助功能超时、读失败的读出来也是空的：屏上露着窗口的不算）；有窗口、只是都被筛掉了的不算
         add = [
@@ -501,7 +505,9 @@ import SwiftUI
   }
 
   private func focus(_ window: DockWindow, of app: NSRunningApplication) {
-    lister.focus(window, of: app)
+    guard !app.isTerminated, lister.exists(window, of: app), lister.focus(window, of: app) else {
+      return onProblem(String(localized: "窗口信息已失效，请刷新窗口列表"))
+    }
     recency.used(window.id)
   }
 
@@ -755,11 +761,16 @@ import SwiftUI
   private func minimize(_ index: Int) {
     guard model.entries.indices.contains(index) else { return }
     let entry = model.entries[index]
-    guard entry.window.state == .shown, lister.minimize(entry.window) else { return NSSound.beep() }
+    let minimize = entry.window.state == .shown
+    guard minimize || entry.window.state == .minimized,
+      lister.setMinimized(minimize, window: entry.window)
+    else {
+      return onProblem(lister.lastError?.localizedDescription ?? String(localized: "窗口操作未完成"))
+    }
     let window = entry.window
     let changed = WindowSwitcherModel.Entry(
       window: DockWindow(
-        id: window.id, title: window.title, state: .minimized, size: window.size,
+        id: window.id, title: window.title, state: minimize ? .minimized : .shown, size: window.size,
         frame: window.frame),
       pid: entry.pid, appName: entry.appName)
     replace(entry.id, with: changed)
@@ -887,8 +898,7 @@ import SwiftUI
     case kVK_Return, kVK_ANSI_KeypadEnter, kVK_Space: commit()
     case kVK_Escape: cancel()
     default:
-      // 字母按打出来的字认（mac-overlay-panel §2，第五轮体检 E2：AZERTY 上 W、Z 换了位置）。多按了 ⌘ / ⌃（快捷键自己要按着的
-      // 不算）：只有 ⌘W 有用——收起面板、不切（mac-overlay-panel §1；按着 ⌥ 时是 ⌘⌥W，面板自己的 ⌘W 认不出，在这里收）
+      // 字母按打出来的字认。保留本地 ⌘F 搜索、⌘W 关闭选中窗口和 ⌘M 最小化。
       // 快捷键自己带的按 opener 算，不按 holding：「保持开着」时 holding 是空的，⌘Tab 打开后手还按着 ⌘ 也照样认 W、Q
       let extra = event.modifierFlags.intersection([.command, .control])
         .subtracting(Self.holding(opener))
@@ -904,7 +914,9 @@ import SwiftUI
       case ([], kVK_ANSI_H): toggleHidden(model.selected)
       case ([], kVK_ANSI_F): toggleFullScreen(model.selected)
       case ([], kVK_ANSI_Slash): startSearch()
-      case ([.command], kVK_ANSI_W): cancel()
+      case ([.command], kVK_ANSI_W): close(model.selected)
+      case ([.command], kVK_ANSI_M): minimize(model.selected)
+      case ([.command], kVK_ANSI_F): startSearch()
       default: break
       }
     }

@@ -33,7 +33,7 @@ nonisolated enum OCR {
     -> [Line]?
   {
     do { return try await inspectLines(in: image, droppingIcons: droppingIcons) } catch {
-      Log.clipboard.error("文字识别失败：\(String(reflecting: error), privacy: .public)")
+      LocalLog.clipboard.error("文字识别失败：\(String(reflecting: error), privacy: .public)")
       return nil
     }
   }
@@ -86,7 +86,7 @@ nonisolated enum OCR {
     } catch {
       try Task.checkCancellation()
       let failure = error as NSError
-      Log.clipboard.notice(
+      LocalLog.clipboard.notice(
         "韩文补充识别失败 domain=\(failure.domain, privacy: .public) code=\(failure.code)")
       return primary
     }
@@ -321,9 +321,25 @@ nonisolated enum OCR {
   /// 二维码 / 条码的内容（有几个返回几个，重复的去掉）。识字时有码优先用码
   @concurrent static func barcodes(in image: CGImage) async -> [String] {
     do { return try await scanCodes(in: image).map(\.text) } catch {
-      Log.clipboard.error("条码识别失败：\(String(reflecting: error), privacy: .public)")
+      LocalLog.clipboard.error("条码识别失败：\(String(reflecting: error), privacy: .public)")
       return []
     }
+  }
+
+  /// 垫白底的一份；本来就不透明的是 nil。透明底的二维码 PNG（黑块、背景透明，生成器常导出这种）直接认是 0 个，
+  /// 垫了白底才认得出（访达右键「识别二维码」没认到时再试一次，issue #109）
+  @concurrent static func onWhite(_ image: CGImage) async -> CGImage? {
+    guard ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo),
+      let context = CGContext(
+        data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { return nil }
+    let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+    context.setFillColor(gray: 1, alpha: 1)
+    context.fill(bounds)
+    context.draw(image, in: bounds)
+    return context.makeImage()
   }
 
   /// 一个码的内容与归一化位置；位置沿用 Vision 的左下角原点。

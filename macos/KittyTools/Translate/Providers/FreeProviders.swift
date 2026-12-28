@@ -64,22 +64,22 @@ nonisolated enum AppleTranslation {
       if let requestedMode { mode = requestedMode } else { mode = await Self.mode() }
       let id = String(UUID().uuidString.prefix(8))
       let started = ContinuousClock.now
-      Log.translate.notice(
+      LocalLog.translate.notice(
         "system_translate id=\(id, privacy: .public) mode=\(mode.rawValue, privacy: .public) phase=start"
       )
       do {
         let text = try await translate(request, mode: mode, id: id)
         let elapsed = started.duration(to: .now).components.seconds
-        Log.translate.notice(
+        LocalLog.translate.notice(
           "system_translate id=\(id, privacy: .public) phase=complete seconds=\(elapsed)")
         return text
       } catch is CancellationError {
-        Log.translate.notice("system_translate id=\(id, privacy: .public) phase=cancelled")
+        LocalLog.translate.notice("system_translate id=\(id, privacy: .public) phase=cancelled")
         throw CancellationError()
       } catch {
         let cause = await AppleOnlineTranslation.diagnostic(
           error.localizedDescription, source: request.text)
-        Log.translate.error(
+        LocalLog.translate.error(
           "system_translate id=\(id, privacy: .public) phase=failed cause=\(cause, privacy: .public)"
         )
         throw error
@@ -101,7 +101,7 @@ nonisolated enum AppleTranslation {
     let installed: Bool
     if #available(macOS 26, *) { installed = availability == .installed } else { installed = false }
     guard mode.usesOffline(languagesInstalled: installed) else {
-      Log.translate.notice("system_translate id=\(id, privacy: .public) route=online")
+      LocalLog.translate.notice("system_translate id=\(id, privacy: .public) route=online")
       return try await AppleOnlineTranslation.translate(request, from: from, id: id)
     }
     guard #available(macOS 26, *) else {
@@ -115,7 +115,7 @@ nonisolated enum AppleTranslation {
         "系统离线翻译需要下载\(from.title)和\(request.to.title)：到 系统设置 › 通用 › 语言与地区 › 翻译语言 里下载，或选择自动、在线模式")
     }
     try Task.checkCancellation()
-    Log.translate.notice("system_translate id=\(id, privacy: .public) route=offline")
+    LocalLog.translate.notice("system_translate id=\(id, privacy: .public) route=offline")
     let session = TranslationSession(installedSource: source, target: target)
     do {
       return try await session.translate(request.text).targetText

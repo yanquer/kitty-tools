@@ -458,7 +458,7 @@ struct ShortcutsTests {
     #expect(
       ShortcutsSheet.sections(groups) == [
         .clipboard, .launcher, .translate, .screenshot, .record, .notes, .reminders, .statusScreen,
-        .launchpad, .keepAwake, .appShortcuts, .transcribe, .menuBarTidy, .windowSwitcher, .windowLayout,
+        .launchpad, .windowSwitcher, .keepAwake, .appShortcuts, .transcribe, .menuBarTidy, .windowLayout,
         .island, .presentation, .appUninstaller, .general,
       ])
     #expect(groups.first { $0.title.key == "提醒" }?.page == .reminders)

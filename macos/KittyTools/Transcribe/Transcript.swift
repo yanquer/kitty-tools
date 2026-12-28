@@ -55,6 +55,9 @@ nonisolated struct Transcript: Codable, Equatable, Sendable {
   var summary: String?
   /// 转的是哪个文件（文件名）：录音旁边的 .md 认它，a.mp4 和 a.m4a 不会互相当成自己的；读回来没有这一项是空的
   var media = ""
+  /// 用户改过的标题（和录音的名字不一样时才有）、加在第一段之前的行：同 Segment.notes，照写回去
+  var heading: String?
+  var notes: String?
   /// 可验证的媒体关联键。旧文字稿无此字段。
   var mediaKey: String?
 
@@ -165,9 +168,11 @@ nonisolated extension Transcript {
   func markdown(title: String, language: String) -> String {
     var lines = [
       "\(Self.marker) locale=\(locale) duration=\(String(format: "%.1f", duration)) "
-        + "created=\(Int(created.timeIntervalSince1970)) media=\(Self.encode(media))"
+        + "created=\(Int(created.timeIntervalSince1970)) "
+        + "translated=\(segments.contains { $0.translation?.isEmpty == false } ? 1 : 0) "
+        + "media=\(Self.encode(media))"
         + (mediaKey.map { " mediaKey=\($0)" } ?? "") + " -->",
-      "# \(title)",
+      "# \(heading ?? title)",
       "",
       String(localized: "> 转文字：\(language) · 本机识别 · \(Self.stamp(duration))"),
       "",
