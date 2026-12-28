@@ -2191,10 +2191,10 @@ struct ScreenshotSnapshotTests {
       scene.addSubview(bar)
       bar.update(canvas.state, escapes: true)
       try shoot(sceneWindow, whiteboard ? "presentation-whiteboard" : "presentation-desktop")
-      for (index, hud) in bar.subviews.compactMap({ $0 as? HUDBar }).enumerated() {
-        let name = whiteboard ? "presentation-tools-whiteboard" : "presentation-tools-desktop"
-        try shootContent(hud, index == 0 ? name : name + "-actions")
-      }
+      try #require(bar.subviews.count == 1)
+      try shootContent(
+        try #require(bar.subviews.first as? HUDBar),
+        whiteboard ? "presentation-tools-whiteboard" : "presentation-tools-desktop")
     }
   }
 

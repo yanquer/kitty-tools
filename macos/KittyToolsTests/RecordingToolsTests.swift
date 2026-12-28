@@ -271,7 +271,10 @@ struct RecordingToolsTests {
   @Test func toolsKeepOneRowAndRevealIndependentOptions() throws {
     let bar = RecordingToolsBar()
     defer { bar.close() }
-    #expect(bar.subviews.compactMap { $0 as? HUDBar }.count == 2)
+    let hud = try #require(bar.subviews.first as? HUDBar)
+    #expect(bar.subviews.count == 1)
+    #expect(bar.button(for: .pen)?.isDescendant(of: hud) == true)
+    #expect(bar.focusButton(for: .halo)?.isDescendant(of: hud) == true)
     #expect(bar.frame.height == 72)
     #expect(bar.focusButton(for: .off) == nil)
     var state = RecordingTools()
@@ -292,8 +295,7 @@ struct RecordingToolsTests {
     #expect(state.focus == .spotlight && bar.hasOptions && bar.frame.height == 72)
     try #require(bar.whiteboardButton()).performClick(nil)
     #expect(state.isWhiteboard && state.mode == .pen && state.focus == .spotlight)
-    let actions = try #require(bar.subviews.last as? HUDBar)
-    let close = try #require(actions.stack.arrangedSubviews.last as? NSButton)
+    let close = try #require(hud.stack.arrangedSubviews.last as? NSButton)
     close.performClick(nil)
     #expect(!state.isWhiteboard && !state.isDrawing && state.focus == .off && !bar.hasOptions)
   }

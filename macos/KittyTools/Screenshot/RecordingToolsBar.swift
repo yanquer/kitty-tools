@@ -12,7 +12,6 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   private let isPresentation: Bool
   private var boardButton: ToggleButton?
   private var whiteboard = false
-  private let actions = HUDBar(radius: Style.Radius.panel, height: 40, blending: .behindWindow)
   private let highlight = CALayer()
   private let body = HUDBar(radius: Style.Radius.panel, height: 40, blending: .behindWindow)
   private let parameterBar = HUDBar(radius: Style.Radius.card, height: 34, blending: .behindWindow)
@@ -76,7 +75,6 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     panel.allowsToolTipsWhenApplicationIsInactive = true
     panel.contentView = self
     addSubview(body)
-    addSubview(actions)
     body.installHighlight(highlight)
     makeTools()
     makeOptions()
@@ -108,15 +106,14 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
       modes[mode] = button
       return button
     }
-    expandedControls.append(makeWhiteboardButton())
-    var views: [NSView] = []
+    expandedControls += [makeWhiteboardButton(), barSeparator()]
     for mode in [RecordingTools.Focus.halo, .spotlight] {
       let button = ToggleButton()
       button.tag = mode.rawValue
       button.target = self
       button.action = #selector(focusClicked(_:))
       focuses[mode] = button
-      views.append(button)
+      expandedControls.append(button)
     }
     undo = barButton(
       NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: nil)!,
@@ -128,8 +125,7 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     let close = barButton(
       NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)!,
       tip: isPresentation ? "结束演示" : "关闭并清空画板，继续录屏", action: #selector(closeClicked))
-    views += [barSeparator(), undo, clear, close]
-    actions.install(views)
+    expandedControls += [barSeparator(), undo, clear, close]
     rebuildToolbar()
   }
 
@@ -158,7 +154,6 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   private func rebuildToolbar() {
     for view in body.stack.arrangedSubviews { view.removeFromSuperview() }
     body.install([dragHandle, foldButton] + (isCollapsed ? [] : expandedControls))
-    actions.isHidden = isCollapsed
     updateFoldButton()
     arrange()
     body.layoutSubtreeIfNeeded()
@@ -335,9 +330,7 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   /// 主工具行始终保持同样尺寸，参数气泡使用独立窗口。
   private func arrange() {
     body.frame.origin = CGPoint(x: Self.margin, y: Self.margin)
-    actions.frame.origin = CGPoint(x: body.frame.maxX + 6, y: Self.margin)
-    let end = isCollapsed ? body.frame.maxX : actions.frame.maxX
-    frame.size = CGSize(width: end + Self.margin, height: 40 + Self.margin * 2)
+    frame.size = CGSize(width: body.frame.maxX + Self.margin, height: body.frame.maxY + Self.margin)
   }
 
   var hasOptions: Bool { optionsTarget != nil }
@@ -362,7 +355,6 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   private func arrangeBubble(avoiding anchor: CGRect, visible: CGRect) {
     guard hasOptions, let button = optionsAnchor else { return }
     body.layoutSubtreeIfNeeded()
-    actions.layoutSubtreeIfNeeded()
     let local = button.convert(button.bounds, to: self)
     let source = CGRect(
       x: panel.frame.minX + local.minX, y: panel.frame.minY + body.frame.midY - 16,
