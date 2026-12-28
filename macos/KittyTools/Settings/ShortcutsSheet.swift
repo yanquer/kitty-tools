@@ -11,6 +11,7 @@ import SwiftUI
 /// 「查看全部快捷键…」文字按钮，自己管 sheet 的开关，任何设置页都能直接放；打开时停在按钮所在那一页的那一类
 struct ShortcutsButton: View {
   @State private var isPresented = false
+  @Environment(HotKeyCenter.self) private var hotKeys: HotKeyCenter?
   /// 设置窗里有（SettingsRoot 放进环境）；截图自检单独渲染一页时没有
   @Environment(SettingsNavigation.self) private var navigation: SettingsNavigation?
 
@@ -19,7 +20,9 @@ struct ShortcutsButton: View {
       .buttonStyle(.plain)
       .foregroundStyle(Style.brandInk)
       .pointerStyle(.link)
-      .sheet(isPresented: $isPresented) { Self.sheet(page: navigation?.page).appAccent() }
+      .sheet(isPresented: $isPresented) {
+        Self.sheet(page: navigation?.page).environment(hotKeys).appAccent()
+      }
   }
 
   /// 速查表 sheet（这个按钮和启动器的「快捷键速查表」共用），按打开时窗口的可用高度定高。page：停在哪一类
@@ -46,6 +49,8 @@ struct ShortcutsSheet: View {
   @State private var selection: SettingsPage
   @State private var query: String
   @State private var searchFocused = false
+  @Environment(HotKeyCenter.self) private var hotKeys: HotKeyCenter?
+  @State private var session = SettingsPageSession(appearsActive: true)
   @Namespace private var highlight
 
   /// page：从哪一页点开就停在哪一类（不是速查表里的一类——快捷键页、启动器里打开的——停在第一类）；
@@ -58,6 +63,7 @@ struct ShortcutsSheet: View {
   }
 
   var body: some View {
+    let _ = hotKeys?.generation  // 录入或清除后，按组合键搜索的结果也要刷新。
     let groups = Self.groups
     let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
     let shown =
@@ -96,6 +102,13 @@ struct ShortcutsSheet: View {
       .frame(height: 52)
       .overlay(alignment: .top) { Hairline() }
     }
+    .environment(session)
+    .onChange(of: hotKeys?.recording) { _, target in
+      if target != nil, searchFocused, let window = NSApp.keyWindow, window.sheetParent != nil {
+        window.makeFirstResponder(nil)
+      }
+    }
+    .onDisappear { session.stopRecordings() }
     .background {
       Button("关闭") { dismiss() }
         .keyboardShortcut(.cancelAction)
@@ -111,7 +124,7 @@ struct ShortcutsSheet: View {
       KindTile(symbol: SettingsPage.hotkeys.symbol, color: Style.Family.keyboard, size: 40)
       VStack(alignment: .leading, spacing: 2) {
         Text("快捷键速查").font(.title2.weight(.semibold))
-        Text("标着「全局」的在任何 App 里都能按，可到 设置 › 快捷键 里改；其余是面板和设置窗里的按键。")
+        Text("点击「全局」旁的录入框设置快捷键，按 Esc 取消。其余按键仅供查阅。")
           .font(.callout).foregroundStyle(.secondary)
           .fixedSize(horizontal: false, vertical: true)
       }
@@ -135,12 +148,16 @@ struct ShortcutsSheet: View {
         // 对话框式输入框：一打开就拿焦点，直接打字就是搜
         CommandTextField(
           text: $query, placeholder: String(localized: "搜索快捷键"), isDialogField: true, fontSize: 13,
+          focusRequest: hotKeys?.recording == nil ? nil : 0,
           onCommand: { command($0, sections: sections, searching: searching) },
-          onFocusChange: { searchFocused = $0 })
+          onFocusChange: { focused in
+            searchFocused = focused
+            if focused { session.stopRecordings() }
+          })
       }
       .padding(.horizontal, 8)
       .frame(height: 28)
-      .modifier(InputBox(isFocused: searchFocused))
+      .modifier(InputBox(isFocused: searchFocused && hotKeys?.recording == nil))
       .padding(10)
       ScrollView {
         VStack(spacing: 2) {
@@ -177,6 +194,7 @@ struct ShortcutsSheet: View {
 
   /// 点了一类（搜索中点也算：清掉搜索去那一类）
   private func choose(_ page: SettingsPage) {
+    session.stopRecordings()
     query = ""
     withAnimation(Style.Motion.snap.animation(reduced: reduceMotion)) { selection = page }
   }
@@ -208,10 +226,14 @@ struct ShortcutsSheet: View {
 
   /// 一个全局动作的按法：键盘组合，再加设了它的鼠标键（快捷键页「鼠标按键」，issue #92）
   static func keys(of action: HotKeyAction, mouse: String? = nil) -> [String] {
+    [action.hotKey?.display].compactMap { $0 } + mouseKeys(of: action, mouse: mouse)
+  }
+
+  static func mouseKeys(of action: HotKeyAction, mouse: String? = nil) -> [String] {
     let bindings = MouseButtonBindings(
       text: mouse ?? UserDefaults.standard.string(forKey: Prefs.mouseButtonBindings) ?? "")
     let buttons = bindings.buttons.filter { bindings[$0] == .action(action) }
-    return [action.hotKey?.display].compactMap { $0 } + buttons.map(\.display)
+    return buttons.map(\.display)
   }
 
   /// 搜索（空格分开的几个词都要对上，不分大小写）：每一行拿「组名 + 说明 + 按键」去对，全局快捷键拿「组名 + 动作名 +
@@ -896,7 +918,7 @@ struct ShortcutsSheet: View {
         entries: [
           Entry("Esc", text: "绘图时返回操作窗口，已有标注保留"),
           Entry(text: "工具栏白板按钮切换背景，选择操作窗口会收起白板"),
-          Entry(text: "关闭按钮或再次执行演示画布：结束演示并清除本次标注"),
+          Entry(text: "关闭按钮或再次执行演示画布：清空并关闭画板，录屏继续"),
         ]),
       Group(
         title: "应用卸载", symbol: SettingsPage.appUninstaller.symbol, color: Style.Family.finderMenu,
@@ -923,9 +945,26 @@ struct ShortcutsSheet: View {
   }
 }
 
+struct GlobalShortcutLabel: View {
+  let action: HotKeyAction
+
+  var body: some View {
+    HStack(spacing: 6) {
+      Text(action.rowTitle)
+      Text("全局")
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 5)
+        .padding(.vertical, 1)
+        .background(Style.controlFill, in: .rect(cornerRadius: Style.Radius.mini))
+    }
+  }
+}
+
 /// 一组：20 pt 家族色块 + 组名，下面白底卡片里一行一个（全局快捷键排最前），行高 30、行间发丝线
 private struct GroupCard: View {
   let group: ShortcutsSheet.Group
+  @Environment(HotKeyCenter.self) private var hotKeys: HotKeyCenter?
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: Style.Radius.card, style: .continuous)
@@ -938,23 +977,24 @@ private struct GroupCard: View {
       .accessibilityAddTraits(.isHeader)
       VStack(spacing: 0) {
         ForEach(group.globals, id: \.self) { action in
-          row(divided: action != group.globals.first) {
-            HStack(spacing: 6) {
-              Text(action.rowTitle)
-              Text("全局")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1)
-                .background(Style.controlFill, in: .rect(cornerRadius: Style.Radius.mini))
-            }
-          } keys: {
-            // 当前设的组合和设了这个动作的鼠标键（issue #92）（UserDefaults；sheet 开着时改不了快捷键，不用观察）
-            let keys = ShortcutsSheet.keys(of: action)
-            if keys.isEmpty {
-              Text("未设置").foregroundStyle(.tertiary)
-            } else {
-              KeyAlternatives(keys: keys)
+          if let hotKeys {
+            HotKeyRow(target: .global(action), center: hotKeys, inCheatSheet: true)
+              .padding(.horizontal, 12)
+              .padding(.vertical, 6)
+              .overlay(alignment: .top) {
+                if action != group.globals.first { Hairline().padding(.horizontal, 12) }
+              }
+          } else {
+            // 独立屏外预览没有应用的热键中心，不注册系统热键。
+            row(divided: action != group.globals.first) {
+              GlobalShortcutLabel(action: action)
+            } keys: {
+              let keys = ShortcutsSheet.keys(of: action)
+              if keys.isEmpty {
+                Text("未设置").foregroundStyle(.tertiary)
+              } else {
+                KeyAlternatives(keys: keys)
+              }
             }
           }
         }

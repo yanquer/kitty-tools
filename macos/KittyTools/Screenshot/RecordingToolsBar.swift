@@ -11,17 +11,19 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   var onAction: (RecordingTools.Action) -> Void = { _ in }
   private let isPresentation: Bool
   private var boardButton: ToggleButton?
-  var onWhiteboard: () -> Void = {}
+  private var whiteboard = false
+  private let actions = HUDBar(radius: Style.Radius.panel, height: 40, blending: .behindWindow)
+  private let highlight = CALayer()
   private let body = HUDBar(radius: Style.Radius.panel, height: 40, blending: .behindWindow)
   private let parameterBar = HUDBar(radius: Style.Radius.card, height: 34, blending: .behindWindow)
   private let parameterRoot = NSView()
   private let tip = CAShapeLayer()
-  private let dragHandle = NSView()
+  private let dragHandle = BarGrip(frame: .zero)
   private var foldButton: BarButton!
   private var expandedControls: [NSView] = []
   private(set) var isCollapsed = false
   private var options: NSStackView { parameterBar.stack }
-  private var modes: [RecordingTools.Mode: ToggleButton] = [:]
+  private var modes: [RecordingTools.Mode: BarButton] = [:]
   private var focuses: [RecordingTools.Focus: ToggleButton] = [:]
   private var colors: [Swatch] = []
   private var weights: [Swatch] = []
@@ -74,6 +76,8 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     panel.allowsToolTipsWhenApplicationIsInactive = true
     panel.contentView = self
     addSubview(body)
+    addSubview(actions)
+    body.installHighlight(highlight)
     makeTools()
     makeOptions()
     makeBubble()
@@ -93,30 +97,19 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     dragHandle.setAccessibilityElement(true)
     dragHandle.setAccessibilityRole(.image)
     dragHandle.setAccessibilityLabel("拖动工具栏")
-    dragHandle.widthAnchor.constraint(equalToConstant: 16).isActive = true
-    dragHandle.heightAnchor.constraint(equalToConstant: 32).isActive = true
-    for row in 0..<3 {
-      for column in 0..<2 {
-        let dot = CALayer()
-        dot.frame = CGRect(x: 5 + column * 4, y: 10 + row * 5, width: 2, height: 2)
-        dot.cornerRadius = 1
-        dot.backgroundColor = Style.HUD.secondaryText.cgColor
-        dragHandle.layer?.addSublayer(dot)
-      }
-    }
     foldButton = barButton(
       NSImage(systemSymbolName: "chevron.left", accessibilityDescription: nil)!,
       tip: "折叠工具栏", action: #selector(foldClicked))
-    var views: [NSView] = RecordingTools.Mode.allCases.map { mode in
-      let button = ToggleButton()
+    expandedControls = RecordingTools.Mode.allCases.map { mode in
+      let button = barButton(
+        NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil) ?? NSImage(),
+        tip: mode.title, action: #selector(modeClicked(_:)))
       button.tag = mode.rawValue
-      button.target = self
-      button.action = #selector(modeClicked(_:))
       modes[mode] = button
       return button
     }
-    if isPresentation { views.append(makeWhiteboardButton()) }
-    views.append(barSeparator())
+    expandedControls.append(makeWhiteboardButton())
+    var views: [NSView] = []
     for mode in [RecordingTools.Focus.halo, .spotlight] {
       let button = ToggleButton()
       button.tag = mode.rawValue
@@ -130,17 +123,17 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
       tip: "撤销上一条标注", action: #selector(undoClicked))
     clear = barButton(
       NSImage(systemSymbolName: "trash", accessibilityDescription: nil)!,
-      tip: "清空画板", action: #selector(clearClicked))
+      tip: "清空笔迹", action: #selector(clearClicked))
     clear.contentTintColor = Style.HUD.danger
     let close = barButton(
       NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)!,
-      tip: isPresentation ? "结束演示" : "收起工具箱并返回操作窗口，保留标注", action: #selector(closeClicked))
-    views += [barSeparator(), undo, clear, barSeparator(), close]
-    expandedControls = views
+      tip: isPresentation ? "结束演示" : "关闭并清空画板，继续录屏", action: #selector(closeClicked))
+    views += [barSeparator(), undo, clear, close]
+    actions.install(views)
     rebuildToolbar()
   }
 
-  /// 白板入口只出现在独立演示，录屏工具栏的布局与行为保持原样。
+  /// 录屏与独立演示使用同一白板开关。
   private func makeWhiteboardButton() -> NSView {
     let button = ToggleButton()
     button.target = self
@@ -152,20 +145,25 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
 
   /// 同步白板选择状态与可访问性文案。
   func setWhiteboard(_ enabled: Bool) {
+    whiteboard = enabled
     boardButton?.show("rectangle.inset.filled", on: enabled, animated: false)
     boardButton?.describe = { enabled ? "关闭白板，返回桌面标注" : "白板" }
     boardButton?.setAccessibilityValue(enabled ? "已开启" : "已关闭")
   }
 
   /// 白板状态由所属演示会话统一管理。
-  @objc private func whiteboardClicked() { onWhiteboard() }
+  @objc private func whiteboardClicked() { onAction(.whiteboard(!whiteboard)) }
 
   /// 两种布局共享拖动把手和折叠按钮，普通工具在展开状态挂回同一套控件。
   private func rebuildToolbar() {
     for view in body.stack.arrangedSubviews { view.removeFromSuperview() }
     body.install([dragHandle, foldButton] + (isCollapsed ? [] : expandedControls))
+    actions.isHidden = isCollapsed
     updateFoldButton()
     arrange()
+    body.layoutSubtreeIfNeeded()
+    if !isCollapsed { body.moveHighlight(highlight, to: modes[currentMode], wasSelected: false) }
+    highlight.isHidden = isCollapsed
   }
 
   /// 折叠按钮以同一位置切换方向，紧凑状态的提示包含当前工具。
@@ -254,6 +252,10 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     } else if state.focus != currentFocus, state.focus != .off {
       optionsTarget = .focus(state.focus)
     }
+    if state.mode != currentMode && !isCollapsed {
+      body.moveHighlight(highlight, to: modes[state.mode], wasSelected: true)
+    }
+    if state.isWhiteboard != whiteboard { setWhiteboard(state.isWhiteboard) }
     currentMode = state.mode
     currentFocus = state.focus
     if isCollapsed { optionsTarget = nil }
@@ -263,12 +265,12 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     let exitHint = escapes ? "Esc 返回操作窗口" : "点箭头返回操作窗口"
     for (mode, button) in modes {
       let selected = state.mode == mode
-      button.show(mode.symbol, on: selected, animated: false)
+      button.contentTintColor = selected ? Style.Shot.onAccent : Style.HUD.text
       button.showsHover = !selected
-      button.layer?.backgroundColor = selected ? Style.HUD.selectedFill.cgColor : nil
       button.setAccessibilityValue(selected ? "已选择" : "未选择")
       let description = mode.title + (selected && state.isDrawing ? "（\(exitHint)）" : "")
-      button.describe = { description }
+      button.toolTip = description
+      button.setAccessibilityLabel(description)
     }
     for (mode, button) in focuses {
       let selected = state.focus == mode
@@ -333,7 +335,9 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   /// 主工具行始终保持同样尺寸，参数气泡使用独立窗口。
   private func arrange() {
     body.frame.origin = CGPoint(x: Self.margin, y: Self.margin)
-    frame.size = CGSize(width: body.frame.width + Self.margin * 2, height: 40 + Self.margin * 2)
+    actions.frame.origin = CGPoint(x: body.frame.maxX + 6, y: Self.margin)
+    let end = isCollapsed ? body.frame.maxX : actions.frame.maxX
+    frame.size = CGSize(width: end + Self.margin, height: 40 + Self.margin * 2)
   }
 
   var hasOptions: Bool { optionsTarget != nil }
@@ -358,6 +362,7 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
   private func arrangeBubble(avoiding anchor: CGRect, visible: CGRect) {
     guard hasOptions, let button = optionsAnchor else { return }
     body.layoutSubtreeIfNeeded()
+    actions.layoutSubtreeIfNeeded()
     let local = button.convert(button.bounds, to: self)
     let source = CGRect(
       x: panel.frame.minX + local.minX, y: panel.frame.minY + body.frame.midY - 16,
@@ -502,7 +507,6 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
     if closesAfterHide, animated { return }
     closesAfterHide = true
     onDismissOptions = {}
-    onWhiteboard = {}
     onAction = { _ in }
     let fading =
       animated && (isShown || layer?.animation(forKey: Self.visibilityAnimationKey) != nil)
@@ -615,7 +619,7 @@ final class RecordingToolsBar: NSView, NSWindowDelegate {
 
   /// 返回画图工具按钮供屏外测试核对选择和回调。
   func button(for mode: RecordingTools.Mode) -> NSButton? { modes[mode] }
-  /// 返回演示专用白板按钮，录屏模式没有此入口。
+  /// 返回两种会话共用的白板按钮。
   func whiteboardButton() -> NSButton? { boardButton }
 
   /// 返回鼠标效果按钮，关闭状态由再次点击当前效果表达。

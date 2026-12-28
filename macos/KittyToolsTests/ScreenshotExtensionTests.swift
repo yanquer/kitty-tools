@@ -289,16 +289,22 @@ struct ScreenshotExtensionTests {
     canvas.setWhiteboard(true)
     canvas.close()
     #expect(canvas.view.layer?.backgroundColor == nil)
-    let bar = RecordingToolsBar(presentation: true)
-    defer { bar.close(animated: false) }
-    var changed = false
-    bar.onWhiteboard = { changed = true }
-    let button = try #require(bar.whiteboardButton())
-    NSApp.sendAction(button.action!, to: button.target, from: button)
-    #expect(changed)
-    let recordingBar = RecordingToolsBar()
-    defer { recordingBar.close(animated: false) }
-    #expect(recordingBar.whiteboardButton() == nil)
+    for presentation in [true, false] {
+      let bar = RecordingToolsBar(presentation: presentation)
+      defer { bar.close(animated: false) }
+      let board = try #require(RecordingCanvas(region: canvas.panel.frame))
+      defer { board.close() }
+      bar.onAction = { board.apply($0) }
+      board.onChange = { bar.update($0, escapes: true) }
+      let button = try #require(bar.whiteboardButton())
+      #expect(board.state.mode == .pointer)
+      button.performClick(nil)
+      #expect(board.state.mode == .pen && board.state.isWhiteboard)
+      #expect(board.view.layer?.backgroundColor?.alpha == 1)
+      try #require(bar.button(for: .pointer)).performClick(nil)
+      #expect(board.panel.ignoresMouseEvents && board.view.layer?.backgroundColor == nil)
+      #expect(button.accessibilityValue() as? String == "已关闭")
+    }
   }
 
   @Test func presentationInkLimitKeepsExistingStrokesAndReportsRejection() throws {
@@ -332,7 +338,8 @@ struct ScreenshotExtensionTests {
     #expect(Feature.presentation.page == .presentation)
     #expect(HotKeyAction.presentation.feature == .presentation)
     #expect(HotKeyAction.presentation.defaultHotKey == nil)
-    #expect(HotKeyAction.allCases[HotKeyAction.allCases.count - 10] == .presentation)
+    let before = HotKeyAction.allCases.prefix { $0 != .presentation }
+    #expect(before.last == WindowLayoutAction.allCases.last.map(HotKeyAction.windowLayout))
     #expect(HotKeyAction(rawValue: "presentation") == .presentation)
     #expect(ShortcutsSheet.groups(enabled: []).allSatisfy { $0.page != .presentation })
     #expect(ShortcutsSheet.groups(enabled: [.presentation]).contains { $0.page == .presentation })

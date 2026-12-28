@@ -24,8 +24,15 @@ struct RecordingToolsTests {
     #expect(tools.draft != nil)
     tools.apply(.mode(.pen))
     #expect(tools.draft == nil && tools.annotations.count == 1)
+    tools.apply(.focus(.halo))
+    tools.apply(.whiteboard(true))
+    tools.apply(.mode(.pointer))
+    #expect(!tools.isWhiteboard && tools.focus == .halo && tools.annotations.count == 1)
+    tools.apply(.whiteboard(true))
+    #expect(tools.mode == .pen)
     tools.apply(.close)
-    #expect(!tools.isDrawing && tools.annotations.count == 1)
+    #expect(!tools.isDrawing && tools.annotations.isEmpty)
+    #expect(!tools.isWhiteboard && tools.focus == .off)
   }
 
   /// 每种持久笔迹都沿用 Annotation 的形状构造，激光笔不写入持久笔迹。
@@ -202,7 +209,7 @@ struct RecordingToolsTests {
     #expect(canvas.focusPath != nil && canvas.laserCount == 1)
 
     canvas.setPointerEffectsPaused(true)
-    canvas.apply(.close)
+    canvas.apply(.mode(.pointer))
     canvas.updatePointer(at: pointer, animated: false)
     #expect(canvas.state.focus == .halo && canvas.state.mode == .pointer)
     #expect(canvas.focusPath == nil && canvas.laserCount == 0)
@@ -264,7 +271,7 @@ struct RecordingToolsTests {
   @Test func toolsKeepOneRowAndRevealIndependentOptions() throws {
     let bar = RecordingToolsBar()
     defer { bar.close() }
-    #expect(bar.subviews.count == 1 && bar.subviews.first is HUDBar)
+    #expect(bar.subviews.compactMap { $0 as? HUDBar }.count == 2)
     #expect(bar.frame.height == 72)
     #expect(bar.focusButton(for: .off) == nil)
     var state = RecordingTools()
@@ -283,6 +290,12 @@ struct RecordingToolsTests {
     #expect(bar.frame.height == 72)
     try #require(bar.focusButton(for: .spotlight)).performClick(nil)
     #expect(state.focus == .spotlight && bar.hasOptions && bar.frame.height == 72)
+    try #require(bar.whiteboardButton()).performClick(nil)
+    #expect(state.isWhiteboard && state.mode == .pen && state.focus == .spotlight)
+    let actions = try #require(bar.subviews.last as? HUDBar)
+    let close = try #require(actions.stack.arrangedSubviews.last as? NSButton)
+    close.performClick(nil)
+    #expect(!state.isWhiteboard && !state.isDrawing && state.focus == .off && !bar.hasOptions)
   }
 
   /// 画图与鼠标效果同时开启时，参数气泡跟随最后点击的控件，收起后普通模型刷新不会重新弹出。

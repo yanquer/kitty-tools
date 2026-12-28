@@ -60,6 +60,7 @@ struct RecordingTools {
   /// 工具栏操作统一交给画板，再同步显示状态。
   enum Action {
     case mode(Mode)
+    case whiteboard(Bool)
     case focus(Focus)
     case color(Annotation.Palette)
     case weight(Annotation.Weight)
@@ -70,6 +71,7 @@ struct RecordingTools {
   // ponytail: 单次录制最多 256 条标注，每条画笔最多 4096 个采样点；长笔迹逐次降采样，避免持续画图无界占用内存。
   static let maximumAnnotations = 256
   static let maximumPoints = 4096
+  private(set) var isWhiteboard = false
   var mode = Mode.pointer
   var focus = Focus.off
   var style = Annotation.Style(color: .red)
@@ -144,14 +146,23 @@ struct RecordingTools {
   mutating func apply(_ action: Action) {
     cancelStroke()
     switch action {
-    case .mode(let mode): self.mode = mode
+    case .mode(let mode):
+      self.mode = mode
+      if mode == .pointer { isWhiteboard = false }
+    case .whiteboard(let enabled):
+      isWhiteboard = enabled
+      if enabled && !isDrawing { mode = .pen }
     case .focus(let focus): self.focus = focus
     case .color(let color): style.color = color
     case .weight(let weight): style.weight = weight
     case .radius(let size): focusSize = size
     case .undo: _ = annotations.popLast()
     case .clear: annotations = []
-    case .close: mode = .pointer
+    case .close:
+      mode = .pointer
+      isWhiteboard = false
+      focus = .off
+      annotations = []
     }
   }
 

@@ -926,7 +926,7 @@ struct SettingsRoot: View {
       onboarding().symbolEffectsRemoved(reduceMotion).appAccent()
     }
     .sheet(isPresented: $navigation.showsShortcuts) {
-      ShortcutsButton.sheet().symbolEffectsRemoved(reduceMotion).appAccent()
+      ShortcutsButton.sheet().environment(hotKeys).symbolEffectsRemoved(reduceMotion).appAccent()
     }
     .sheet(isPresented: $navigation.showsNewScript) {
       NewScriptSheet { url in

@@ -10,6 +10,20 @@ import Testing
 @testable import KittyTools
 
 struct ShortcutsTests {
+  @MainActor @Test func leavingShortcutSearchStopsOnlyItsOwnRecorder() {
+    let page = SettingsPageSession(appearsActive: true)
+    let sheet = SettingsPageSession(appearsActive: true)
+    var stops = 0
+    page.trackRecording(UUID()) { stops += 10 }
+    sheet.trackRecording(UUID()) { stops += 1 }
+    sheet.stopRecordings()
+    sheet.stopRecordings()
+    #expect(stops == 1 && sheet.active && page.active)
+    sheet.trackRecording(UUID()) { stops += 1 }
+    sheet.pause()
+    #expect(stops == 2 && !sheet.active)
+  }
+
   @Test func keyCaps() {
     #expect(KeyCombo.caps("⇧⌘S") == ["⇧", "⌘", "S"])
     #expect(KeyCombo.caps("⌥空格") == ["⌥", "空格"])

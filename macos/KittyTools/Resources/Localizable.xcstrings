@@ -4033,6 +4033,56 @@
         }
       }
     },
+    "关闭按钮或再次执行演示画布：清空并关闭画板，录屏继续" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Click Close or trigger Presentation Canvas again to clear and close the canvas without stopping recording"
+          }
+        }
+      }
+    },
+    "双击选区开始，Esc 取消。「鼠标焦点与画板」提供光圈、聚光灯、画笔、白板和激光笔。绘图时按 Esc 保留笔迹，关闭画板清空标注，录屏继续。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Double-click the selection to start or press Esc to cancel. Use Pointer and Canvas for a halo, spotlight, pen, whiteboard or laser. Esc keeps your marks. Closing the canvas clears them while recording continues."
+          }
+        }
+      }
+    },
+    "独立演示无需录屏授权，启动其他全局工具、锁屏、睡眠或显示器变化时结束。录屏中执行演示动作会切换录制区域内的画板，选工具后开始绘图。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Standalone presentations need no screen recording permission and end when another global tool starts, the Mac locks or sleeps, or displays change. During recording, toggle the canvas in the recording area and choose a tool to draw."
+          }
+        }
+      }
+    },
+    "选择画笔后直接在屏幕上标注；按 Esc 或点箭头返回操作窗口，已有标注保留。点关闭按钮清空画板，录屏时不会停止录制。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a pen to draw. Press Esc or click the pointer to interact with windows and keep your marks. Closing the canvas clears it and keeps recording."
+          }
+        }
+      }
+    },
+    "切换录屏画板" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toggle Recording Canvas"
+          }
+        }
+      }
+    },
     "演示画布" : {
       "localizations" : {
         "en" : {
@@ -51116,12 +51166,12 @@
         }
       }
     },
-    "标着「全局」的在任何 App 里都能按，可到 设置 › 快捷键 里改；其余是面板和设置窗里的按键。" : {
+    "点击「全局」旁的录入框设置快捷键，按 Esc 取消。其余按键仅供查阅。" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ones marked Global work in any app and can be changed in Settings › Shortcuts; the rest are keys in panels and the Settings window."
+            "value" : "Click the field next to Global to set a shortcut. Press Esc to cancel. Other keys are read-only."
           }
         }
       }

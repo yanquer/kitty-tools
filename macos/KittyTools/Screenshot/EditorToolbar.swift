@@ -189,6 +189,75 @@ class HUDBar: PopView {
     applyShadow()
   }
 
+  /// 截图和画板共用当前工具的强调色底块。
+  func installHighlight(_ toolHighlight: CALayer) {
+    toolHighlight.backgroundColor = Style.Shot.accent.cgColor
+    toolHighlight.cornerRadius = Style.Shot.toolRadius
+    toolHighlight.cornerCurve = .continuous
+    toolHighlight.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+    toolHighlight.opacity = 0
+    effect.layer?.insertSublayer(toolHighlight, below: stack.layer)
+  }
+
+  /// 在当前栏内切换工具，沿用截图的滑动和减弱动态效果。
+  func moveHighlight(_ toolHighlight: CALayer, to button: NSButton?, wasSelected: Bool) {
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    let reduced = Style.reduceMotion
+    let fromOpacity = toolHighlight.presentation()?.opacity ?? toolHighlight.opacity
+    let fromScale = toolHighlight.presentation()?.value(forKeyPath: "transform.scale") ?? 1
+    guard let button else {
+      guard wasSelected else { return }
+      toolHighlight.opacity = 0
+      toolHighlight.transform = CATransform3DMakeScale(0.6, 0.6, 1)
+      let fade = CABasicAnimation(keyPath: "opacity")
+      fade.fromValue = fromOpacity
+      let shrink = CABasicAnimation(keyPath: "transform.scale")
+      shrink.fromValue = reduced ? 0.6 : fromScale
+      for animation in [fade, shrink] {
+        animation.duration = Style.Beat.quick
+        animation.timingFunction = CAMediaTimingFunction(name: .easeIn)
+      }
+      toolHighlight.add(fade, forKey: "fade")
+      toolHighlight.add(shrink, forKey: "scale")
+      return
+    }
+    let frame = button.convert(button.bounds, to: effect)
+    let from = toolHighlight.presentation()?.position ?? toolHighlight.position
+    toolHighlight.position = CGPoint(x: frame.midX, y: frame.midY)
+    toolHighlight.opacity = 1
+    toolHighlight.transform = CATransform3DIdentity
+    if !wasSelected {
+      toolHighlight.removeAnimation(forKey: "slide")
+      // 减弱动态效果时 pop 退成 0.2 s easeInOut 淡入（§7）
+      let fade =
+        (reduced
+          ? Style.Motion.pop.caAnimation(keyPath: "opacity", reduced: true) as? CABasicAnimation
+          : nil) ?? CABasicAnimation(keyPath: "opacity")
+      if !reduced {
+        fade.duration = Style.fadeIn
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      }
+      fade.fromValue = fromOpacity
+      toolHighlight.add(fade, forKey: "fade")
+      if !reduced,
+        let pop = Style.Motion.pop.caAnimation(keyPath: "transform.scale", reduced: false)
+          as? CABasicAnimation
+      {
+        pop.fromValue = 0.6
+        toolHighlight.add(pop, forKey: "scale")
+      } else {
+        toolHighlight.removeAnimation(forKey: "scale")
+      }
+    } else if let slide = Style.Motion.glide.caAnimation(keyPath: "position") as? CABasicAnimation {
+      // 连着点几个工具：接上还在滑的那一段的速度（设置焕新 B4）
+      toolHighlight.addSpring(
+        slide, forKey: "slide", from: NSValue(point: from),
+        to: NSValue(point: toolHighlight.position))
+    }
+  }
+
   private func applyShadow() {
     guard #unavailable(macOS 26), let layer, bounds.width > 1, bounds.height > 1 else { return }
     Style.HUD.applyShadow(
@@ -374,12 +443,7 @@ final class EditorToolbar: PopView {
     frame.size = CGSize(width: outputs.frame.maxX, height: 40)
     standardWidth = frame.width
     layoutSubtreeIfNeeded()
-    toolHighlight.backgroundColor = Style.Shot.accent.cgColor
-    toolHighlight.cornerRadius = Style.Shot.toolRadius
-    toolHighlight.cornerCurve = .continuous
-    toolHighlight.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
-    toolHighlight.opacity = 0
-    tools.effect.layer?.insertSublayer(toolHighlight, below: tools.stack.layer)
+    tools.installHighlight(toolHighlight)
     update(tool: nil, canUndo: false, canRedo: false)
   }
 
@@ -625,61 +689,8 @@ final class EditorToolbar: PopView {
 
   /// 有 → 有：glide 滑过去；无 → 有：原地 pop；有 → 无：缩小淡出（0.12 s）
   private func moveHighlight(from previous: Annotation.Tool?) {
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    defer { CATransaction.commit() }
-    let reduced = Style.reduceMotion
-    let fromOpacity = toolHighlight.presentation()?.opacity ?? toolHighlight.opacity
-    let fromScale = toolHighlight.presentation()?.value(forKeyPath: "transform.scale") ?? 1
-    guard let tool = state?.tool, let button = button(for: .tool(tool)) else {
-      guard previous != nil else { return }
-      toolHighlight.opacity = 0
-      toolHighlight.transform = CATransform3DMakeScale(0.6, 0.6, 1)
-      let fade = CABasicAnimation(keyPath: "opacity")
-      fade.fromValue = fromOpacity
-      let shrink = CABasicAnimation(keyPath: "transform.scale")
-      shrink.fromValue = reduced ? 0.6 : fromScale
-      for animation in [fade, shrink] {
-        animation.duration = Style.Beat.quick
-        animation.timingFunction = CAMediaTimingFunction(name: .easeIn)
-      }
-      toolHighlight.add(fade, forKey: "fade")
-      toolHighlight.add(shrink, forKey: "scale")
-      return
-    }
-    let frame = button.convert(button.bounds, to: tools.effect)
-    let from = toolHighlight.presentation()?.position ?? toolHighlight.position
-    toolHighlight.position = CGPoint(x: frame.midX, y: frame.midY)
-    toolHighlight.opacity = 1
-    toolHighlight.transform = CATransform3DIdentity
-    if previous == nil {
-      toolHighlight.removeAnimation(forKey: "slide")
-      // 减弱动态效果时 pop 退成 0.2 s easeInOut 淡入（§7）
-      let fade =
-        (reduced
-          ? Style.Motion.pop.caAnimation(keyPath: "opacity", reduced: true) as? CABasicAnimation
-          : nil) ?? CABasicAnimation(keyPath: "opacity")
-      if !reduced {
-        fade.duration = Style.fadeIn
-        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
-      }
-      fade.fromValue = fromOpacity
-      toolHighlight.add(fade, forKey: "fade")
-      if !reduced,
-        let pop = Style.Motion.pop.caAnimation(keyPath: "transform.scale", reduced: false)
-          as? CABasicAnimation
-      {
-        pop.fromValue = 0.6
-        toolHighlight.add(pop, forKey: "scale")
-      } else {
-        toolHighlight.removeAnimation(forKey: "scale")
-      }
-    } else if let slide = Style.Motion.glide.caAnimation(keyPath: "position") as? CABasicAnimation {
-      // 连着点几个工具：接上还在滑的那一段的速度（设置焕新 B4）
-      toolHighlight.addSpring(
-        slide, forKey: "slide", from: NSValue(point: from),
-        to: NSValue(point: toolHighlight.position))
-    }
+    let target = state?.tool.flatMap { button(for: .tool($0)) }
+    tools.moveHighlight(toolHighlight, to: target, wasSelected: previous != nil)
   }
 
   @objc private func clicked(_ sender: NSButton) { onClick(buttons[sender.tag].item) }

@@ -7,7 +7,7 @@ import Observation
 /// 不录制音视频；窗口、鼠标监听和临时 Esc 仅在演示期间存在。
 @Observable final class PresentationCanvas: NSObject {
   private(set) var isActive = false
-  private(set) var isWhiteboard = false
+  weak var recorder: ScreenRecorder?
   @ObservationIgnored weak var hotKeys: HotKeyCenter?
   @ObservationIgnored var isSuppressed: () -> Bool = { false }
   @ObservationIgnored var onNotice: (String) -> Void = { _ in }
@@ -23,15 +23,15 @@ import Observation
       stop()
       return
     }
-    start()
-  }
 
-  /// 在鼠标所在屏幕创建透明画板，出现时不激活应用，不获取键盘焦点。
-  private func start() {
     guard Feature.presentation.isOn else { return }
     guard !isSuppressed() else {
       LocalLog.capture.notice("演示画布未开始 stage=suppressed：其他工具占用输入或屏幕")
       return onNotice("请先结束当前截图、录制或全屏工具，再开始演示")
+    }
+    if let recorder {
+      if !recorder.toggleDrawingTools() { onNotice("请在录屏开始或继续后使用画板") }
+      return
     }
     guard
       let screen = NSScreen.screens.first(where: {
@@ -54,7 +54,6 @@ import Observation
       return [bar.panel, bar.optionsPanel].filter(\.isVisible).map(\.frame)
     }
     bar.onAction = { [weak self] in self?.apply($0) }
-    bar.onWhiteboard = { [weak self] in self?.toggleWhiteboard() }
     bar.onDismissOptions = { [weak self] in
       guard let self, let canvas = self.canvas else { return }
       changed(canvas.state)
@@ -73,27 +72,12 @@ import Observation
     Island.announce("演示画布已开始，Esc 返回操作窗口，工具栏关闭按钮结束演示")
   }
 
-  /// 白板启用时进入画笔，返回操作窗口时撤掉白板以免操作被遮住的应用。
-  func toggleWhiteboard() {
-    guard isActive, let canvas else { return }
-    isWhiteboard.toggle()
-    canvas.setWhiteboard(isWhiteboard)
-    bar?.setWhiteboard(isWhiteboard)
-    if isWhiteboard, !canvas.state.isDrawing { canvas.apply(.mode(.pen)) }
-    LocalLog.capture.notice("演示画布白板变化 enabled=\(self.isWhiteboard)")
-  }
-
   /// 复用录屏工具状态，关闭动作结束整个演示，其他动作不写用户偏好。
   func apply(_ action: RecordingTools.Action) {
     guard isActive else { return }
     if case .close = action {
       stop()
       return
-    }
-    if case .mode(.pointer) = action, isWhiteboard {
-      isWhiteboard = false
-      canvas?.setWhiteboard(false)
-      bar?.setWhiteboard(false)
     }
     canvas?.apply(action)
   }
@@ -138,7 +122,6 @@ import Observation
     self.bar = nil
     canvas?.close()
     bar?.close()
-    isWhiteboard = false
     LocalLog.capture.notice("演示画布结束 window=\(canvas?.panel.windowNumber ?? -1)")
   }
 

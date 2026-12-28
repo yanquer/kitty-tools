@@ -19,7 +19,6 @@ final class RecordingCanvas {
   private var previousLaserPoint: CGPoint?
   private var lastLaserTime: CFTimeInterval = 0
   private var isPresented = false
-  private var whiteboard = false
   private let label: String
   private let sessionID = UUID().uuidString
 
@@ -106,6 +105,7 @@ final class RecordingCanvas {
     previousLaserPoint = nil
     if state.mode != .laser { clearLaser() }
     syncMonitors()
+    if state.focus == .off { focus.path = nil }
     if isPresented { updatePointer(at: NSEvent.mouseLocation, animated: true) }
     if wasDrawing != state.isDrawing {
       LocalLog.record.notice(
@@ -115,16 +115,15 @@ final class RecordingCanvas {
     onChange(state)
   }
 
-  /// 独立演示可铺白板；录屏默认透明，不增加录制输出中的背景。
+  /// 两种会话共用白板和操作窗口的互斥规则。
   func setWhiteboard(_ enabled: Bool) {
-    whiteboard = enabled
-    syncBackground()
+    apply(.whiteboard(enabled))
   }
 
   /// 绘图时保留最低命中底，白板只在演示会话中显式启用。
   private func syncBackground() {
     view.layer?.backgroundColor =
-      whiteboard
+      state.isWhiteboard
       ? CGColor(gray: 1, alpha: 1)
       : (state.isDrawing ? CGColor(gray: 0, alpha: 1 / 255) : nil)
   }
@@ -140,7 +139,6 @@ final class RecordingCanvas {
     onChange = { _ in }
     excludedFrames = { [] }
     state = RecordingTools()
-    whiteboard = false
     syncBackground()
     renderAnnotations()
     focus.path = nil

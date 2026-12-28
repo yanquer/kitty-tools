@@ -339,6 +339,7 @@ struct HotKeyRow: View {
   let center: HotKeyCenter
   var withheld: (HotKeyAction) -> String? = { $0.withheldNote }
   var label: LocalizedStringResource? = nil
+  var inCheatSheet = false
   @State private var message: HotKeyNote?
   /// 刚按下这一行的键：底下亮一块强调色，1.2 s 淡掉（设置焕新 A7）
   @Environment(SettingsPageSession.self) private var session: SettingsPageSession?
@@ -382,7 +383,7 @@ struct HotKeyRow: View {
             } set: {
               Home.setPinned(id, $0)
             })
-        } else if case .global(let action) = target, !Home.unlisted.contains(action),
+        } else if !inCheatSheet, case .global(let action) = target, !Home.unlisted.contains(action),
           !Home.fixed.contains(action)
         {
           Toggle(
@@ -404,12 +405,22 @@ struct HotKeyRow: View {
       if let appIcon {
         Image(nsImage: appIcon).resizable().frame(width: 20, height: 20)
           .accessibilityHidden(true)
-      } else if label == nil {
+      } else if label == nil && !inCheatSheet {
         KindTile(symbol: symbol, color: color, size: 20)
           .accessibilityHidden(true)
       }
       VStack(alignment: .leading, spacing: 2) {
-        if let label { Text(plain: label) } else { Text(title) }
+        if inCheatSheet, case .global(let action) = target {
+          GlobalShortcutLabel(action: action)
+          let mouse = ShortcutsSheet.mouseKeys(of: action)
+          if !mouse.isEmpty {
+            Text(mouse.joined(separator: " / ")).font(.subheadline).foregroundStyle(.secondary)
+          }
+        } else if let label {
+          Text(plain: label)
+        } else {
+          Text(title)
+        }
         // 要多说一句的（粘贴下一条：什么时候用得着）
         if label == nil, case .global(let action) = target, let note = action.rowNote {
           Text(plain: note)

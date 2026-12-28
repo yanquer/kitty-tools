@@ -2104,6 +2104,25 @@ struct ScreenshotSnapshotTests {
           SettingsNavigation(defaults: nil)),
         size: NSSize(width: 780, height: 800), name: "screenshot-cursor-settings", dark: dark)
     }
+    do {
+      let defaults = UserDefaults.standard
+      let saved = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+      var domain = saved
+      domain[Feature.presentation.prefsKey] = true
+      domain["hotkey.presentation"] = Data()
+      defaults.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+      defer { defaults.setVolatileDomain(saved, forName: UserDefaults.argumentDomain) }
+      try #require(ShortcutsSheet.groups.contains { $0.globals.contains(.presentation) })
+      let center = HotKeyCenter()
+      for editing in [false, true] {
+        // 仅摆出录入状态，不注册系统热键或发送事件。
+        center.recording = editing ? .global(.presentation) : nil
+        try enhancement(
+          ShortcutsSheet(page: .presentation).environment(center),
+          size: NSSize(width: ShortcutsSheet.width, height: 500),
+          name: editing ? "presentation-shortcuts-edit" : "presentation-shortcuts")
+      }
+    }
     try enhancement(
       PresentationTab(canvas: PresentationCanvas(), toggle: {}),
       size: NSSize(width: 780, height: 580), name: "presentation-settings")
@@ -2171,11 +2190,11 @@ struct ScreenshotSnapshotTests {
       bar.frame.origin = CGPoint(x: 100, y: 40)
       scene.addSubview(bar)
       bar.update(canvas.state, escapes: true)
-      bar.setWhiteboard(whiteboard)
       try shoot(sceneWindow, whiteboard ? "presentation-whiteboard" : "presentation-desktop")
-      try shootContent(
-        try #require(bar.subviews.first as? HUDBar),
-        whiteboard ? "presentation-tools-whiteboard" : "presentation-tools-desktop")
+      for (index, hud) in bar.subviews.compactMap({ $0 as? HUDBar }).enumerated() {
+        let name = whiteboard ? "presentation-tools-whiteboard" : "presentation-tools-desktop"
+        try shootContent(hud, index == 0 ? name : name + "-actions")
+      }
     }
   }
 

@@ -14,6 +14,10 @@ import SwiftUI
 
   func pause() {
     active = false
+    stopRecordings()
+  }
+
+  func stopRecordings() {
     let pending = recordings
     recordings.removeAll()
     for stop in pending.values { stop() }

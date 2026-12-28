@@ -1319,7 +1319,9 @@ final class ScreenRecorder: NSObject {
     if paused {
       if let activity { ProcessInfo.processInfo.endActivity(activity) }
       activity = nil
-      applyDrawingTool(.close)
+      // 暂停只退回操作模式，保留笔迹和焦点配置。
+      applyDrawingTool(.mode(.pointer))
+      toolsBar?.hide()
       hud?.setToolsAvailable(false)
       inputOverlay?.close()
       inputOverlay = nil
@@ -1402,12 +1404,14 @@ final class ScreenRecorder: NSObject {
     canvas.present(below: hud?.panel.windowNumber)
   }
 
-  /// 控制条上的唯一入口负责展开和收起，收起时返回操作模式，保留标注与焦点。
-  private func toggleDrawingTools() {
-    guard let canvas = drawingCanvas, !isPaused, startedAt != nil, endedAt == nil else { return }
+  /// 控制条与演示动作共用录制区域内的画板。
+  @discardableResult func toggleDrawingTools() -> Bool {
+    guard let canvas = drawingCanvas, !isPaused, startedAt != nil, endedAt == nil else {
+      return false
+    }
     if toolsBar?.isShown == true {
       applyDrawingTool(.close)
-      return
+      return true
     }
     if toolsBar == nil {
       let bar = RecordingToolsBar()
@@ -1421,9 +1425,10 @@ final class ScreenRecorder: NSObject {
     drawingToolsChanged(canvas.state)
     placeToolsBar(show: true)
     hud?.setToolsAvailable(true, selected: true)
+    return true
   }
 
-  /// 工具操作只改变画板的会话状态，关闭工具箱仍保留视频中的既有笔迹。
+  /// 工具操作只改变画板的会话状态，主动关闭清空画面并继续录制。
   private func applyDrawingTool(_ action: RecordingTools.Action) {
     drawingCanvas?.apply(action)
     if case .close = action {
