@@ -594,6 +594,21 @@ struct MenuBarSectionsTests {
     #expect(S.linesCrossed(hidden: item(-1700, 7), always: item(-1693, 3000), screens: screens))
   }
 
+  @Test func dividerPositionKeepsOffscreenOrderAcrossRestart() {
+    func saved(_ hidden: Double?, _ always: Double?) -> (Double?, Double?) {
+      MenuBarSections.positionsForRemoval(
+        stored: (hidden, always), measured: (542, 921), screenWidths: [1512])
+    }
+    #expect(saved(523, 5891) == (542, 5891))
+    #expect(saved(542, 5891) == (542, 5891))
+    #expect(saved(523, 860) == (542, 921))
+    #expect(saved(5891, 523) == (542, 921))
+    #expect(saved(nil, nil) == (542, 921))
+    let single = MenuBarSections.positionsForRemoval(
+      stored: (523, nil), measured: (542, nil), screenWidths: [1512])
+    #expect(single.hidden == 542 && single.always == nil)
+  }
+
   /// 退出时照两条线实际在哪写回：双线扣掉竖线撑开时把它推走的那一截；没摆好、先后不对、不在屏上的不写
   @Test func linePositionsFromTheScreen() throws {
     typealias S = MenuBarSections

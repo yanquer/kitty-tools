@@ -97,12 +97,11 @@ import AppKit
 
   /// 拿掉两条线。系统拿掉状态栏项时会把它记的位置一起删掉（同类工具的代码里写着要先记下再写回），所以先读出来、拿掉后写回去：
   /// 不然每次退出、移除插件都丢掉用户拖好的位置，下次启动线建在最左、什么都收不起来（2026-12-17 审查）。写回时按角色、排好先后；
-  /// 量到过实际位置的写实际的（measure），没量到的才照存的
+  /// 通常写实测位置，双线和隐藏图标都按屏外坐标排序时保留其系统位置。
   func remove() {
     let standard = UserDefaults.standard
-    let old = stored
-    let kept = MenuBarSections.orderedPositions(
-      hidden: spots?.hidden ?? old.hidden, always: spots?.always ?? old.always)
+    let kept = MenuBarSections.positionsForRemoval(
+      stored: stored, measured: spots, screenWidths: NSScreen.screens.map { $0.frame.width })
     spots = nil
     for item in [hidden, always].compactMap(\.self) { NSStatusBar.system.removeStatusItem(item) }
     for (name, value) in [(Self.hiddenName, kept.hidden), (Self.alwaysName, kept.always)] {

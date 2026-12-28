@@ -342,6 +342,24 @@ nonisolated enum MenuBarSections {
       && (always.width >= 100 || !isElsewhere(always, from: [hidden], screens: screens))
   }
 
+  /// 收起线撑宽时，系统可能把双线和左侧图标一并记在屏外坐标。
+  /// 例如 1512 点屏幕上的 5891，扣掉撑宽后量到 921；只把双线改成 921 会跨过整排图标。
+  /// 保留系统已记住的屏外分界。屏内拖动后的新位置、未记位置和反序仍用实测值。
+  static func positionsForRemoval(
+    stored: (hidden: Double?, always: Double?), measured: (hidden: Double, always: Double?)?,
+    screenWidths: [CGFloat]
+  ) -> (hidden: Double?, always: Double?) {
+    let hidden = measured?.hidden ?? stored.hidden
+    var always = measured?.always ?? stored.always
+    if let width = screenWidths.max(), let saved = stored.always, saved > width,
+      let first = stored.hidden, first < saved, let measured, let second = measured.always,
+      second > measured.hidden
+    {
+      always = saved
+    }
+    return orderedPositions(hidden: hidden, always: always)
+  }
+
   /// 两条线记下的位置（离屏幕右边多远，越大越靠左）按先后排好再写回：双线的一定更大；缺一个的照旧
   static func orderedPositions(hidden: Double?, always: Double?) -> (
     hidden: Double?, always: Double?
